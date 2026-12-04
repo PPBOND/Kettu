@@ -4,8 +4,10 @@ import { motion, useReducedMotionConfig } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { errorMessage } from '@renderer/lib/host'
+import { COMMENT_CHARS } from '@shared/artifact-comments'
 import { QUOTE_LIMIT } from '@renderer/features/session/entries/quote-block'
-import { formatShortcut, isMod } from '@renderer/lib/platform'
+import { formatShortcut, isPlainEnter } from '@renderer/lib/platform'
 import { clearReviewDraft, getReviewDraft, setReviewDraft } from '@renderer/stores/file-reviews'
 import { lineRef } from './file-quote'
 import { nameOf } from './paths'
@@ -17,7 +19,7 @@ export interface AnchorBox {
   bottom: number
 }
 
-const POP_W = 340
+export const FILE_COMMENT_WIDTH = 340
 const GAP = 8
 const EDGE = 10
 
@@ -44,20 +46,64 @@ export function FileCommentPop({
   onCancel,
   onSubmit,
 }: FileCommentPopProps) {
-  const { t } = useTranslation(['files', 'artifacts'])
   const [startLine, endLine] = range
-  const [body, setBody] = useState(() => getReviewDraft(panel, path, startLine, endLine))
+  const clear = () => clearReviewDraft(panel, path, startLine, endLine)
+  return (
+    <FileCommentCard
+      at={at}
+      label={lineRef(nameOf(path), range)}
+      title={lineRef(path, range)}
+      text={text}
+      initialBody={getReviewDraft(panel, path, startLine, endLine)}
+      onDraftChange={(next) => setReviewDraft(panel, path, startLine, endLine, next)}
+      onCancel={() => {
+        clear()
+        onCancel()
+      }}
+      onSubmit={(body) => {
+        onSubmit(body)
+        clear()
+      }}
+    />
+  )
+}
+
+/** The file review card, either positioned at the gutter or laid out by its caller. */
+export function FileCommentCard({
+  at,
+  label,
+  title = label,
+  text,
+  prose = false,
+  initialBody = '',
+  onDraftChange,
+  onCancel,
+  onSubmit,
+}: {
+  at?: AnchorBox
+  label: string
+  title?: string
+  text: string
+  prose?: boolean
+  initialBody?: string
+  onDraftChange?: (text: string) => void
+  onCancel: () => void
+  onSubmit: (comment: string) => void | Promise<void>
+}) {
+  const { t } = useTranslation(['files', 'artifacts'])
+  const [body, setBody] = useState(initialBody)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
   const popRef = useRef<HTMLDivElement>(null)
   const reduce = useReducedMotionConfig()
-
   const isSummary = text.length > QUOTE_LIMIT
-  const label = lineRef(nameOf(path), range)
+  const placeholder = t(prose ? 'review.passagePlaceholder' : 'review.placeholder')
 
   useLayoutEffect(() => {
     const el = popRef.current
     const area = el?.offsetParent?.getBoundingClientRect()
-    if (!el || !area) return
-    const width = Math.min(POP_W, Math.max(220, area.width - EDGE * 2))
+    if (!el || !area || !at) return
+    const width = Math.min(FILE_COMMENT_WIDTH, Math.max(220, area.width - EDGE * 2))
     el.style.setProperty('width', `${Math.round(width)}px`)
     const height = el.offsetHeight || 156
     const relTop = at.top - area.top
@@ -72,23 +118,20 @@ export function FileCommentPop({
     el.style.setProperty('left', `${Math.round(left)}px`)
     el.style.setProperty('top', `${Math.round(top)}px`)
     el.setAttribute('data-placed', '')
-  }, [at.left, at.top, at.right, at.bottom])
+  }, [at])
 
-  const updateBody = (next: string) => {
-    setBody(next)
-    setReviewDraft(panel, path, startLine, endLine, next)
-  }
-
-  const submit = () => {
+  const submit = async () => {
     const trimmed = body.trim()
-    if (!trimmed) return
-    clearReviewDraft(panel, path, startLine, endLine)
-    onSubmit(trimmed)
-  }
-
-  const cancel = () => {
-    clearReviewDraft(panel, path, startLine, endLine)
-    onCancel()
+    if (!trimmed || busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      await onSubmit(trimmed)
+    } catch (reason) {
+      setError(errorMessage(reason))
+    } finally {
+      setBusy(false)
+    }
   }
 
   return (
@@ -96,56 +139,65 @@ export function FileCommentPop({
       ref={popRef}
       role="dialog"
       data-file-comment-pop=""
+      data-inline={!at || undefined}
+      data-placed={!at ? '' : undefined}
       aria-label={t('files:review.addTitle', { target: label })}
       className="kp-review-pop"
+      style={at ? undefined : { maxWidth: FILE_COMMENT_WIDTH }}
       initial={reduce ? false : { y: 6, opacity: 0 }}
       animate={{ y: 0, opacity: 1, transition: { duration: reduce ? 0 : 0.16 } }}
       onPointerDown={(event) => event.stopPropagation()}
       onKeyDown={(event) => {
-        if (event.key !== 'Escape') return
+        if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
         event.preventDefault()
         event.stopPropagation()
-        onCancel()
+        if (!busy) onCancel()
       }}
     >
       <div className="kp-review-pop__head">
         <span className="kp-review-pop__on">
           <Icon icon={Comment01Icon} size={14} />
-          <span title={lineRef(path, range)}>{label}</span>
+          <span title={title}>{label}</span>
         </span>
         <span className="kp-review-pop__mode" data-summary={isSummary || undefined}>
-          {isSummary
-            ? t('files:review.summaryBadge', { chars: text.length })
-            : t('files:review.codeBadge', { chars: text.length })}
+          {t(
+            isSummary ? 'review.summaryBadge' : prose ? 'review.passageBadge' : 'review.codeBadge',
+            { chars: text.length },
+          )}
         </span>
       </div>
       <textarea
         autoFocus
         value={body}
         rows={2}
-        placeholder={t('files:review.placeholder')}
-        aria-label={t('files:review.placeholder')}
-        onChange={(event) => updateBody(event.target.value)}
+        maxLength={at ? undefined : COMMENT_CHARS}
+        placeholder={placeholder}
+        aria-label={placeholder}
+        onChange={(event) => {
+          setBody(event.target.value)
+          onDraftChange?.(event.target.value)
+        }}
         onKeyDown={(event) => {
-          if (
-            event.key === 'Enter' &&
-            isMod(event.nativeEvent) &&
-            !event.nativeEvent.isComposing &&
-            event.keyCode !== 229
-          ) {
+          if (isPlainEnter(event)) {
             event.preventDefault()
-            submit()
+            event.stopPropagation()
+            void submit()
           }
         }}
         className="kp-review-pop__field"
       />
+      {error && (
+        <p role="alert" className="text-small text-danger">
+          {t('artifacts:comments.saveFailed', { error })}
+        </p>
+      )}
       <div className="kp-review-pop__foot">
-        <Button variant="ghost" size="sm" onClick={cancel}>
+        <Button variant="ghost" size="sm" onClick={onCancel} disabled={busy}>
           {t('artifacts:comments.cancel')}
         </Button>
-        <Button size="sm" disabled={!body.trim()} onClick={submit}>
+        <Button size="sm" disabled={!body.trim()} loading={busy} onClick={() => void submit()}>
           {t('files:review.addButton')}
-          <kbd className="kp-review-pop__kbd">{formatShortcut('Mod+Enter')}</kbd>
+          <kbd className="kp-review-pop__kbd">{formatShortcut('Enter')}</kbd>
         </Button>
       </div>
     </motion.div>

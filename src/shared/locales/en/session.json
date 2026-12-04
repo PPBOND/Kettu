@@ -880,6 +880,7 @@
     "alreadyUndone": "This turn’s file changes were already undone",
     "undoBusy": "Wait until the session finishes running to undo",
     "review": "Review",
+    "reviewTurn": "Changes in this turn",
     "reviewRepo": "Review changes in {{repo}}",
     "commit": "Commit and open PR",
     "commitShort": "Commit",
@@ -1680,7 +1681,7 @@
     "quote": "Quoted text",
     "side": "Side chat",
     "add": "Add",
-    "addKeys": "{{add}} to add · {{send}} to add and send"
+    "addKeys": "{{add}} to add to the draft"
   },
   "planCard": {
     "label": "Plan",

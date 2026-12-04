@@ -55,7 +55,8 @@ vi.mock('@renderer/lib/host', async (importOriginal) => {
   }
 })
 
-vi.mock('../open-change-diff', () => ({
+vi.mock('../open-change-diff', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../open-change-diff')>()),
   openChangeDiff: (...args: unknown[]) => openChangeDiffMock(...args),
 }))
 

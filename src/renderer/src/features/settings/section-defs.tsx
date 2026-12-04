@@ -177,7 +177,7 @@ import {
   OpenAtLogin,
   OpenLinksIn,
   OutlineSummaries,
-  PromptCacheDropNotice,
+  PromptCacheNotice,
   ReduceMotion,
   RememberedSitesList,
   RunningSend,
@@ -302,10 +302,26 @@ export function useGeneralSection(): SectionDef {
         render: () => <OutlineSummaries label={t('general.outlineSummaries.name')} />,
       },
       {
+        id: 'prompt-cache-expiry-notice',
+        setting: 'general.prompt-cache-expiry-notice',
+        group: thread,
+        render: () => (
+          <PromptCacheNotice
+            field="promptCacheExpiryNotice"
+            label={t('general.promptCacheExpiryNotice.name')}
+          />
+        ),
+      },
+      {
         id: 'prompt-cache-drop-notice',
         setting: 'general.prompt-cache-drop-notice',
         group: thread,
-        render: () => <PromptCacheDropNotice label={t('general.promptCacheDropNotice.name')} />,
+        render: () => (
+          <PromptCacheNotice
+            field="promptCacheDropNotice"
+            label={t('general.promptCacheDropNotice.name')}
+          />
+        ),
       },
       {
         id: 'thought-expand',

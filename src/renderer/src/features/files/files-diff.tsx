@@ -5,6 +5,7 @@ import { useCodeThemes } from '@renderer/features/session/markdown/code-themes'
 import { getDiffsPool } from '@renderer/features/session/markdown/diff-pool'
 import { useDark } from '@renderer/hooks/use-dark'
 import { useDiffStyle } from '@renderer/stores/diff-style'
+import { DIFF_COMMENT_CSS, type DiffCommentControls } from './diff-comment'
 import { hunkHeader } from './hunk-header'
 
 // @pierre/diffs mixes a changed row's tint into the background once more, which leaves a
@@ -34,14 +35,19 @@ function FilesDiffImpl({
   fileDiff,
   selected,
   onSelect,
+  comments,
+  expandUnchanged = false,
 }: {
   fileDiff: FileDiffMetadata
   selected: SelectedLineRange | null
   onSelect: (range: SelectedLineRange | null) => void
+  comments: DiffCommentControls
+  expandUnchanged?: boolean
 }) {
   const dark = useDark()
   const theme = useCodeThemes()
   const diffStyle = useDiffStyle((s) => s.style)
+  const enableGutterUtility = Boolean(comments.renderGutterUtility)
   const options = useMemo(
     () => ({
       theme,
@@ -54,10 +60,12 @@ function FilesDiffImpl({
       disableFileHeader: true,
       preferredHighlighter: 'shiki-js' as const,
       enableLineSelection: true,
+      enableGutterUtility,
+      expandUnchanged,
       onLineSelected: onSelect,
-      unsafeCSS: TINTS_AS_GIVEN + FLAT_SEPARATOR + CODE_SPACING,
+      unsafeCSS: TINTS_AS_GIVEN + FLAT_SEPARATOR + CODE_SPACING + DIFF_COMMENT_CSS,
     }),
-    [dark, theme, diffStyle, onSelect],
+    [dark, theme, diffStyle, onSelect, enableGutterUtility, expandUnchanged],
   )
   const pool = useMemo(() => getDiffsPool(), [])
   const first = fileDiff.hunks[0]
@@ -72,6 +80,9 @@ function FilesDiffImpl({
         fileDiff={fileDiff}
         options={options}
         selectedLines={selected}
+        lineAnnotations={comments.lineAnnotations}
+        renderAnnotation={comments.renderAnnotation}
+        renderGutterUtility={comments.renderGutterUtility}
         className="files-diff"
       />
     </WorkerPoolContext.Provider>

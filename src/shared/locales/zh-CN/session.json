@@ -830,6 +830,7 @@
     "alreadyUndone": "这一轮的文件改动已撤销",
     "undoBusy": "会话运行中，结束后可撤销",
     "review": "查看",
+    "reviewTurn": "本轮会话改动",
     "reviewRepo": "查看 {{repo}} 的改动",
     "commit": "提交并创建 PR",
     "commitShort": "提交",
@@ -1600,7 +1601,7 @@
     "quote": "引用的文字",
     "side": "侧聊",
     "add": "加入",
-    "addKeys": "{{add}} 加入 · {{send}} 加入并立即发送"
+    "addKeys": "{{add}} 暂存批注"
   },
   "planCard": {
     "label": "计划",

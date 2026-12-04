@@ -9,7 +9,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { Comment01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { CommentDraft } from '@renderer/features/artifacts/comment-pop'
+import { FILE_COMMENT_WIDTH, FileCommentCard } from './file-comment-pop'
 import { lineRef, type FilePassage } from './file-quote'
 import { nameOf } from './paths'
 
@@ -30,8 +30,6 @@ export interface PassageAt {
 }
 
 const HIGHLIGHT = 'file-note'
-/** The comment card's widest, as under a document's block. */
-const CARD_WIDTH = 560
 const EDGE = 12
 
 export function PassageActions({
@@ -41,7 +39,6 @@ export function PassageActions({
   width,
   agent,
   canComment,
-  queued,
   onComment,
   onAsk,
   onWriting,
@@ -54,7 +51,6 @@ export function PassageActions({
   width: number
   agent: PassageAgent | null
   canComment: boolean
-  queued: boolean
   onComment: (passage: FilePassage, note: string) => Promise<void>
   onAsk: (passage: FilePassage) => void
   /** The comment card opened, which holds the passage until `onClose`. */
@@ -75,7 +71,7 @@ export function PassageActions({
   }, [writing, at.range])
 
   if (writing) {
-    const cardWidth = Math.min(CARD_WIDTH, Math.max(0, width - 2 * EDGE))
+    const cardWidth = Math.min(FILE_COMMENT_WIDTH, Math.max(0, width - 2 * EDGE))
     const left = Math.max(EDGE, Math.min(width - cardWidth - EDGE, at.x))
     return (
       <div
@@ -83,21 +79,13 @@ export function PassageActions({
         style={{ top: at.y + at.height + 10, left, width: cardWidth }}
         data-file-comment-pop=""
       >
-        <CommentDraft
-          anchor={{
-            version: 0,
-            path,
-            page: null,
-            offset: null,
-            tag: passage.lines ? lineRef(nameOf(path), passage.lines) : nameOf(path),
-            text: passage.text,
-            missing: false,
-          }}
-          at={null}
-          inline
-          waiting={queued ? t('files:note.queuedHint') : null}
+        <FileCommentCard
+          label={passage.lines ? lineRef(nameOf(path), passage.lines) : nameOf(path)}
+          title={passage.lines ? lineRef(path, passage.lines) : path}
+          text={passage.text}
+          prose
           onCancel={onClose}
-          onSave={async (body) => {
+          onSubmit={async (body) => {
             await onComment(passage, body)
             window.getSelection()?.removeAllRanges()
             onClose()

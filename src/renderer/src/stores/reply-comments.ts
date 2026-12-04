@@ -49,14 +49,18 @@ function setComments(sessionId: string, comments: ReplyComment[]): void {
 }
 
 /**
- * Puts the comment among the others in thread order: by message, then by where in it the passage
- * starts. A message no longer loaded lies in older pages, so before every loaded one.
+ * File comments stay in review order. Reply comments follow their messages and passages.
  */
 export function addComment(sessionId: string, comment: ReplyComment): void {
+  const current = commentsOf(sessionId)
+  if (comment.file) {
+    setComments(sessionId, [...current, comment])
+    return
+  }
   const order = useThreadsStore.getState().replicas[sessionId]?.state?.order ?? []
   const at = order.indexOf(comment.entryId)
-  const current = commentsOf(sessionId)
   const before = (other: ReplyComment): boolean => {
+    if (other.file) return false
     const index = order.indexOf(other.entryId)
     return index < at || (index === at && other.start <= comment.start)
   }

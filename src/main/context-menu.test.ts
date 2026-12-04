@@ -125,6 +125,7 @@ function makeActions() {
     redo: vi.fn(),
     cut: vi.fn(),
     copy: vi.fn(),
+    copyImage: vi.fn(),
     paste: vi.fn(),
     pasteAndMatchStyle: vi.fn(),
     delete: vi.fn(),
@@ -201,6 +202,7 @@ class FakeWebContents extends EventEmitter {
   redo = vi.fn()
   cut = vi.fn()
   copy = vi.fn()
+  copyImageAt = vi.fn()
   paste = vi.fn()
   pasteAndMatchStyle = vi.fn()
   delete = vi.fn()
@@ -459,6 +461,7 @@ describe('buildContextMenuTemplate', () => {
       redo: 'Redo',
       cut: 'Cut',
       copy: 'Copy',
+      copyImage: 'Copy image',
       paste: 'Paste',
       pasteAndMatchStyle: 'Paste and Match Style',
       delete: 'Delete',
@@ -472,6 +475,7 @@ describe('buildContextMenuTemplate', () => {
       redo: '重做',
       cut: '剪切',
       copy: '拷贝',
+      copyImage: '复制图片',
       paste: '粘贴',
       pasteAndMatchStyle: '粘贴并匹配样式',
       delete: '删除',
@@ -487,6 +491,24 @@ describe('buildContextMenuTemplate', () => {
 })
 
 describe('attachContextMenu', () => {
+  it('copies the displayed image at the native context menu position', () => {
+    const contents = new FakeWebContents()
+    attachContextMenu(contents as unknown as WebContents)
+    contents.emit(
+      'context-menu',
+      {},
+      makeParams({
+        mediaType: 'image',
+        hasImageContents: true,
+        srcURL: 'blob:http://localhost:5173/image',
+      }),
+    )
+    const template = state.buildFromTemplate.mock.calls[0]![0] as MenuItemConstructorOptions[]
+    clickItem(template, 'Copy image')
+    expect(contents.copyImageAt).toHaveBeenCalledWith(100, 200)
+    expect(contents.copy).not.toHaveBeenCalled()
+  })
+
   it('opens an editable menu with Paste enabled for image clipboard and dispatches webContents.paste', async () => {
     const contents = new FakeWebContents()
     const win = { isDestroyed: () => false }

@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type ReactNode,
   type RefObject,
 } from 'react'
@@ -64,6 +65,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { fileManagerName, formatShortcut, isMod, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
+import { isMarkdownFile } from './file-location'
 import { playerFailure } from '@renderer/features/session/media/failure'
 import { PlayElsewhere, UnsupportedReason } from '@renderer/features/session/media/local-media'
 import {
@@ -78,6 +80,7 @@ import { ZoomControls, type ZoomLevel } from '@renderer/features/session/media/z
 import type { Size } from '@renderer/features/session/media/zoom'
 import { toast } from '@renderer/components/ui/toast'
 import { agentName } from '@renderer/stores/agents'
+import { useReplyCommentsStore } from '@renderer/stores/reply-comments'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
@@ -96,9 +99,9 @@ import {
 } from '@renderer/stores/files'
 import {
   addFileReview,
-  useFileReviews,
+  useFileReviewMarkers,
   useFileReviewsStore,
-  type FileReviewItem,
+  type FileReviewMarker,
 } from '@renderer/stores/file-reviews'
 import { addPreviewChatContext, usePreviewFloatingChat } from '@renderer/stores/preview-chat'
 import { ChangeBadge } from './change-badge'
@@ -109,7 +112,7 @@ import { clampRectToBounds, type AnchorRect } from './file-note-model'
 import { isHtmlFile, previewHtml, useHtmlPreview } from './html-preview'
 import { fileQuote, linesPassage, selectedPassage, type FilePassage } from './file-quote'
 import { mentionPaths, quoteInComposer, useComposerTarget } from './mention-lines'
-import { sendFileSelectionNote, useNoteSendAvailability } from './file-note-send'
+import { stageFileComment, useNoteSendAvailability } from './file-note-send'
 import { resolveFilePath } from './file-location'
 import { copyPaths, isLocalProject } from './operations'
 import { openInEditor } from './open-in-editor'
@@ -167,7 +170,7 @@ export function FilePreview({
   const fileRoot = file.root ?? projectPath
   const relPath = file.relativePath ?? file.path
   const displayPath = displayPathOf(file)
-  const markdown = isMarkdown(relPath) && file.content?.kind === 'text'
+  const markdown = isMarkdownFile(relPath) && file.content?.kind === 'text'
   const office = officeFormatOf(relPath)
   const local = isLocalProject(fileRoot)
   const sessionId = panelSession(panel)
@@ -178,13 +181,12 @@ export function FilePreview({
   const root = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const selected = useSelectedLines(root, projectPath, file, source)
-  const allReviews = useFileReviews(panel)
-  const hoveredReviewId = useFileReviewsStore((s) => s.hovered)
+  const allReviews = useFileReviewMarkers(panel)
+  const localHovered = useFileReviewsStore((s) => s.hovered)
+  const composerHovered = useReplyCommentsStore((s) => s.hovered)
+  const hoveredReviewId = localHovered ?? composerHovered
   const fileReviews = useMemo(
-    () =>
-      allReviews
-        .map((item, index) => ({ item, number: index + 1 }))
-        .filter(({ item }) => item.path === file.path),
+    () => allReviews.filter(({ item }) => item.path === file.path),
     [allReviews, file.path],
   )
   const [draftPop, setDraftPop] = useState<{
@@ -573,14 +575,24 @@ export function FilePreview({
             at={activeDraftPop.at}
             onCancel={() => setDraftPop(null)}
             onSubmit={(comment) => {
-              addFileReview(panel, {
-                projectPath,
-                path: activeDraftPop.path,
-                startLine: activeDraftPop.range[0],
-                endLine: activeDraftPop.range[1],
-                text: activeDraftPop.text,
-                comment,
-              })
+              if (sessionId) {
+                stageFileComment(sessionId, {
+                  projectPath,
+                  path: displayPath,
+                  openPath: activeDraftPop.path,
+                  passage: { lines: activeDraftPop.range, text: activeDraftPop.text },
+                  note: comment,
+                })
+              } else {
+                addFileReview(panel, {
+                  projectPath,
+                  path: activeDraftPop.path,
+                  startLine: activeDraftPop.range[0],
+                  endLine: activeDraftPop.range[1],
+                  text: activeDraftPop.text,
+                  comment,
+                })
+              }
               setDraftPop(null)
             }}
           />
@@ -597,8 +609,6 @@ function displayPathOf(file: OpenFile): string {
     ? `${nameOf(file.root.replace(/\\/g, '/').replace(/\/+$/, ''))}/${relPath}`
     : relPath
 }
-
-const isMarkdown = (path: string) => /\.(md|markdown|mdx)$/i.test(path)
 
 /**
  * The passage selected in the file as it shows: in the editor, by its main selection, or in the
@@ -715,7 +725,7 @@ function useSelectedLines(
 
 /** Markdown shows rendered unless the source was chosen or a reference asks for a line. */
 const rendered = (file: OpenFile, source: boolean) =>
-  isMarkdown(file.relativePath ?? file.path) && !source && file.line === null
+  isMarkdownFile(file.relativePath ?? file.path) && !source && file.line === null
 
 /** The text with its unsaved edits, when it has any. */
 function editedText(projectPath: string, file: OpenFile): string | null {
@@ -873,7 +883,7 @@ function Body({
   panel: string
   file: OpenFile
   onPicture: (path: string, picture: Picture | null) => void
-  reviews: readonly { item: FileReviewItem; number: number }[]
+  reviews: readonly FileReviewMarker[]
   hoveredReviewId: string | null
   draftRange: [number, number] | null
   onGutterSelect?: (range: [number, number], at: AnchorBox) => void
@@ -1047,8 +1057,7 @@ const readerPassages = new Map<string, FilePassage>()
 const readerKey = (projectPath: string, path: string) => `${projectPath}\0${path}`
 
 /**
- * A Markdown file in the document reader. Selected words are commented on straight to the panel's
- * session as a message quoting the file, its lines and the words, or asked about in its composer.
+ * A Markdown file in the document reader, with selected passages added to the session's composer.
  */
 function FileReader({
   projectPath,
@@ -1070,22 +1079,27 @@ function FileReader({
   )
   const send = usePassageSend(projectPath, panel, file)
   return (
+    <RenderedMarkdown
+      viewKey={`${projectPath}\0${panel}\0${file.path}`}
+      text={text}
+      preview={preview}
+      sessionId={send.sessionId}
+      {...send.actions}
+    />
+  )
+}
+
+export function RenderedMarkdown(props: ComponentProps<typeof MarkdownReader>) {
+  return (
     <Suspense fallback={<Lines />}>
-      <MarkdownReader
-        viewKey={`${projectPath}\0${panel}\0${file.path}`}
-        text={text}
-        preview={preview}
-        sessionId={send.sessionId}
-        {...send.actions}
-      />
+      <MarkdownReader {...props} />
     </Suspense>
   )
 }
 
 /**
- * What words selected in a file's reading view do: commented on straight to the panel's session
- * as a message quoting the file and the words, or asked about in its composer. The passage last
- * selected is kept for the pane's own reference button and shortcut.
+ * Comments and questions about a reading view's selection go to the session's composer. Its last
+ * selection is kept for the pane's own reference button and shortcut.
  */
 function usePassageSend(projectPath: string, panel: string, file: OpenFile) {
   const { t } = useTranslation(['files', 'composer'])
@@ -1111,19 +1125,17 @@ function usePassageSend(projectPath: string, panel: string, file: OpenFile) {
       path,
       agent,
       canComment: availability.canSend && !file.agent,
-      queued: availability.canSend && availability.mode === 'queue',
       onSelect: (passage: FilePassage | null) =>
         passage ? readerPassages.set(key, passage) : readerPassages.delete(key),
       onComment: async (passage: FilePassage, note: string) => {
         if (!sessionId) throw new Error(t('note.disabled.noSession'))
-        const result = await sendFileSelectionNote({
-          sessionId,
+        stageFileComment(sessionId, {
+          projectPath,
           path,
+          openPath: file.path,
           passage,
           note,
-          optimistic: availability.canSend && availability.mode === 'send',
         })
-        if (result.outcome === 'queued') toast(t('note.queuedToast'))
       },
       onAsk: (passage: FilePassage) => {
         if (floatingChat.active && floatingChat.sessionId) {

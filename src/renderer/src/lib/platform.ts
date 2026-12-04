@@ -107,6 +107,19 @@ export function isMod(
   return isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
 }
 
+/** Plain Enter outside IME composition; Shift+Enter remains available for a new line. */
+export function isPlainEnter(event: React.KeyboardEvent): boolean {
+  return (
+    event.key === 'Enter' &&
+    !event.shiftKey &&
+    !event.altKey &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.nativeEvent.isComposing &&
+    event.keyCode !== 229
+  )
+}
+
 /** The platform's file manager, in the interface language: Finder, Explorer or the file manager. */
 export function fileManagerName(): string {
   return i18n.t(isMac ? 'fileManager.mac' : isWindows ? 'fileManager.windows' : 'fileManager.linux')

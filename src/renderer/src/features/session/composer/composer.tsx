@@ -290,6 +290,8 @@ export function Composer({
   const delegateDisabled =
     agentsLoaded && delegatableCount === 0 ? t('delegation.noAgents') : undefined
   const [delegating, setDelegating] = useState(false)
+  const sendingComments = useRef(false)
+  const [submittingComments, setSubmittingComments] = useState(false)
   const accountStatus = useAccountStore((s) => s.status)
   const hostsStatus = useHostsStore((s) => s.status)
   const selfName = t('place.thisComputer', isMac ? { context: 'mac' } : {})
@@ -344,13 +346,14 @@ export function Composer({
   const can = (holds: boolean, blocked: AttachmentsBlock | null) => ({
     canDelegateSend:
       activeDelegate !== null && !starting && !heldOutside && !delegating && holds && !blocked,
-    canSend: idle && holds && !blocked && (!mustSwitch || pending !== null),
+    canSend: idle && holds && !blocked && !submittingComments && (!mustSwitch || pending !== null),
     // During an active turn the primary shortcut queues or steers by setting; while idle-waiting
     // on background work, follow-ups go straight into the session via `sessions.queue`.
     canQueue:
       (activeRunning || (waitingBackground && !heldOutside)) &&
       holds &&
       !blocked &&
+      !submittingComments &&
       pending === null &&
       !mustSwitch,
   })
@@ -710,7 +713,12 @@ export function Composer({
 
   /** With `shown`, the session is free, so the message shows in the thread as it goes. */
   const queue = (steer: boolean, shown = false) => {
+    if (sendingComments.current) return
     const { taken, sent, content, commentIds, summary } = takeContent()
+    if (commentIds.length > 0) {
+      sendingComments.current = true
+      setSubmittingComments(true)
+    }
     useSuggestionsStore.getState().stopEditing(sessionId)
     const unshow = shown ? showSending(sessionId, content) : null
     const releaseSuggestion = shown ? null : suppressSuggestion(sessionId)
@@ -738,6 +746,11 @@ export function Composer({
         releaseSuggestion?.(true)
         if (sent) setPaneSelection(sent)
         box.restore(taken)(reason)
+      })
+      .finally(() => {
+        if (commentIds.length === 0) return
+        sendingComments.current = false
+        setSubmittingComments(false)
       })
   }
 
@@ -956,11 +969,15 @@ export function Composer({
   // The cache write the notice was closed for, so it stays closed until the next one expires.
   const [noticeClosedFor, setNoticeClosedFor] = useState<number | null>(null)
   const [dropClosedFor, setDropClosedFor] = useState<string | null>(null)
+  const cacheExpiryNoticeEnabled = useSettingsStore(
+    (s) => s.settings.thread.promptCacheExpiryNotice,
+  )
   const cacheDropNoticeEnabled = useSettingsStore(
     (s) => s.settings.thread.promptCacheDropNotice ?? DEFAULT_SETTINGS.thread.promptCacheDropNotice,
   )
   const reread = session.usage?.used ?? 0
   const cacheNoticeShown =
+    cacheExpiryNoticeEnabled &&
     timed !== null &&
     cachePhase === 'expired' &&
     holdsMessage &&

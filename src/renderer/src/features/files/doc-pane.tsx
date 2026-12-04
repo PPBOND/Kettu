@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { TurnReviewPane } from '@renderer/features/session/entries/turn-review-pane'
 import { PaneBody } from '@renderer/features/shell/panel-button'
 import { openDiff, showOpenFile, useFilesStore, watchFiles } from '@renderer/stores/files'
 import { shownDoc, useViewStore, type DocTab } from '@renderer/stores/view'
@@ -28,6 +29,13 @@ export default function DocPane({ projectPath, panel }: { projectPath: string; p
     return (
       <PaneBody>
         <DiffPreview key={tab.id} projectPath={projectPath} panel={panel} tab={tab} />
+      </PaneBody>
+    )
+  }
+  if (tab?.kind === 'turnReview') {
+    return (
+      <PaneBody>
+        <TurnReviewPane key={tab.id} projectPath={projectPath} sessionId={panel} tab={tab} />
       </PaneBody>
     )
   }

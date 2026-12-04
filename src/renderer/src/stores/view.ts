@@ -181,6 +181,7 @@ export type SidePane =
   | 'artifacts'
   | 'file'
   | 'diff'
+  | 'turnReview'
   | 'artifact'
   | 'plugin'
   | 'board'
@@ -190,7 +191,7 @@ export type SidePane =
  * The kinds opened from a list, each a tab of its own: files, their changes, artifacts and the
  * panes of plugins.
  */
-export type DocKind = 'file' | 'diff' | 'artifact' | 'plugin'
+export type DocKind = 'file' | 'diff' | 'turnReview' | 'artifact' | 'plugin'
 
 /** The kinds a session has one tab of. */
 export type SingleTab = Exclude<SidePane, 'terminal' | 'browser' | 'devices' | 'surfaces' | DocKind>
@@ -221,6 +222,7 @@ export type DocTarget =
       /** Repository root when viewing a diff from a sub-repository or added repository folder. */
       repoPath?: string
     }
+  | { kind: 'turnReview'; id: string; toolIds: string[]; paths?: string[] }
   | { kind: 'artifact'; id: string }
   | {
       // A pane of a plugin, which draws one of its views; `id` joins the plugin's and the view's.
@@ -234,7 +236,7 @@ export type DocTarget =
 /** A tab of those kinds; the preview tab is the one the next single click replaces. */
 export type DocTab = DocTarget & { preview: boolean }
 
-const DOC_KINDS: readonly SidePane[] = ['file', 'diff', 'artifact', 'plugin']
+const DOC_KINDS: readonly SidePane[] = ['file', 'diff', 'turnReview', 'artifact', 'plugin']
 
 export function isDocKind(pane: SidePane | null | undefined): pane is DocKind {
   return !!pane && DOC_KINDS.includes(pane)
@@ -2554,6 +2556,12 @@ export function openDoc(
     }
     const open = docs.find((tab) => docKey(tab) === key)
     if (open) {
+      if (target.kind === 'turnReview' && open.kind === 'turnReview') {
+        const updated = docs.map((tab) =>
+          tab === open ? { ...target, preview: preview && open.preview } : tab,
+        )
+        return { ...shown, sideDocs: withDocs(s.sideDocs, panel, updated) }
+      }
       if (!open.preview || preview) return shown
       const kept = docs.map((tab) => (tab === open ? { ...tab, preview: false } : tab))
       return { ...shown, sideDocs: withDocs(s.sideDocs, panel, kept) }
