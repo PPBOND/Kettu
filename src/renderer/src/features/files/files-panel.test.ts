@@ -200,7 +200,7 @@ vi.mock('@renderer/stores/threads', () => ({
 }))
 
 vi.mock('@renderer/stores/file-reviews', () => ({
-  useFileReviews: () => [],
+  useFileReviewMarkers: () => [],
 }))
 
 vi.mock('./changes', () => ({

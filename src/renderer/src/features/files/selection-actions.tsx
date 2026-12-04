@@ -9,7 +9,6 @@ export default function SelectionActions({
   path,
   agent,
   canComment,
-  queued,
   onSelect,
   onComment,
   onAsk,
@@ -19,7 +18,6 @@ export default function SelectionActions({
   path: string
   agent: PassageAgent | null
   canComment: boolean
-  queued: boolean
   onSelect: (passage: FilePassage | null) => void
   onComment: (passage: FilePassage, note: string) => Promise<void>
   onAsk: (passage: FilePassage) => void
@@ -105,7 +103,6 @@ export default function SelectionActions({
           width={selected.width}
           agent={agent}
           canComment={canComment}
-          queued={queued}
           onComment={onComment}
           onAsk={(passage) => {
             window.getSelection()?.removeAllRanges()

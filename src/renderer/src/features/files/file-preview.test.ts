@@ -221,7 +221,7 @@ vi.mock('@renderer/stores/files', () => ({
 
 vi.mock('@renderer/stores/file-reviews', () => ({
   addFileReview: vi.fn(),
-  useFileReviews: () => [],
+  useFileReviewMarkers: () => [],
   useFileReviewsStore: (selector: (s: { hovered: null }) => unknown) => selector({ hovered: null }),
 }))
 
@@ -260,7 +260,8 @@ vi.mock('./open-in-editor', () => ({
   openInEditor: openInEditorMock,
 }))
 
-vi.mock('./file-location', () => ({
+vi.mock('./file-location', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./file-location')>()),
   resolveFilePath: (projectPath: string, relPath: string) => ({
     absolutePath: `${projectPath}/${relPath}`,
   }),

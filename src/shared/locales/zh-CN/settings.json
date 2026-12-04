@@ -158,6 +158,11 @@
       "description": "打开大纲时，由小模型撰写大纲。",
       "keywords": "大纲 标题 总结 模型 额度 outline titles summary"
     },
+    "promptCacheExpiryNotice": {
+      "name": "提示词缓存过期提醒",
+      "description": "撰写消息时，若提示词缓存可能已过期，则显示提醒。",
+      "keywords": "提示词缓存可能已过期 缓存 全价 重新读取 费用 prompt cache expiry"
+    },
     "promptCacheDropNotice": {
       "name": "Prompt Cache 命中下降提醒",
       "description": "回合结束后，若实测提示词缓存命中率明显下降，则显示提醒。",

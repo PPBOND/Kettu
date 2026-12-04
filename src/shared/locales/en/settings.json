@@ -159,6 +159,11 @@
       "description": "A small model writes the outline when you open it.",
       "keywords": "outline titles summary model credits"
     },
+    "promptCacheExpiryNotice": {
+      "name": "Prompt cache expiry notice",
+      "description": "Show a warning while composing a message when the prompt cache may have expired.",
+      "keywords": "prompt cache expired expiry full price reread tokens warning"
+    },
     "promptCacheDropNotice": {
       "name": "Prompt cache drop notice",
       "description": "Show a notice after a turn when measured prompt cache hits drop sharply.",

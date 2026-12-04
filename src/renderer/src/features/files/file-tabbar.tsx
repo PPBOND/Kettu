@@ -30,7 +30,7 @@ import {
   closeFileTabs,
   useFilesStore,
 } from '@renderer/stores/files'
-import { useFileReviews } from '@renderer/stores/file-reviews'
+import { useFileReviewMarkers } from '@renderer/stores/file-reviews'
 import {
   docKey,
   keepDoc,
@@ -92,7 +92,7 @@ export function FileTabBar({
   const sessionId = panelSession(panel)
   const composerTarget = useComposerTarget(panel)
   const openFiles = useFilesStore((s) => s.open[projectPath])
-  const reviews = useFileReviews(panel)
+  const reviews = useFileReviewMarkers(panel)
   const hover = useAnchoredFileHover()
 
   const tabFilePath = (tab: FileDocTab) =>
@@ -100,7 +100,7 @@ export function FileTabBar({
 
   const reviewCounts = useMemo(() => {
     const counts = new Map<string, number>()
-    for (const item of reviews) counts.set(item.path, (counts.get(item.path) ?? 0) + 1)
+    for (const { item } of reviews) counts.set(item.path, (counts.get(item.path) ?? 0) + 1)
     return counts
   }, [reviews])
 

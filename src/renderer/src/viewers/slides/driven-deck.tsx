@@ -320,25 +320,15 @@ export function DrivenDeck({
       const src = sourceRef.current
       const base = src.loaded
       if (!base || src.head === null) return tell('failed')
-      let made: Made | null = null
-      const apply = (text: string): string | null => {
-        const deck = deckOf(text)
-        made = deck ? make(deck) : null
-        return made ? `${JSON.stringify(made.deck, null, 2)}\n` : null
-      }
-      let text = apply(base.text)
-      if (text === null) return
+      if (base.version !== src.head) return tell('conflict')
+      const deck = deckOf(base.text)
+      const made = deck ? make(deck) : null
+      if (!made) return
+      const text = `${JSON.stringify(made.deck, null, 2)}\n`
       now.busy = true
       tell('saving')
-      let written = await src.write(src.head, text, (made as Made | null)?.files)
-      if (!written.ok && written.code === 'conflict') {
-        const latest = await sourceRef.current.latest()
-        text = latest ? apply(latest.text) : null
-        written =
-          latest && text !== null
-            ? await sourceRef.current.write(latest.version, text, (made as Made | null)?.files)
-            : { ok: false, code: 'conflict' }
-      }
+      // Structural edits name slides and elements by index. A newer deck can move the target.
+      const written = await src.write(base.version, text, made.files)
       now.busy = false
       if (!written.ok) {
         return tell(
@@ -354,7 +344,7 @@ export function DrivenDeck({
       setMoved([])
       setPreview(null)
       tell('saved', written.version)
-      const select = (made as Made | null)?.select
+      const select = made.select
       if (select) selectRef.current(select)
     },
     [save, tell],

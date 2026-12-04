@@ -41,8 +41,10 @@
   "review": {
     "addTitle": "为 {{target}} 添加评审意见",
     "placeholder": "写下针对这几行代码的评审意见…",
-    "addButton": "加入评审",
+    "passagePlaceholder": "写下针对这段文字的批注…",
+    "addButton": "暂存批注",
     "codeBadge": "附带代码 · {{chars}} 字",
+    "passageBadge": "附带原文 · {{chars}} 字",
     "summaryBadge": "超长传概要 · {{chars}} 字",
     "pendingCount_other": "{{count}} 条待确认评审",
     "dockLabel": "待确认的代码评审",
@@ -226,6 +228,12 @@
     "completions": "补全"
   },
   "diff": {
+    "beforeSide": "改动前",
+    "afterSide": "改动后",
+    "commentOneSide": "选择差异同一侧的行来评论。",
+    "commentCommit": "提交 {{ref}} 的差异 · {{side}}",
+    "commentWorkingTree": "工作区差异 · {{side}}",
+    "commentTurn": "本轮会话的第 {{index}} 处记录 · {{side}}",
     "failed": "无法显示此更改",
     "binaryDescription": "不显示二进制文件的更改。",
     "tooLargeTitle": "文件太大，无法比较",
@@ -244,6 +252,7 @@
     "position": "{{current}} / {{total}}",
     "openFile": "打开文件",
     "style": "差异显示方式",
+    "viewChanges": "差异",
     "unified": "统一",
     "split": "并排"
   },

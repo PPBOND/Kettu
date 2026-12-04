@@ -278,7 +278,7 @@ const NO_DOCS: DocTab[] = []
 
 /** The panel's diff, artifact and plugin tabs; file tabs live inside the Files workspace. */
 function useDocItems(panel: string, hostId: string | null): SurfaceItem[] {
-  const { t, i18n } = useTranslation(['shell'])
+  const { t, i18n } = useTranslation(['shell', 'session'])
   const surfaces = usePluginSurfaces(hostId)
   const docs = useViewStore((s) => s.sideDocs[panel] ?? NO_DOCS)
   const shown = useViewStore((s) => (isDocKind(s.sidePane[panel]) ? s.sideDoc[panel] : undefined))
@@ -344,6 +344,17 @@ function useDocItems(panel: string, hostId: string | null): SurfaceItem[] {
               size={14}
             />
           ),
+          dot: null,
+        }
+      }
+      if (tab.kind === 'turnReview') {
+        const name = t('session:changes.reviewTurn')
+        return {
+          ...item,
+          name,
+          note: '',
+          title: name,
+          icon: <PaneIcon icon={GitCompareIcon} size={14} />,
           dot: null,
         }
       }

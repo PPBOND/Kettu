@@ -1,10 +1,22 @@
-import { useEffect, useId, useMemo, useState, type RefObject } from 'react'
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react'
 import {
   ArrowRight01Icon,
+  ArrowLeft01Icon,
   CheckmarkCircle02Icon,
   Delete02Icon,
   File01Icon,
   LinkSquare02Icon,
+  ViewIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ChangedFile, GitStatus } from '@shared/git'
@@ -20,7 +32,8 @@ import {
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { ChangeBadge } from '@renderer/features/files/change-badge'
-import { Diff } from '@renderer/features/session/markdown'
+import { hostFilePath, isMarkdownFile } from '@renderer/features/files/file-location'
+import { ReviewableDiff } from '@renderer/features/files/reviewable-diff'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
 import {
@@ -32,7 +45,8 @@ import {
 } from '@renderer/stores/git'
 import { diffId, openFile } from '@renderer/stores/files'
 import { useViewStore } from '@renderer/stores/view'
-import { openChangeDiff, repoFileInProject } from '../open-change-diff'
+import { ChangesWithTree } from '../change-tree'
+import { changeDiffTarget, openChangeDiff, repoFileInProject } from '../open-change-diff'
 import { ErrorRow, LineBar, LineCounts, PartHead, Count } from '../rows'
 import { projectRelative } from '../sync'
 import { sameRepoPath } from '@renderer/stores/project-repos'
@@ -42,6 +56,9 @@ import { prepareInlineDiff, pruneExpandedPaths, toggleExpandedPath } from './inl
 
 const NO_PATHS: readonly string[] = []
 const EMPTY_OPEN: ReadonlySet<string> = new Set()
+const FullDiff = lazy(async () => ({
+  default: (await import('@renderer/features/files/diff-preview')).DiffPreviewContent,
+}))
 
 // Opening a full diff or file from a row keeps a dedicated tab right after the Git tab.
 const KEPT = { fromPanel: true }
@@ -76,7 +93,11 @@ export function ChangesPage({
   const [expandedState, setExpandedState] = useState<{
     projectPath: string
     paths: ReadonlySet<string>
-  }>(() => ({ projectPath, paths: EMPTY_OPEN }))
+    active: string | null
+  }>(() => ({ projectPath, paths: EMPTY_OPEN, active: null }))
+  const list = useRef<HTMLDivElement>(null)
+  const listPosition = useRef<{ projectPath: string; top: number } | null>(null)
+  const [review, setReview] = useState<{ projectPath: string; path: string } | null>(null)
 
   // An opener, such as the popover's Commit…, picks the files and takes the box's focus.
   useEffect(() => {
@@ -97,6 +118,15 @@ export function ChangesPage({
     const current = expandedState.projectPath === projectPath ? expandedState.paths : EMPTY_OPEN
     return pruneExpandedPaths(current, files)
   }, [expandedState, projectPath, files])
+  const reviewed =
+    review?.projectPath === projectPath
+      ? files.find((file) => file.path === review.path)
+      : undefined
+  useLayoutEffect(() => {
+    if (!reviewed && list.current && listPosition.current?.projectPath === projectPath) {
+      list.current.scrollTop = listPosition.current.top
+    }
+  }, [projectPath, reviewed])
 
   if (!data) {
     return error ? (
@@ -125,16 +155,28 @@ export function ChangesPage({
   const insertions = clean.reduce((n, file) => n + (file.insertions ?? 0), 0)
   const deletions = clean.reduce((n, file) => n + (file.deletions ?? 0), 0)
   const ticked = clean.filter((file) => !leftOut.includes(file.path))
-  const toggleOpen = (path: string): void => {
+  const active = expandedState.projectPath === projectPath ? expandedState.active : null
+  const showFile = (path: string): void => {
     setExpandedState((prev) => {
       const base =
         prev.projectPath === projectPath ? pruneExpandedPaths(prev.paths, files) : EMPTY_OPEN
-      return { projectPath, paths: toggleExpandedPath(base, path) }
+      return {
+        projectPath,
+        paths: toggleExpandedPath(base, path),
+        active: path,
+      }
     })
   }
+  const openReview = (path: string) => {
+    if (list.current) listPosition.current = { projectPath, top: list.current.scrollTop }
+    setReview({ projectPath, path })
+  }
 
-  return (
-    <div className="flex flex-col gap-0.5">
+  const entries = !reviewed && (
+    <div
+      ref={list}
+      className="flex h-full min-h-0 min-w-0 flex-col gap-0.5 overflow-y-auto overscroll-contain"
+    >
       {conflicted.length > 0 && (
         <>
           <PartHead>
@@ -144,17 +186,20 @@ export function ChangesPage({
           {conflicted.map((file) => (
             <FileEntry
               key={file.path}
+              panel={panel}
               status={status}
               panelProjectPath={isSubRepo ? ownerFolder : undefined}
               file={file}
               ticked={false}
               expanded={expandedPaths.has(file.path)}
               shown={
+                active === file.path ||
                 shown ===
-                `diff:${diffId({ path: file.path, ref: null, ...(isSubRepo && { repoPath: projectPath }) })}`
+                  `diff:${diffId({ path: file.path, ref: null, ...(isSubRepo && { repoPath: projectPath }) })}`
               }
               onTick={() => {}}
-              onToggle={() => toggleOpen(file.path)}
+              onToggle={() => showFile(file.path)}
+              onPreview={isMarkdownFile(file.path) ? () => openReview(file.path) : undefined}
               blocked={blocked}
             />
           ))}
@@ -201,23 +246,81 @@ export function ChangesPage({
           {clean.map((file) => (
             <FileEntry
               key={file.path}
+              panel={panel}
               status={status}
               panelProjectPath={isSubRepo ? ownerFolder : undefined}
               file={file}
               ticked={!leftOut.includes(file.path)}
               expanded={expandedPaths.has(file.path)}
               shown={
+                active === file.path ||
                 shown ===
-                `diff:${diffId({ path: file.path, ref: null, ...(isSubRepo && { repoPath: projectPath }) })}`
+                  `diff:${diffId({ path: file.path, ref: null, ...(isSubRepo && { repoPath: projectPath }) })}`
               }
               onTick={(on) => setLeftOut(projectPath, toggled(leftOut, file.path, on))}
-              onToggle={() => toggleOpen(file.path)}
+              onToggle={() => showFile(file.path)}
+              onPreview={isMarkdownFile(file.path) ? () => openReview(file.path) : undefined}
               blocked={blocked}
             />
           ))}
         </>
       )}
     </div>
+  )
+  return (
+    <ChangesWithTree
+      key={projectPath}
+      files={files}
+      activePath={reviewed?.path ?? active}
+      onSelect={openReview}
+    >
+      {reviewed ? (
+        <div className="flex h-full min-h-0 min-w-0 flex-col" data-git-file-review="">
+          <div className="flex shrink-0 border-b border-subtle px-1">
+            <Button variant="quiet" size="xs" onClick={() => setReview(null)}>
+              <Glyph icon={ArrowLeft01Icon} size={14} />
+              {t('pane.changes.backToList')}
+            </Button>
+          </div>
+          <WorkingTreeReview
+            key={reviewed.path}
+            panel={panel}
+            panelProjectPath={panelProjectPath}
+            status={status}
+            file={reviewed}
+          />
+        </div>
+      ) : (
+        entries
+      )}
+    </ChangesWithTree>
+  )
+}
+
+function WorkingTreeReview({
+  panel,
+  panelProjectPath,
+  status,
+  file,
+}: {
+  panel: string
+  panelProjectPath?: string
+  status: GitStatus
+  file: ChangedFile
+}) {
+  const { data: result, error, retry } = useFileDiff(status.projectPath, file, true)
+  const { projectPath, target } = changeDiffTarget(status, file, null, panelProjectPath)
+  return (
+    <Suspense fallback={<Loading />}>
+      <FullDiff
+        projectPath={projectPath}
+        panel={panel}
+        diff={target}
+        view={{ result, error }}
+        retry={retry}
+        fullFile
+      />
+    </Suspense>
   )
 }
 
@@ -236,6 +339,7 @@ function Loading() {
 
 /** One changed file: its tick, name and line counts, with an inline diff below while expanded. */
 function FileEntry({
+  panel,
   status,
   panelProjectPath,
   file,
@@ -244,8 +348,10 @@ function FileEntry({
   shown,
   onTick,
   onToggle,
+  onPreview,
   blocked,
 }: {
+  panel: string
   status: GitStatus
   panelProjectPath?: string
   file: ChangedFile
@@ -255,6 +361,7 @@ function FileEntry({
   shown: boolean
   onTick: (on: boolean) => void
   onToggle: () => void
+  onPreview?: () => void
   blocked: boolean
 }) {
   const { t } = useTranslation('git')
@@ -311,21 +418,26 @@ function FileEntry({
           />
           <button
             type="button"
-            aria-expanded={expanded}
-            aria-controls={panelId}
-            aria-label={t(expanded ? 'pane.changes.collapseDiff' : 'pane.changes.expandDiff', {
-              name,
-            })}
+            aria-expanded={onPreview ? undefined : expanded}
+            aria-controls={onPreview ? undefined : panelId}
+            aria-label={t(
+              onPreview
+                ? 'pane.changes.previewMarkdown'
+                : expanded
+                  ? 'pane.changes.collapseDiff'
+                  : 'pane.changes.expandDiff',
+              { name },
+            )}
             title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
-            onClick={onToggle}
+            onClick={onPreview ?? onToggle}
             className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none focus-visible:focus-ring"
           >
             <Glyph
-              icon={ArrowRight01Icon}
+              icon={onPreview ? ViewIcon : ArrowRight01Icon}
               size={12}
               className={cn(
                 'shrink-0 text-placeholder transition-transform duration-(--duration-fast) motion-reduce:transition-none',
-                expanded && 'rotate-90 text-secondary',
+                expanded && !onPreview && 'rotate-90 text-secondary',
               )}
             />
             <ChangeBadge status={file.status} />
@@ -375,6 +487,12 @@ function FileEntry({
           )}
         </ContextMenuTrigger>
         <ContextMenuContent>
+          {onPreview && (
+            <ContextMenuItem onClick={onPreview}>
+              <Glyph icon={ViewIcon} size={14} />
+              {t('pane.changes.previewMarkdown', { name })}
+            </ContextMenuItem>
+          )}
           <ContextMenuItem onClick={onToggle}>
             <Glyph icon={ArrowRight01Icon} size={14} className={cn(expanded && 'rotate-90')} />
             {t(expanded ? 'pane.changes.collapseInline' : 'pane.changes.expandInline')}
@@ -401,7 +519,15 @@ function FileEntry({
         </ContextMenuContent>
       </ContextMenu>
       {expanded && (
-        <InlineDiff id={panelId} name={name} status={status} file={file} onOpenTab={openDiffTab} />
+        <InlineDiff
+          id={panelId}
+          name={name}
+          panel={panel}
+          status={status}
+          file={file}
+          targetFolder={targetFolder}
+          onOpenTab={openDiffTab}
+        />
       )}
     </div>
   )
@@ -446,14 +572,18 @@ function RowAction({
 function InlineDiff({
   id,
   name,
+  panel,
   status,
   file,
+  targetFolder,
   onOpenTab,
 }: {
   id: string
   name: string
+  panel: string
   status: GitStatus
   file: ChangedFile
+  targetFolder: string
   onOpenTab: () => void
 }) {
   const { t } = useTranslation('git')
@@ -505,6 +635,9 @@ function InlineDiff({
       </div>
     )
   } else {
+    const repoRoot = status.repo?.root ?? status.projectPath
+    const commentPath = (path: string) =>
+      repoFileInProject(repoRoot, targetFolder, path) ?? hostFilePath(repoRoot, path)
     body = (
       <>
         {file.oldPath && file.oldPath !== file.path && (
@@ -525,16 +658,15 @@ function InlineDiff({
             </Button>
           </div>
         )}
-        <div data-inline-diff-scroll="" className="max-h-88 overflow-auto overscroll-contain">
-          <Diff
-            path={file.path}
-            oldText={view.oldText}
-            newText={view.newText}
-            overflow="scroll"
-            layout="unified"
-            className="git-inline-diff"
-          />
-        </div>
+        <ReviewableDiff
+          panel={panel}
+          path={commentPath(file.path)}
+          displayPath={file.path}
+          oldPath={file.oldPath ? commentPath(file.oldPath) : null}
+          oldText={view.oldText}
+          newText={file.status === 'deleted' ? null : view.newText}
+          inline
+        />
         {view.truncated && (
           <div className="flex items-center justify-between gap-2 border-t border-subtle bg-subtle/60 px-3 py-1.5 text-small text-tertiary">
             <span className="min-w-0 truncate">

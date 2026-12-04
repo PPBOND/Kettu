@@ -51,6 +51,27 @@ beforeEach(() => {
 })
 
 describe('a draft with comments', () => {
+  it('restores existing file comments and recorded diff excerpts together', () => {
+    const source: DraftComment = {
+      ...comment('source'),
+      file: { projectPath: '/repo', path: 'a.ts', startLine: 2, endLine: 2, text: 'source' },
+    }
+    const diff: DraftComment = {
+      ...comment('diff'),
+      file: {
+        projectPath: null,
+        path: 'b.ts',
+        startLine: null,
+        endLine: null,
+        text: 'recorded before',
+        context: 'Turn diff, recorded change 2',
+      },
+    }
+    writeDraftComments('s1', [source, diff])
+    flushDraft('s1')
+    expect(readDraftComments('s1')).toEqual([source, diff])
+  })
+
   it('saves the comments with the text and loads them back', () => {
     writeDraft('s1', 'summary')
     writeDraftComments('s1', [comment('a'), comment('b', 'e2')])

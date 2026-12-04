@@ -24,6 +24,7 @@ export interface ContextMenuActions {
   redo(): void
   cut(): void
   copy(): void
+  copyImage(x: number, y: number): void
   paste(): void
   pasteAndMatchStyle(): void
   delete(): void
@@ -36,6 +37,7 @@ export interface ContextMenuLabels {
   redo: string
   cut: string
   copy: string
+  copyImage: string
   paste: string
   pasteAndMatchStyle: string
   delete: string
@@ -44,7 +46,15 @@ export interface ContextMenuLabels {
 
 export type ContextMenuInput = Pick<
   ContextMenuParams,
-  'isEditable' | 'selectionText' | 'misspelledWord' | 'dictionarySuggestions' | 'editFlags'
+  | 'isEditable'
+  | 'selectionText'
+  | 'misspelledWord'
+  | 'dictionarySuggestions'
+  | 'editFlags'
+  | 'mediaType'
+  | 'hasImageContents'
+  | 'x'
+  | 'y'
 >
 
 export interface BuildContextMenuOptions {
@@ -88,6 +98,7 @@ export function contextMenuLabels(): ContextMenuLabels {
     redo: t('menu.redo'),
     cut: t('menu.cut'),
     copy: t('menu.copy'),
+    copyImage: t('menu.copyImage'),
     paste: t('menu.paste'),
     pasteAndMatchStyle: t('menu.pasteAndMatchStyle'),
     delete: t('menu.delete'),
@@ -107,10 +118,14 @@ export function buildContextMenuTemplate(
 ): MenuItemConstructorOptions[] | null {
   const labels = options.labels ?? contextMenuLabels()
   const { actions } = options
+  const items: MenuItemConstructorOptions[] = []
+  if (params.mediaType === 'image' && params.hasImageContents) {
+    items.push({ label: labels.copyImage, click: () => actions.copyImage(params.x, params.y) })
+  }
 
   if (params.isEditable) {
     const clipboardState = options.clipboard ?? { hasContent: false, hasText: false }
-    const items: MenuItemConstructorOptions[] = []
+    if (items.length) items.push({ type: 'separator' })
     const suggestions = params.misspelledWord
       ? params.dictionarySuggestions.slice(0, MAX_SPELLING_SUGGESTIONS)
       : []
@@ -174,16 +189,10 @@ export function buildContextMenuTemplate(
   }
 
   if (params.selectionText.trim().length > 0 && params.editFlags.canCopy) {
-    return [
-      {
-        label: labels.copy,
-        enabled: true,
-        click: () => actions.copy(),
-      },
-    ]
+    items.push({ label: labels.copy, enabled: true, click: () => actions.copy() })
   }
 
-  return null
+  return items.length ? items : null
 }
 
 function webContentsActions(contents: WebContents): ContextMenuActions {
@@ -195,6 +204,7 @@ function webContentsActions(contents: WebContents): ContextMenuActions {
     redo: () => run(() => contents.redo()),
     cut: () => run(() => contents.cut()),
     copy: () => run(() => contents.copy()),
+    copyImage: (x, y) => run(() => contents.copyImageAt(x, y)),
     paste: () => run(() => contents.paste()),
     pasteAndMatchStyle: () => run(() => contents.pasteAndMatchStyle()),
     delete: () => run(() => contents.delete()),

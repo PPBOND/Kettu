@@ -6,10 +6,9 @@ import { Popover, PopoverContent } from '@renderer/components/ui/popover'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { usePane } from '@renderer/features/split/pane-context'
-import { formatShortcut, isMod } from '@renderer/lib/platform'
+import { formatShortcut, isPlainEnter } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { addComment } from '@renderer/stores/reply-comments'
-import { useSettingsStore } from '@renderer/stores/settings'
 import { openSideChat } from '@renderer/stores/side-chat'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { getCachedOutline } from './outline/outline-cache'
@@ -98,7 +97,6 @@ export function ReplyToSelection({
   commenting: boolean
 }) {
   const { t } = useTranslation('session')
-  const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
   const paneId = usePane()?.paneId ?? null
   const [passage, setPassage] = useState<Passage | null>(null)
   const [open, setOpen] = useState(false)
@@ -275,8 +273,7 @@ export function ReplyToSelection({
     [passage],
   )
 
-  /** Adds the comment to the composer's, and with `now` sends them with its text at once. */
-  const add = (now: boolean) => {
+  const add = () => {
     const comment = answer.trim()
     if (!passage || !comment) return
     addComment(sessionId, {
@@ -290,21 +287,13 @@ export function ReplyToSelection({
     answerFor.current = ''
     window.getSelection()?.removeAllRanges()
     close()
-    if (now) emitAppEvent({ kind: 'send-composer', sessionId, paneId })
   }
 
-  // The send key adds; with Mod, and with Shift too when Mod+Enter is the send key, it also sends.
-  const addKey = sendKey === 'enter' ? 'Enter' : 'Mod+Enter'
-  const sendKeys = sendKey === 'enter' ? 'Mod+Enter' : 'Mod+Shift+Enter'
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229) return
-    const now =
-      sendKey === 'enter' ? isMod(event) && !event.shiftKey : isMod(event) && event.shiftKey
-    const adds =
-      sendKey === 'enter' ? !event.shiftKey && !isMod(event) : isMod(event) && !event.shiftKey
-    if (!now && !adds) return
+    if (!isPlainEnter(event)) return
     event.preventDefault()
-    add(now)
+    event.stopPropagation()
+    add()
   }
 
   return (
@@ -362,7 +351,7 @@ export function ReplyToSelection({
                     <Button
                       size="sm"
                       disabled={!answer.trim()}
-                      onClick={() => add(false)}
+                      onClick={add}
                       className="shrink-0"
                     />
                   }
@@ -370,10 +359,7 @@ export function ReplyToSelection({
                   {t('reply.add')}
                 </TooltipTrigger>
                 <TooltipContent>
-                  {t('reply.addKeys', {
-                    add: formatShortcut(addKey),
-                    send: formatShortcut(sendKeys),
-                  })}
+                  {t('reply.addKeys', { add: formatShortcut('Enter') })}
                 </TooltipContent>
               </Tooltip>
             </div>

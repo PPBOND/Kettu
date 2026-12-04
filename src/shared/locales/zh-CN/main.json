@@ -17,6 +17,7 @@
     "redo": "重做",
     "cut": "剪切",
     "copy": "拷贝",
+    "copyImage": "复制图片",
     "paste": "粘贴",
     "pasteAndMatchStyle": "粘贴并匹配样式",
     "delete": "删除",

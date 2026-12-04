@@ -611,6 +611,17 @@ const ENTRIES = {
     access: 'change',
     ...flag('thread', 'outlineSummaries', (file) => file.thread.outlineSummaries),
   },
+  'general.prompt-cache-expiry-notice': {
+    section: 'general',
+    row: 'prompt-cache-expiry-notice',
+    group: 'general.groups.thread',
+    name: 'general.promptCacheExpiryNotice.name',
+    description: 'general.promptCacheExpiryNotice.description',
+    keywords: 'general.promptCacheExpiryNotice.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('thread', 'promptCacheExpiryNotice', (file) => file.thread.promptCacheExpiryNotice),
+  },
   'general.prompt-cache-drop-notice': {
     section: 'general',
     row: 'prompt-cache-drop-notice',

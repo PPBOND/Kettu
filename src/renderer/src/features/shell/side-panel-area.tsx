@@ -109,6 +109,7 @@ const ARTIFACT_PANEL: Record<ArtifactKind, number | null> = {
   sheet: 648,
 }
 const CONTENT_ROOM = 560
+const TURN_REVIEW_WIDTH = 660
 
 /**
  * The pane the side panel holds and how it moves. Opening or closing glides the pane on the
@@ -263,8 +264,9 @@ export function SidePanelArea({
     const shown = artifactId ? s.list?.find((a) => a.id === artifactId) : undefined
     return shown ? ARTIFACT_PANEL[artifactKind(shown)] : null
   })
-  const fits = artifactWidth !== null && areaWidth - artifactWidth >= CONTENT_ROOM
-  const openSize = fits ? `${artifactWidth}px` : PANEL.defaultSize
+  const preferredWidth = held === 'turnReview' ? TURN_REVIEW_WIDTH : artifactWidth
+  const fits = preferredWidth !== null && areaWidth - preferredWidth >= CONTENT_ROOM
+  const openSize = fits ? `${preferredWidth}px` : PANEL.defaultSize
   // Taken once as the panel opens; what it shows next keeps the width it has.
   const [opensAt, setOpensAt] = useState({ open: !!held, size: openSize })
   if (opensAt.open !== !!held) {
@@ -578,7 +580,7 @@ export function SidePanelArea({
                       <Suspense fallback={<div className="min-h-0 flex-1" />}>
                         {held === 'files' || held === 'file' ? (
                           <FilesPanel projectPath={renderProjectPath} panel={renderPanel} />
-                        ) : held === 'diff' ? (
+                        ) : held === 'diff' || held === 'turnReview' ? (
                           <DocPane projectPath={renderProjectPath} panel={renderPanel} />
                         ) : held === 'git' ? (
                           <GitPane panel={renderPanel} projectPath={renderProjectPath} />

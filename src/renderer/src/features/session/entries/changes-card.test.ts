@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ThreadEntry, ThreadState } from '@shared/thread'
 import { i18n } from '@renderer/lib/i18n'
 
-const { openDiffMock, openGitPaneMock } = vi.hoisted(() => {
+const { openGitPaneMock } = vi.hoisted(() => {
   if (typeof globalThis.window === 'undefined') {
     Object.assign(globalThis, {
       window: {
@@ -16,7 +16,6 @@ const { openDiffMock, openGitPaneMock } = vi.hoisted(() => {
     })
   }
   return {
-    openDiffMock: vi.fn(),
     openGitPaneMock: vi.fn(),
   }
 })
@@ -27,8 +26,8 @@ vi.mock('@renderer/lib/host', () => ({
 }))
 
 vi.mock('@renderer/stores/files', () => ({
-  openDiff: openDiffMock,
   openFile: vi.fn(),
+  showMarkdownRendered: vi.fn(),
 }))
 
 vi.mock('@renderer/features/git/pane/open-pane', () => ({
@@ -53,8 +52,8 @@ vi.mock('@renderer/features/files/open-in-editor-menu', () => ({
   OpenInEditorMenu: () => null,
 }))
 
-vi.mock('./diff-block', () => ({
-  DiffBlock: () => null,
+vi.mock('@renderer/features/files/reviewable-diff', () => ({
+  ReviewableDiff: () => null,
 }))
 
 vi.mock('./turn-undo-dialog', () => ({
@@ -148,6 +147,7 @@ import { useGitStore } from '@renderer/stores/git'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { shownDoc, useViewStore } from '@renderer/stores/view'
 import { ChangesCard } from './changes-card'
 
 interface FakeNode {
@@ -507,7 +507,6 @@ describe('ChangesCard collapsible card and directory groups', () => {
 
   beforeEach(async () => {
     await i18n.changeLanguage('en')
-    openDiffMock.mockReset()
     openGitPaneMock.mockReset()
     useThreadsStore.setState({ replicas: {} })
     useSessionsStore.setState({ byId: {} })
@@ -666,7 +665,15 @@ describe('ChangesCard collapsible card and directory groups', () => {
       (n) => n.tagName === 'BUTTON' && n.getAttribute('aria-label') === 'Review changes in kettu',
     )[0]!
     click(reviewBtn)
-    expect(openDiffMock).toHaveBeenCalledTimes(1)
+    expect(shownDoc(useViewStore.getState(), 's-grouped')).toMatchObject({
+      kind: 'turnReview',
+      paths: [
+        '/workspace/kettu/src/a.ts',
+        '/workspace/kettu/src/b.ts',
+        '/workspace/kettu/src/c.ts',
+        '/workspace/kettu/src/d.ts',
+      ],
+    })
     expect(kettuToggle.getAttribute('aria-expanded')).toBe('false')
 
     // Collapse the whole card, then re-expand: kettu stays collapsed and Other stays expanded.

@@ -6,6 +6,7 @@ import { Button } from '@renderer/components/ui/button'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { usePane } from '@renderer/features/split/pane-context'
+import { isPlainEnter } from '@renderer/lib/platform'
 import { openFile } from '@renderer/stores/files'
 import {
   editComment,
@@ -73,9 +74,9 @@ function CommentRow({
       setEditing(null)
       return
     }
-    if (event.key !== 'Enter' || event.shiftKey) return
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (!isPlainEnter(event)) return
     event.preventDefault()
+    event.stopPropagation()
     save()
   }
 
@@ -95,21 +96,31 @@ function CommentRow({
         {number}
       </span>
       <div className="min-w-0">
-        <button
-          type="button"
-          className="ks-comments__quote"
-          title={comment.file ? comment.file.text : comment.passage}
-          aria-label={t('comments.show', { number })}
-          onClick={() => {
-            if (comment.file) {
-              openFile(comment.file.projectPath, comment.file.path, comment.file.startLine)
-            } else {
-              emitAppEvent({ kind: 'reveal-comment', sessionId, paneId, commentId: comment.id })
-            }
-          }}
-        >
-          {comment.passage}
-        </button>
+        {comment.file?.projectPath === null ? (
+          <span className="ks-comments__quote" title={comment.file.text}>
+            {comment.passage}
+          </span>
+        ) : (
+          <button
+            type="button"
+            className="ks-comments__quote"
+            title={comment.file ? comment.file.text : comment.passage}
+            aria-label={t('comments.show', { number })}
+            onClick={() => {
+              if (comment.file?.projectPath) {
+                openFile(
+                  comment.file.projectPath,
+                  comment.file.openPath ?? comment.file.path,
+                  comment.file.startLine,
+                )
+              } else {
+                emitAppEvent({ kind: 'reveal-comment', sessionId, paneId, commentId: comment.id })
+              }
+            }}
+          >
+            {comment.passage}
+          </button>
+        )}
         {editing === null ? (
           <button
             type="button"
