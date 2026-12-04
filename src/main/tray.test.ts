@@ -109,19 +109,17 @@ function makeDeps(overrides: Partial<TrayDeps> = {}) {
   const open = vi.fn()
   const quit = vi.fn()
   const newSession = vi.fn()
-  const checkForUpdates = vi.fn()
   const openDebugMode = vi.fn()
   const setRemoteEnabled = vi.fn()
   const deps: TrayDeps = {
     open,
     quit,
     newSession,
-    checkForUpdates,
     openDebugMode,
     setRemoteEnabled,
     ...overrides,
   }
-  return { deps, open, quit, newSession, checkForUpdates, openDebugMode, setRemoteEnabled }
+  return { deps, open, quit, newSession, openDebugMode, setRemoteEnabled }
 }
 
 function findMenuItem(menu: BuiltMenu, label: string): MenuItemConstructorOptions | undefined {

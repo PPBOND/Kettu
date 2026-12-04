@@ -24,7 +24,6 @@ import {
   type DiagnosticsStatus,
   type HostAttention,
 } from '@shared/remote/host-admin'
-import { restartWaitsFor, type UpdateStatus } from '@shared/updates'
 import { hostDisplayName, HOSTS_FILE, type HostsStatus } from '@shared/remote/hosts'
 import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
 import { RELAY_TOKENS_FEATURE, RELAY_URL, RELAY_URL_ENV, relayUrlFrom } from '@shared/remote/relay'
@@ -99,9 +98,8 @@ import { lastTurnError, type BotRemoteAnswer, type BotRemoteCall } from '@shared
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { HostEvent } from '@shared/agent-host'
 import type { SessionSnapshot } from '@shared/thread'
-import { locale as currentLocale, islandHelperStrings, islandT, setLocale, t } from './i18n'
+import { locale as currentLocale, islandHelperStrings, setLocale, t } from './i18n'
 import { IslandBridge } from './island/bridge'
-import { appUpdate } from './island/notices'
 import { spawnIslandHelper } from './island/helper'
 import { IslandHostPort } from './island/host-port'
 import { mainDiagnostics } from './diagnostics'
@@ -113,7 +111,6 @@ import {
   registerTrayIpc,
 } from './ipc'
 import { configurePageRecovery } from './page-recovery'
-import { RELEASE_NOTES_CACHE_FILE } from './release-notes-cache'
 import { Reports } from './report'
 import { MediaGrants, mediaScheme, serveMedia } from './media'
 import { createLogger } from './log'
@@ -123,7 +120,6 @@ import {
   notifyAttention,
   notifyDiscovery,
   notifyJoined,
-  notifyNotice,
   playAttentionSound,
   playScenarioSound,
   RepeatedNotices,
@@ -185,8 +181,6 @@ import { KettuTray } from './tray'
 import { TrayHostAgentsFeed } from './tray-host-agents'
 import { openTrayTarget, TrayPanel } from './tray-panel'
 import { TRAY_HOST_EVENTS } from '@shared/tray'
-import { Updater } from './updater'
-import { clearUpdateResume, saveUpdateResume } from './update-resume'
 import { devUserDataPath } from './user-data'
 import {
   applyVerbose,
@@ -345,8 +339,6 @@ async function start(): Promise<void> {
     return avatarsSession.fetch(url, init) as unknown as Promise<Response>
   })
   // Release notes fetched from GitHub Releases, honoring the app's proxy without cookies or HTTP cache.
-  const releaseNotesSession = session.fromPartition('kettu-release-notes', { cache: false })
-  let releaseNotesProxy = releaseNotesSession.setProxy(sessionProxy(settings.get().proxy))
   // Dedicated session pinned to OS system proxy mode so agent-host and plugins can query
   // Chromium's native Windows/macOS/Linux proxy stack (including PAC and bypass rules).
   const systemProxySession = session.fromPartition('kettu-system-proxy', { cache: false })
@@ -373,7 +365,7 @@ async function start(): Promise<void> {
   const accountAvatars = new Avatars(accountFetch, (url) =>
     accountAvatarRequestUrl(url, accountBase),
   )
-  // Made once sharing and the updater are, before remote access starts and a device can ask.
+  // Made once sharing is ready, before remote access starts and a device can ask.
   let hostAdmin: HostAdmin | null = null
   // The overlays follow the themes as the window does; they are made after them.
   const browserViewsRef: { current: BrowserViews | null } = { current: null }
@@ -402,8 +394,6 @@ async function start(): Promise<void> {
   watchTheme()
   configureWindows({ state: windowState, systemLocale })
   setBadgeEnabled(settings.get().notifications.badge)
-  // From launch until quitting, whatever Run in the background says. The updater is made later.
-  let checkForUpdates = (): void => {}
   // The panel's page reads its settings as it starts, so it opens only once main answers calls.
   let ipcReady = false
   let trayHostAgents: TrayHostAgentsFeed | null = null
@@ -431,11 +421,6 @@ async function start(): Promise<void> {
     open: () => showMainWindow(),
     quit: () => app.quit(),
     newSession: () => sendCommand({ kind: 'new-session' }),
-    // As the app menu's item does: About shows the answer, the window being closed or not.
-    checkForUpdates: () => {
-      sendCommand({ kind: 'open-settings', section: 'about' })
-      checkForUpdates()
-    },
     openDebugMode: () => sendCommand({ kind: 'open-settings', section: 'advanced' }),
     setRemoteEnabled: (enabled) => void settings.update({ remote: { enabled } }),
     ...(trayPanel
@@ -652,8 +637,6 @@ async function start(): Promise<void> {
     () => computerHold,
     (url) => rendererPage(url) === 'index',
   )
-  // Made with the updater, further down; the island reads it only once it runs.
-  let updaterMade: Updater | null = null
   const islandLog = createLogger('island')
   // Every host signed in to an account says its plan limit notices; this computer says each once.
   const repeatedNotices = new RepeatedNotices()
@@ -661,10 +644,7 @@ async function start(): Promise<void> {
   // The notch island: macOS only, started once the first window shows.
   const island = new IslandBridge({
     enabled: () => process.platform === 'darwin' && settings.get().notifications.island,
-    allowed: (kind) =>
-      kind === 'update'
-        ? settings.get().notifications.updates
-        : settings.get().notifications[ATTENTION_SETTING[kind]],
+    allowed: (kind) => kind !== 'update' && settings.get().notifications[ATTENTION_SETTING[kind]],
     windowFocused: () => BrowserWindow.getFocusedWindow() !== null,
     colorMode,
     version: app.getVersion(),
@@ -696,17 +676,9 @@ async function start(): Promise<void> {
             : { kind: 'session', sessionId: target.sessionId },
       )
     },
-    updateStatus: () => updaterMade?.getStatus() ?? null,
+    updateStatus: () => null,
     noticeAction: (action) => {
-      if (action !== 'restart') {
-        sendCommand({ kind: action === 'usage' ? 'open-usage' : 'open-updates' })
-        return
-      }
-      try {
-        updaterMade?.restart()
-      } catch (error) {
-        islandLog.warn(`Could not restart to update: ${String(error)}`)
-      }
+      if (action === 'usage') sendCommand({ kind: 'open-usage' })
     },
     status: (state) => broadcast('island:changed', state),
     log: islandLog,
@@ -1062,11 +1034,6 @@ async function start(): Promise<void> {
     const shown = themes.state()
     const chosen = shown.installed.find((theme) => theme.id === shown.chosen)
     facts['appearance.theme'] = chosen?.theme.name ?? 'Kettu'
-    const update = updater.getStatus()
-    facts['about.update'] =
-      update.state.kind === 'available' || update.state.kind === 'ready'
-        ? `${update.current} → ${update.state.version}`
-        : update.current
     facts['advanced.data-folder'] = app.getPath('userData')
     return facts
   }
@@ -1540,66 +1507,12 @@ async function start(): Promise<void> {
   reconcileSharing = () => void sharing.reconcile()
   sharingKettuChanged = () => sharing.kettuChanged()
   sharingArtifactsChanged = () => sharing.artifactsChanged()
-  let quit: QuitFlow | null = null
-  const updater = new Updater({
-    appState,
-    settings: () => settings.get(),
-    requestRestart: (confirmed, resumeAfterUpdate = true, options) =>
-      quit?.request('update', confirmed, resumeAfterUpdate, options) ?? false,
-    clearUpdateResume: () => clearUpdateResume(userDataPath),
-    waitableSessions: async () => (await agentHost.busy(2000)).filter(restartWaitsFor).length,
-    busyTerminals: async () => (await terminalHost.busy(2000)).length,
-    requestMove: (options) => quit?.request('move', false, false, options),
-    respondUpdateConfirmation: (requestId, action, by) =>
-      quit?.respondUpdate(requestId, action, by) ?? false,
-    cancelPendingUpdateConfirmation: (requestId, code) =>
-      quit?.cancelPendingUpdate(requestId, code) ?? false,
-    flushRemoteEvents: () => remoteHost.flushEvents(1500),
-    releaseNotesCachePath: join(userDataPath, RELEASE_NOTES_CACHE_FILE),
-    fetchReleaseNotes: async (url, init) => {
-      await releaseNotesProxy
-      return releaseNotesSession.fetch(url, init) as unknown as Promise<Response>
-    },
-    changed: (status) => {
-      hostAdmin?.updatesChanged(status)
-      island.updatesChanged()
-      announceUpdate(status)
-    },
-  })
-  updaterMade = updater
-  /** Kettu's update is said once a version: on the island while it runs, else as a notification. */
-  function announceUpdate(status: UpdateStatus): void {
-    const update = appUpdate(status)
-    if (!update || appState.get().notifiedUpdate === update.version) return
-    appState.update({ notifiedUpdate: update.version })
-    const { version, ready } = update
-    const words = {
-      title: islandT(ready ? 'pop.appReady' : 'pop.appAvailable', { version }),
-      body: islandT(ready ? 'pop.appReadyBody' : 'pop.appAvailableBody'),
-    }
-    if (island.updatePopped(ready, words)) {
-      if (settings.get().notifications.updates) playScenarioSound('turnEnded', settings.get())
-      return
-    }
-    if (!settings.get().notifications.updates) return
-    notifyNotice(`update:${version}`, words, settings.get(), () =>
-      sendCommand({ kind: 'open-updates' }),
-    )
-  }
   let windowsSessionEnd: WindowsSessionEndWatcher | null = null
   let clockJump: ClockJumpWatcher | null = null
-  quit = new QuitFlow({
+  const quitFlow = new QuitFlow({
     settings: () => settings.get(),
     busySessions: (timeoutMs) => agentHost.busy(timeoutMs),
     busyTerminals: (timeoutMs) => terminalHost.busy(timeoutMs),
-    captureUpdateResume: async (timeoutMs) => {
-      const sessions = await agentHost.updateResumeSessions(timeoutMs)
-      await saveUpdateResume(userDataPath, {
-        fromVersion: app.getVersion(),
-        sessions,
-      })
-    },
-    clearUpdateResume: () => clearUpdateResume(userDataPath),
     shutDown: async () => {
       notificationSoundPlayer.dispose()
       browserTabsReporter.dispose()
@@ -1618,7 +1531,6 @@ async function start(): Promise<void> {
         settings.flush(),
         windowState.flush(),
         appState.flush(),
-        updater.flush(),
         sharing.flush(),
         marketKeys.flush(),
         sshAudit.flush(),
@@ -1634,25 +1546,16 @@ async function start(): Promise<void> {
       windowsSessionEnd?.stop()
       markCleanExit()
     },
-    installUpdate: () => updater.installNow(),
-    moveApp: () => updater.moveNow(),
-    restartWhenIdle: (initiator, requestId, busy) =>
-      void updater.restartWhenIdle(initiator, requestId, busy).catch((error: unknown) => {
-        log.warn(`Could not wait to restart to update: ${String(error)}`)
-      }),
-    updateVersion: () => updater.targetVersion(),
-    onUpdateConfirmation: (confirmation) => updater.handleUpdateConfirmation(confirmation),
-    onUpdateCancelled: (info) => updater.handleUpdateCancelled(info),
-    onUpdateRestarting: (info) => updater.prepareRestartForInstall(info),
+    installUpdate: async () => {},
+    moveApp: async () => false,
+    restartWhenIdle: () => {},
   })
-  const quitFlow = quit
   isAppQuitting = () => quitFlow.quitting
   configurePageRecovery({
     restart: () => quitFlow.restart(() => prepareRelaunch(isDebugRun())),
     quit: () => app.quit(),
     quitting: () => quitFlow.quitting,
   })
-  checkForUpdates = () => void updater.check()
   const agentFolders = new AgentFolders(
     settings,
     join(homedir(), KETTU_HOME_FOLDER, AGENTS_FOLDER),
@@ -1721,8 +1624,8 @@ async function start(): Promise<void> {
     info: async () => ({
       ...(await appInfo()),
       sharing: true,
-      updates: updater.getStatus().state.kind !== 'off',
-      remoteUpdateFlow: updater.getStatus().state.kind !== 'off',
+      updates: false,
+      remoteUpdateFlow: false,
       remoteSwitch: true,
       remotePair: false,
       remoteReset: true,
@@ -1741,7 +1644,7 @@ async function start(): Promise<void> {
     }),
     restart: (which) => (which === 'agent' ? agentHost.restart() : terminalHost.restart()),
     sharing,
-    updates: updater,
+    updates: null,
     computerStatus: computerUseStatus,
     diagnostics: {
       status: diagnosticsStatus,
@@ -1773,7 +1676,6 @@ async function start(): Promise<void> {
   })
 
   const menuDeps = {
-    checkForUpdates: () => void updater.check(),
     browserFocused: () => {
       const focused = webContents.getFocusedWebContents()
       return !!focused && browserViews.owns(focused)
@@ -1866,14 +1768,12 @@ async function start(): Promise<void> {
       void applySessionProxy(sharingSession)
       themesProxy = applySessionProxy(themesSession)
       avatarsProxy = applySessionProxy(avatarsSession)
-      releaseNotesProxy = applySessionProxy(releaseNotesSession)
       accountProxy = applySessionProxy(accountSession)
       void browserProxy.sync(next.proxy)
       if (appliesCustomProxyToBrowser(next.proxy)) {
         void browserSession.clearAuthCache().catch(() => {})
       }
     }
-    updater.settingsChanged(next, changed)
   })
 
   registerIpcHandlers({
@@ -1906,7 +1806,6 @@ async function start(): Promise<void> {
       return hostsStatus()
     },
     computerModel: readComputerModel,
-    updater,
     quit: quitFlow,
     reports,
     island,
@@ -1933,7 +1832,6 @@ async function start(): Promise<void> {
     markCleanExit()
     windowsSessionEnd?.markStopped()
     quitFlow.systemShutdown()
-    updater.systemShutdown()
     log.info(
       'System session ending',
       reasons && reasons.length > 0 ? { reasons: [...reasons] } : undefined,
@@ -2108,7 +2006,6 @@ async function start(): Promise<void> {
   watchPresence((present) => remoteHost.setPresent(present))
   const window = createMainWindow(start)
   window.once('show', () => {
-    updater.start()
     island.firstWindowShown()
   })
   ready = true

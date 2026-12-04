@@ -7,7 +7,6 @@ import { t } from './i18n'
 import { currentWindow, isDevToolsWindow, isHiddenOnClose } from './window'
 
 export interface MenuDeps {
-  checkForUpdates(): void
   /** Whether a session's page holds the keyboard focus, which the renderer cannot see. */
   browserFocused(): boolean
   /** Toggles DevTools for a focused built-in browser view; returns true when handled. */
@@ -88,13 +87,6 @@ export function installMenu(deps: MenuDeps): void {
       label: name,
       submenu: [
         { role: 'about', label: t('menu.about', { name }) },
-        {
-          label: t('menu.checkForUpdates'),
-          click: () => {
-            sendCommand({ kind: 'open-settings', section: 'about' })
-            deps.checkForUpdates()
-          },
-        },
         { type: 'separator' },
         {
           label: t('menu.settings'),

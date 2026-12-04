@@ -5,7 +5,6 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TFunction } from 'i18next'
 import enSettings from '@shared/locales/en/settings.json'
-import zhSettings from '@shared/locales/zh-CN/settings.json'
 import type { HostsStatus, HostStatus } from '@shared/remote/hosts'
 import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
 import { CATALOG } from '@shared/settings-catalog'
@@ -103,12 +102,7 @@ import { Dialog } from '@renderer/components/ui/dialog'
 import { Added } from './host-added'
 import { HostPage } from './host-page'
 import { HostPicker } from './host-picker'
-import {
-  AutoUpdateSshDaemonsSwitch,
-  ConnectPhoneButton,
-  HostRow,
-  SelfRow,
-} from './hosts-section'
+import { ConnectPhoneButton, HostRow, SelfRow } from './hosts-section'
 import { useFleetUpdatesStore } from '@renderer/stores/fleet-updates'
 import {
   configuredRelay,
@@ -405,58 +399,11 @@ describe('Settings > Computers list and detail version & alias display', () => {
     expect(html).toContain('Cloud VM 1')
     expect(html).toContain('SuGerady')
     expect(html).toContain('Kettu 0.1.34')
-    expect(html).toContain('0.1.34, older than this computer')
+    expect(html).not.toContain('older than this computer')
   })
 
-  it('registers hosts.auto-update-ssh-daemons in settings-catalog with en/zh-CN labels and renders the toggle and waiting status', () => {
-    const entry = CATALOG['hosts.auto-update-ssh-daemons']
-    expect(entry.section).toBe('hosts')
-    expect(entry.row).toBe('auto-update-ssh-daemons')
-    expect(entry.part).toBe('desktop')
-    expect(entry.access).toBe('change')
-    expect(entry.kind).toBe('switch')
-    expect(entry.get?.(DEFAULT_SETTINGS, null)).toBe(false)
-    expect(entry.patch?.(true, DEFAULT_SETTINGS, null)).toEqual({
-      remote: { autoUpdateSshDaemons: true },
-    })
-
-    // Both en and zh-CN locales provide the group, name, description, keywords, and waiting copy.
-    for (const locale of [
-      enSettings as Record<string, unknown>,
-      zhSettings as Record<string, unknown>,
-    ]) {
-      for (const key of [
-        'hosts.sshUpdates.group',
-        'hosts.sshUpdates.autoUpdate.name',
-        'hosts.sshUpdates.autoUpdate.description',
-        'hosts.sshUpdates.autoUpdate.keywords',
-        'hosts.page.kettu.waitingIdle',
-      ]) {
-        const resolved = lookup(locale, key)
-        expect(resolved).not.toBe(key)
-        expect(resolved.trim().length).toBeGreaterThan(0)
-      }
-    }
-
-    // Toggle reflects current persisted setting state.
-    mockSettingsState.settings.remote.autoUpdateSshDaemons = false
-    const offHtml = renderToStaticMarkup(
-      createElement(AutoUpdateSshDaemonsSwitch, {
-        label: translate('hosts.sshUpdates.autoUpdate.name'),
-      }),
-    )
-    expect(offHtml).toContain('role="switch"')
-    expect(offHtml).toContain('aria-checked="false"')
-
-    mockSettingsState.settings.remote.autoUpdateSshDaemons = true
-    const onHtml = renderToStaticMarkup(
-      createElement(AutoUpdateSshDaemonsSwitch, {
-        label: translate('hosts.sshUpdates.autoUpdate.name'),
-      }),
-    )
-    expect(onHtml).toContain('aria-checked="true"')
-
-    // SSH host detail page renders deferred waiting-for-idle state with Kettu BackgroundDots.
+  it('keeps the SSH host version visible without offering application updates', () => {
+    expect(CATALOG).not.toHaveProperty('hosts.auto-update-ssh-daemons')
     const sshHost = makeHost({ version: '0.1.38' })
     useHostsStore.setState({ status: makeStatus({ hosts: [sshHost] }) })
     useFleetUpdatesStore.setState({
@@ -465,7 +412,8 @@ describe('Settings > Computers list and detail version & alias display', () => {
       },
     })
     const detailHtml = renderToStaticMarkup(createElement(HostPage, { id: sshHost.id }))
-    expect(detailHtml).toContain('Will update to 0.1.40 once running sessions and terminals finish')
+    expect(detailHtml).toContain('Kettu 0.1.38')
+    expect(detailHtml).not.toContain('Will update to 0.1.40')
     useFleetUpdatesStore.setState({ legacySshWaiting: {} })
   })
 
@@ -657,7 +605,11 @@ describe('Connection & Relay Unification hi-fi UI (D1-D4)', () => {
     })
 
     const html = renderToStaticMarkup(
-      createElement(Dialog, { open: true }, createElement(Added, { host: addedHost, onDone: () => {} })),
+      createElement(
+        Dialog,
+        { open: true },
+        createElement(Added, { host: addedHost, onDone: () => {} }),
+      ),
     )
     expect(html).toContain('Connected to Office Mac mini')
     expect(html).toContain('Connected')
@@ -671,7 +623,7 @@ describe('Connection & Relay Unification hi-fi UI (D1-D4)', () => {
     expect(html).not.toContain('sh-1.relay.kettu.sh')
   })
 
-  it('orders Settings > Computers groups correctly, conditionally hides SSH auto-update when 0 SSH hosts exist, removes duplicate AccountHostsPicker from AddHostDialog, and avoids circular spinners', () => {
+  it('orders computer groups, omits duplicate account pairing, and avoids circular spinners', () => {
     const sectionDefsSource = readFileSync(resolve(__dirname, './section-defs.tsx'), 'utf8')
     const desktopSection = sectionDefsSource.slice(
       sectionDefsSource.indexOf('function useDesktopHostsSection()'),
@@ -679,12 +631,10 @@ describe('Connection & Relay Unification hi-fi UI (D1-D4)', () => {
     const hostsIdx = desktopSection.indexOf("group('hosts', t('hosts.connectedGroup')")
     const accountIdx = desktopSection.indexOf("group('account-hosts', t('hosts.account.group')")
     const relayIdx = desktopSection.indexOf("group('relay-nodes', t('hosts.relayNodes.group')")
-    const sshIdx = desktopSection.indexOf('if (hasSshHosts)')
 
     expect(hostsIdx).toBeGreaterThan(-1)
     expect(accountIdx).toBeGreaterThan(hostsIdx)
     expect(relayIdx).toBeGreaterThan(accountIdx)
-    expect(sshIdx).toBeGreaterThan(relayIdx)
     expect(desktopSection).toContain('<ConnectPhoneButton />')
     expect(desktopSection).toContain('<ClientRelayNodesSummary')
 
@@ -705,7 +655,9 @@ describe('Connection & Relay Unification hi-fi UI (D1-D4)', () => {
       './remote-relay-choice.tsx',
     ]) {
       const source = readFileSync(resolve(__dirname, file), 'utf8')
-      expect(source, `${file} must use TurnDots instead of Spin/Spinner`).not.toMatch(/<Spin\b|<Spinner\b/)
+      expect(source, `${file} must use TurnDots instead of Spin/Spinner`).not.toMatch(
+        /<Spin\b|<Spinner\b/,
+      )
     }
   })
 })

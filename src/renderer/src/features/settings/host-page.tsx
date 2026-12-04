@@ -36,7 +36,6 @@ import {
 } from '@renderer/stores/host-scope'
 import { isAway, useHostsStore } from '@renderer/stores/hosts'
 import { openSettingsItem } from '@renderer/stores/view'
-import { Fact } from './agent-parts'
 import {
   CONFIRM,
   ControlError,
@@ -48,20 +47,13 @@ import {
   SetInput,
 } from './controls'
 import { AddHostBody, AddHostDialog, type AddHostStep } from './host-add'
-import {
-  ChangeSshAddress,
-  KettuRow,
-  KettuUpdateFailure,
-  ReconnectNow,
-  RemoveSshHost,
-} from './host-ssh-manage'
+import { ChangeSshAddress, ReconnectNow, RemoveSshHost } from './host-ssh-manage'
 import { openHostSettings } from './host-sections'
 import {
   changeHost,
   configuredRelay,
   hostHasDualRelay,
   hostVersionText,
-  isOlderHostVersion,
   mainRelayOrigin,
   nextHostDisplayName,
   platformName,
@@ -137,12 +129,9 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
   const { t } = useTranslation('settings')
   const name = hostDisplayName(host)
   const original = host.displayName && host.displayName !== host.name ? host.name : null
-  const version = useHostsStore((s) => s.status?.self.version ?? null)
   const mainRelayUrl = useHostsStore((s) => mainRelayOrigin(s.status?.relayNodes))
   const sshHost = host.ssh ? (host as HostStatus & { ssh: SshRoute }) : null
   const dualRelay = hostHasDualRelay(host, mainRelayUrl)
-  const remoteVersion = host.version.trim()
-  const pairedOlder = isOlderHostVersion(remoteVersion, version)
   const saveDisplayName = async (draft: string): Promise<string | null> => {
     const next = nextHostDisplayName(host.displayName, host.name, draft)
     if (!next.changed) return null
@@ -182,7 +171,7 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
           <GroupLabel group={{ id: 'connection', label: t('hosts.page.connection') }} />
           <RowGroup>
             {sshHost ? (
-              // The SSH address has a row of its own, and so does Kettu's version there.
+              // The SSH address has a row of its own.
               <>
                 <RowFrame
                   text={<RowText name={t('hosts.page.route')} description={routeName(t, host)} />}
@@ -208,7 +197,6 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                 >
                   <ChangeSshAddress host={sshHost} />
                 </RowFrame>
-                {version && <KettuRow host={sshHost} version={version} />}
               </>
             ) : (
               <>
@@ -259,17 +247,9 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                 >
                   <EditAddresses host={host} />
                 </RowFrame>
-                {remoteVersion && (
-                  <Fact name={t('hosts.page.kettu.name')}>
-                    {pairedOlder
-                      ? t('hosts.page.kettu.older', { version: remoteVersion })
-                      : remoteVersion}
-                  </Fact>
-                )}
               </>
             )}
           </RowGroup>
-          {sshHost && <KettuUpdateFailure host={sshHost} />}
           <GroupNote>
             {host.ssh
               ? t('hosts.page.sshNote', { name, target: host.ssh.target })
