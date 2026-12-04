@@ -18,7 +18,13 @@ const noGit: Exec = async () => ({
   message: 'git is not installed',
 })
 
-async function setup(options: { type?: string; scratch?: boolean } = {}) {
+async function setup(
+  options: {
+    type?: string
+    scratch?: boolean
+    duringOfficeExport?: (project: string) => Promise<void>
+  } = {},
+) {
   const base = await realpath(await tempFolder('kettu-project-files-'))
   const project = path.join(base, 'project')
   const outside = path.join(base, 'outside')
@@ -53,12 +59,14 @@ async function setup(options: { type?: string; scratch?: boolean } = {}) {
         ? [{ path: 'images/chart.png', bytes: Buffer.from(`png ${version.version.version}`) }]
         : []),
     ],
-    office: async (version, format) =>
-      Buffer.from(
+    office: async (version, format) => {
+      await options.duringOfficeExport?.(project)
+      return Buffer.from(
         format === 'csv'
           ? `\uFEFFv${version.version.version},b\r\n1,2\r\n`
           : `${format} v${version.version.version}`,
-      ),
+      )
+    },
     write: (root, relative, bytes, replace) => files.save(root, relative, bytes, replace),
     stamp: (root, relative) => files.fileStamp(root, relative),
     scratch: () => options.scratch ?? false,
@@ -205,6 +213,19 @@ describe('ArtifactProjectFiles', () => {
 })
 
 describe('Office files', () => {
+  it('keeps an external edit made while the Office export is running', async () => {
+    const { project, store, open } = await setup({
+      type: 'document',
+      duringOfficeExport: async (root) => writeFile(path.join(root, 'plan.docx'), 'External edit'),
+    })
+    const file = path.join(project, 'plan.docx')
+    await writeFile(file, 'Original')
+    await open('plan.docx', false)
+
+    await expect(store.saveBack({ id: ID, version: 1 })).rejects.toMatchObject({ code: 'conflict' })
+    expect(await readFile(file, 'utf8')).toBe('External edit')
+  })
+
   it('saves a version back over the file it was opened from, in its format', async () => {
     const { project, store, newVersion } = await setup({ type: 'sheet' })
     await writeFile(path.join(project, 'budget.xlsx'), 'original')

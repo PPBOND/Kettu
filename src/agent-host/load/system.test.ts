@@ -707,6 +707,7 @@ describe('SystemReader power integration', () => {
       onBattery: () => null,
       readMemory: async () => ({ state: 'plenty', available: 60 }),
       readRapl: async () => raplSamples[raplIdx++] ?? null,
+      readContainerLimits: async () => null,
       readSupplies: async () => [
         { type: 'Mains\n', online: '0\n' },
         {
@@ -740,6 +741,24 @@ describe('SystemReader power integration', () => {
     })
     expect(load.battery).toEqual({ percent: 55, charging: false, onBattery: true })
     expect(logs).toEqual([])
+  })
+
+  it('does not read host battery or power data when inside a Linux container', async () => {
+    const readSupplies = vi.fn(async () => [])
+    const reader = new SystemReader({
+      platform: 'linux',
+      folders: () => [],
+      onBattery: () => null,
+      readMemory: async () => ({ state: 'plenty', available: 60 }),
+      readContainerLimits: async () => ({ cores: 2, memory: false }),
+      readSupplies,
+      log: () => {},
+    })
+    const from = { cpu: { at: 1_000, busy: 10, total: 100 }, io: null, network: null }
+    const to = { cpu: { at: 3_000, busy: 40, total: 200 }, io: null, network: null }
+
+    expect(await reader.read(from, to)).toMatchObject({ container: true, cpu: { cores: 2 } })
+    expect(readSupplies).not.toHaveBeenCalled()
   })
 
   it('falls back silently on Windows when BatteryStatus WMI query fails', async () => {

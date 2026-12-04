@@ -414,14 +414,14 @@ export class ArtifactProjectFiles {
       )
     }
     const project = found.artifact.project
+    let bytes = await this.deps.office(found, link.format)
+    if (link.format === 'csv') bytes = csvAs(bytes, link.csv ?? { bom: false, crlf: false })
     if (!replace && link.stamp) {
       const now = await this.deps.stamp(project, link.path)
       if (!sameStamp(link.stamp, now)) {
         throw new HostError('conflict', `${link.path} changed outside Kettu since it was opened`)
       }
     }
-    let bytes = await this.deps.office(found, link.format)
-    if (link.format === 'csv') bytes = csvAs(bytes, link.csv ?? { bom: false, crlf: false })
     await this.deps.write(project, link.path, bytes, true)
     const stamp = await this.deps.stamp(project, link.path).catch(() => null)
     const latest = this.data.office?.[id]

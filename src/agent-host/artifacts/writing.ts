@@ -17,6 +17,7 @@ import type { CanvasDoc } from '@shared/canvas-doc'
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 type JsonPath = (string | number)[]
+const MAX_PARTIAL_JSON_DEPTH = 64
 
 /**
  * The value of a prefix of a JSON text: what has arrived of it, with its last string cut where the
@@ -61,6 +62,7 @@ export function partialJson(text: string): { value: Json | undefined; open: Json
     return { value: out, cut: true }
   }
   const value = (): Json | undefined => {
+    if (path.length >= MAX_PARTIAL_JSON_DEPTH) return undefined
     space()
     const c = text[i]
     if (c === undefined) return undefined
@@ -117,9 +119,12 @@ export function partialJson(text: string): { value: Json | undefined; open: Json
         arr.push(v)
       }
     }
-    const m = /^(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)/.exec(text.slice(i, i + 64))
+    const m = /^(?:-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)/.exec(
+      text.slice(i, i + 64),
+    )
     // A token that runs to the end of the text may not have fully arrived.
-    if (!m || i + m[0].length >= text.length) {
+    const next = m ? text[i + m[0].length] : undefined
+    if (!m || next === undefined || !' \t\n\r,]}'.includes(next)) {
       i = text.length
       return undefined
     }
