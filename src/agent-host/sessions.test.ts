@@ -27,6 +27,7 @@ import { ScratchFolders } from './scratch'
 import { HostError } from './errors'
 import { SessionTools } from './session-tools'
 import { SYNTHETIC_MODE_ID } from './session-updates'
+import { mockNonRootUser } from './testing/non-root'
 import {
   fallbackTitle,
   SessionManager,
@@ -1690,6 +1691,7 @@ describe('preserving prepared session options when creating a worktree session',
   }
 
   it('carries prepared mode and non-remembered options into a new worktree while honoring explicit settings startModes', async () => {
+    mockNonRootUser()
     const repo = path.join(dir, 'repo')
     const wt1 = path.join(dir, 'wt-1')
     const wt2 = path.join(dir, 'wt-2')

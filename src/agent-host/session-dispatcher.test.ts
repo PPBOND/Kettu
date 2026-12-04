@@ -17,6 +17,7 @@ import type { HostStatus } from '@shared/remote/hosts'
 import type { RemoteDelegationEntry, ThreadEntry } from '@shared/thread'
 import { handleHostBridgeCall } from '../main/host-bridge'
 import { startTestHost, type TestHost, type TestPort } from './testing/harness'
+import { mockNonRootUser } from './testing/non-root'
 
 type UserEntry = Extract<ThreadEntry, { kind: 'user' }>
 
@@ -174,6 +175,7 @@ async function snapshotEntries(port: TestPort, sessionId: string): Promise<Threa
 
 describe('unified cross-host session dispatch (end-to-end two hosts)', () => {
   it('discovers targets, starts remote sessions (including Full access mapping), blocks hop > 1, collaborates on existing remote sessions, and reports back automatically', async () => {
+    mockNonRootUser()
     const { hostA, hostB, portA, portB, remoteCreatePayloads } = await setupTwoHosts()
 
     // 1. 在 Host A 创建一个顶层普通会话。
