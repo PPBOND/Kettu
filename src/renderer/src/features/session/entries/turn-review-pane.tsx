@@ -15,7 +15,7 @@ import { errorMessage, host } from '@renderer/lib/host'
 import { loadFullEntry, useThreadsStore } from '@renderer/stores/threads'
 import type { DocTab } from '@renderer/stores/view'
 import { turnChanges, type TurnChange } from '../turn-work'
-import { turnDiffContexts, type TurnDiffContext } from './turn-diff-context'
+import { turnDiffContextLines, turnDiffContexts, type TurnDiffContext } from './turn-diff-context'
 
 const CONTEXT_STEP = 20
 
@@ -258,27 +258,16 @@ function TurnDiffPart({
   const [above, setAbove] = useState(0)
   const [below, setBelow] = useState(0)
 
-  const prefix =
-    context && above
-      ? context.above
-          .split(/(?<=\n)/)
-          .slice(-above)
-          .join('')
-      : ''
-  const suffix =
-    context && below
-      ? context.below
-          .split(/(?<=\n)/)
-          .slice(0, below)
-          .join('')
-      : ''
+  const { prefix, suffix } = context
+    ? turnDiffContextLines(context, above, below)
+    : { prefix: '', suffix: '' }
   return (
     <>
-      {context?.above && (
+      {context && context.from > 0 && (
         <ContextToggle
           side="above"
           count={above}
-          more={prefix !== context.above}
+          more={prefix.length < context.from}
           setCount={setAbove}
         />
       )}
@@ -288,11 +277,11 @@ function TurnDiffPart({
         newText={context ? prefix + context.newText + suffix : diff.newText}
         expandUnchanged={Boolean(context && (above > 0 || below > 0))}
       />
-      {context?.below && (
+      {context && context.to < context.snapshot.length && (
         <ContextToggle
           side="below"
           count={below}
-          more={suffix !== context.below}
+          more={suffix.length < context.snapshot.length - context.to}
           setCount={setBelow}
         />
       )}
