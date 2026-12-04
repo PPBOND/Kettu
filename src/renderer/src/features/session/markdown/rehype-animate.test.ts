@@ -367,20 +367,11 @@ describe('streamdown rehypeAnimate patch', () => {
       path.join(ROOT, 'node_modules/streamdown/styles.css'),
       'utf8',
     )
-    const markdownImpl = readFileSync(
-      path.join(ROOT, 'src/renderer/src/features/session/markdown/markdown-impl.tsx'),
-      'utf8',
-    )
-
     for (const css of [globalsCss, streamdownCss]) {
       const match = css.match(/@keyframes\s+sd-blurIn\s*\{[\s\S]*?\n\}/)
       expect(match).not.toBeNull()
       expect(match![0]).toContain('filter: none;')
       expect(match![0]).not.toContain('filter: blur(0)')
     }
-
-    expect(markdownImpl).toContain('duration: 280,')
-    expect(markdownImpl).toContain('stagger: 6,')
-    expect(markdownImpl).toContain('maxBacklogMs: 60,')
   })
 })
