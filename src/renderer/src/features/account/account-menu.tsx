@@ -31,7 +31,6 @@ import { switchHost } from '@renderer/stores/host-switch'
 import { isAway, useHostsStore, useOtherHosts, type OtherHost } from '@renderer/stores/hosts'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { openReleaseNotes, useUpdatesStore } from '@renderer/stores/updates'
 import { openSettings, showShortcuts, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
 import { chosenHost, systemName, type Identity } from './model'
 import { useMenuClose } from './menu-close'
@@ -287,11 +286,8 @@ function useHostItems(hosts: OtherHost[], close: () => void): ProfileMenuItem[] 
 /** Help's card: the keyboard shortcuts, what's new, the docs, and the version and computer. */
 function useHelpItems(close: () => void): ProfileMenuItem[] {
   const { t } = useTranslation('sidebar')
-  const status = useUpdatesStore((s) => s.status)
   const info = useAppInfo()
   const name = useThisComputerName()
-  const state = status?.state
-  const latest = state && 'version' in state ? state.version : (status?.current ?? null)
   const star = useStarMenuItem()
   return [
     {
@@ -308,26 +304,9 @@ function useHelpItems(close: () => void): ProfileMenuItem[] {
       id: 'whats-new',
       label: t('account.whatsNew'),
       icon: <MenuIcon icon={News01Icon} />,
-      shortcut: latest ?? undefined,
       onSelect: () => {
         close()
-        if (latest) {
-          const isReady = state?.kind === 'ready' && state.version === latest
-          const fromVersion = isReady
-            ? status?.current && status.current !== latest
-              ? status.current
-              : null
-            : status?.updatedFrom && status.current === latest
-              ? status.updatedFrom
-              : null
-          openReleaseNotes({
-            version: latest,
-            fromVersion,
-            context: isReady ? 'pending' : fromVersion ? 'updated' : 'about',
-          })
-        } else {
-          openPage(RELEASES_URL)
-        }
+        openPage(RELEASES_URL)
       },
     },
     {

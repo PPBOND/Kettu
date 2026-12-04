@@ -36,14 +36,12 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { UpdateCardView } from '@renderer/features/updates/update-card'
-import { FleetSidebarCard } from '@renderer/features/updates/fleet-sidebar-card'
 import { NoticeCard } from '@renderer/features/updates/update-notice'
 import { useUpdates } from '@renderer/features/updates/use-updates'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { useSameList } from '@renderer/lib/use-same-list'
-import { useFleetSidebarSummary } from '@renderer/stores/fleet-updates'
 import { loadProjectRepositories } from '@renderer/stores/git'
 import { isMultiRepoProject } from '@renderer/stores/project-repos'
 import { isAway, shownHosts, useOtherHost, useOtherHosts } from '@renderer/stores/hosts'
@@ -1287,17 +1285,14 @@ function moveRowFocus(event: KeyboardEvent<HTMLDivElement>): void {
 
 /**
  * The cards over the account row: the web client's insecure page, agents that need sign-in, a
- * sign-in that ends soon, the offer to turn remote access on and one update card for Kettu and the
- * harnesses, never stacked.
+ * sign-in that ends soon, the offer to turn remote access on, and agent harness updates.
  */
 export function SidebarNotices() {
   const { signIn, signInEnd } = useNotices()
   const { card, items, batch } = useUpdates()
-  const fleet = useFleetSidebarSummary()
   const insecure = useInsecureState() === 'shown'
   const offer = useRemoteOffer()
   const idleBots = useIdleBots()
-  const hasUpdateCard = Boolean(fleet || card)
   return (
     <>
       {insecure && <InsecureCard />}
@@ -1305,19 +1300,10 @@ export function SidebarNotices() {
       {signInEnd && <SignInEndCard card={signInEnd} />}
       {offer && <RemoteOfferCard offer={offer} />}
       {idleBots.length > 0 && <IdleBotsCard bots={idleBots} />}
-      {fleet ? (
-        <FleetSidebarCard summary={fleet} items={items} batch={batch} />
-      ) : (
-        card && <UpdateCardView card={card} items={items} batch={batch} />
-      )}
+      {card && <UpdateCardView card={card} items={items} batch={batch} />}
       <StarCard
         blocked={
-          insecure ||
-          signIn.length > 0 ||
-          !!signInEnd ||
-          !!offer ||
-          idleBots.length > 0 ||
-          hasUpdateCard
+          insecure || signIn.length > 0 || !!signInEnd || !!offer || idleBots.length > 0 || !!card
         }
       />
     </>

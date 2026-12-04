@@ -218,7 +218,6 @@ export interface TrayDeps {
   quit(): void
   /** Brings the window forward on New session. */
   newSession(): void
-  checkForUpdates(): void
   /** Settings › Advanced, where a debug run lists its ports. */
   openDebugMode(): void
   setRemoteEnabled(enabled: boolean): void
@@ -324,7 +323,6 @@ export class KettuTray {
       ...(isDebugRun()
         ? [{ label: t('tray.debugMode'), click: () => this.deps.openDebugMode() }]
         : []),
-      { label: t('tray.checkForUpdates'), click: () => this.deps.checkForUpdates() },
       {
         label: t('tray.quit', { name: app.name }),
         ...key('CmdOrCtrl+Q'),
