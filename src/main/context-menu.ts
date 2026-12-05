@@ -30,6 +30,7 @@ export interface ContextMenuActions {
   delete(): void
   selectAll(): void
   replaceMisspelling(suggestion: string): void
+  captureSelection?(): void
 }
 
 export interface ContextMenuLabels {
@@ -38,6 +39,7 @@ export interface ContextMenuLabels {
   cut: string
   copy: string
   copyImage: string
+  captureSelection?: string
   paste: string
   pasteAndMatchStyle: string
   delete: string
@@ -55,7 +57,7 @@ export type ContextMenuInput = Pick<
   | 'hasImageContents'
   | 'x'
   | 'y'
->
+> & { linkURL?: string }
 
 export interface BuildContextMenuOptions {
   actions: ContextMenuActions
@@ -99,6 +101,7 @@ export function contextMenuLabels(): ContextMenuLabels {
     cut: t('menu.cut'),
     copy: t('menu.copy'),
     copyImage: t('menu.copyImage'),
+    captureSelection: t('menu.captureSelection'),
     paste: t('menu.paste'),
     pasteAndMatchStyle: t('menu.pasteAndMatchStyle'),
     delete: t('menu.delete'),
@@ -191,6 +194,18 @@ export function buildContextMenuTemplate(
   if (params.selectionText.trim().length > 0 && params.editFlags.canCopy) {
     items.push({ label: labels.copy, enabled: true, click: () => actions.copy() })
   }
+  if (
+    !items.length &&
+    params.mediaType === 'none' &&
+    !params.linkURL &&
+    !params.selectionText.trim() &&
+    actions.captureSelection
+  ) {
+    items.push({
+      label: labels.captureSelection ?? t('menu.captureSelection'),
+      click: actions.captureSelection,
+    })
+  }
 
   return items.length ? items : null
 }
@@ -221,6 +236,7 @@ function webContentsActions(contents: WebContents): ContextMenuActions {
 export function attachContextMenu(
   contents: WebContents,
   readClipboard: () => Promise<ContextMenuClipboardState> = () => readClipboardState(),
+  captureSelection?: () => void,
 ): void {
   const actions = webContentsActions(contents)
   let requestId = 0
@@ -228,7 +244,10 @@ export function attachContextMenu(
   const show = (params: ContextMenuParams, clipboardState?: ContextMenuClipboardState): void => {
     if (contents.isDestroyed()) return
     const template = buildContextMenuTemplate(params, {
-      actions,
+      actions:
+        captureSelection && (!params.frame || params.frame === contents.mainFrame)
+          ? { ...actions, captureSelection }
+          : actions,
       clipboard: clipboardState,
     })
     if (!template || template.length === 0) return

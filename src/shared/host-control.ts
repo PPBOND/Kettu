@@ -27,7 +27,7 @@ import type { Platform } from './platform'
 import type { PlanLimitNoticeLevel } from './plan-limits'
 import type { PortError } from './port-rpc'
 import type { DeviceActivity, PairedVia } from './remote/activity'
-import type { NewDevice, PairedDevice, PortDevice } from './remote/device'
+import type { DeviceProjectAccess, NewDevice, PairedDevice, PortDevice } from './remote/device'
 import type {
   DiscoveredHosts,
   DiscoveryRequestEvent,
@@ -942,13 +942,25 @@ export type MainToRemoteHost =
   // and the hosts not connected are tried at once.
   | { type: 'remote-host:resume' }
   | { type: 'remote-host:rename-device'; id: string; name: string }
+  | {
+      type: 'remote-host:device-project-access'
+      requestId: number
+      id: string
+      access: DeviceProjectAccess
+    }
   // Opens a pairing code for the asker `codeId` names, voiding any code still open; its progress
   // comes back as remote-host:pairing under the same id.
   | { type: 'remote-host:pair'; codeId: number }
   // The asker closed Add device, which voids its code.
   | { type: 'remote-host:pair-close'; codeId: number }
   // The asker's answer to a device whose secret checked out, with the name to add it under.
-  | { type: 'remote-host:pair-answer'; codeId: number; add: boolean; name: string }
+  | {
+      type: 'remote-host:pair-answer'
+      codeId: number
+      add: boolean
+      name: string
+      projectAccess?: DeviceProjectAccess
+    }
   // A device's activity; answered by remote-host:activity.
   | { type: 'remote-host:activity'; requestId: number; id: string }
   | { type: 'remote-host:host-name'; name: string }
@@ -1111,6 +1123,7 @@ export type RemoteHostToMain =
       params: unknown
     }
   | { type: 'remote-host:events-flushed'; requestId: number }
+  | { type: 'remote-host:device-project-access-saved'; requestId: number; changed: boolean }
   | { type: 'remote-host:relay-measured'; requestId: number }
   // 向 main 请求为尚未登录账号的 daemon 代签发凭证；由 remote-host:daemon-delegated 应答。
   | {

@@ -1625,6 +1625,8 @@ async function start(): Promise<void> {
       ...(await appInfo()),
       sharing: true,
       updates: false,
+      deviceProjectAccess: true,
+      hiddenProjectAccess: true,
       remoteUpdateFlow: false,
       remoteSwitch: true,
       remotePair: false,

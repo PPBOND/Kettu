@@ -2459,6 +2459,15 @@
     }
   },
   "remote": {
+    "projectAccess": {
+      "label": "项目和会话",
+      "all": "全部可见",
+      "allHint": "此设备可使用这台电脑已有的项目和会话。",
+      "isolated": "已有项目文件隔离",
+      "hidden": "全部不可见",
+      "hiddenHint": "列表隐藏主机已有项目和会话。智能体仍能按主机权限访问文件。",
+      "isolatedHint": "此设备有自己的项目、会话和 Bot 对话，智能体使用纯对话模式。"
+    },
     "keywords": "远程 访问 手机 平板 安卓 设备 配对 二维码 扫码 连接 remote device pair qr iphone ipad android",
     "switch": "远程访问",
     "state": {
@@ -2690,7 +2699,8 @@
       "gone": "这台设备已经不在了。",
       "failed": {
         "not_renamed": "没能给设备改名，再试一次。",
-        "not_removed": "没能移除这台设备，再试一次。"
+        "not_removed": "没能移除这台设备，再试一次。",
+        "not_changed": "没能更改项目和会话的访问范围，再试一次。"
       },
       "events": {
         "paired": "扫码添加，加入这台电脑",

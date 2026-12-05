@@ -25,6 +25,8 @@ import { Channel, MAX_MESSAGE, type ChannelMessage } from '@shared/remote/channe
 import {
   normalizeDeviceName,
   otherAccount,
+  hidesProjectList,
+  type DeviceProjectAccess,
   type NewDevice,
   type PairedDevice,
   type PortDevice,
@@ -76,6 +78,7 @@ import {
   RESUME_VERSION,
   SESSION_LIST_DELTA_FEATURE,
   SESSION_SCOPE_FEATURE,
+  ISOLATED_PROJECTS_FEATURE,
   STANDBY_FEATURE,
   TOOL_DIGESTS_FEATURE,
   TOOL_OUTPUT_APPEND_FEATURE,
@@ -421,6 +424,11 @@ export class RemoteServer {
     const before = key.length === 32 ? this.options.devices.withKey(key) : null
     const added = await this.options.devices.add(device)
     if (added) {
+      if (before?.projectAccess !== added.projectAccess) {
+        for (const session of this.sessions) {
+          if (session.device.id === added.id) session.end()
+        }
+      }
       this.options.activity.record(
         added.id,
         via === 'code' ? { kind: 'paired' } : { kind: 'paired', via },
@@ -471,6 +479,23 @@ export class RemoteServer {
     }
     this.options.changed()
     return renamed
+  }
+
+  /** Changes the scope without changing the identity of the device or its workspace. */
+  async setDeviceProjectAccess(id: string, access: DeviceProjectAccess): Promise<boolean> {
+    const before = this.options.devices.get(id)
+    if (!before) return false
+    if ((before.projectAccess ?? 'all') === access) return true
+    const saving = this.options.devices.setProjectAccess(id, access)
+    // Close the old port and resume token before yielding to disk or a new connection.
+    for (const session of this.sessions) {
+      if (session.device.id === id) session.end()
+    }
+    this.focusedByDevice.delete(id)
+    if (access === 'isolated') this.options.notifications?.()?.forget(id)
+    const saved = await saving
+    if (saved) this.options.changed()
+    return saved
   }
 
   /** Tells the owner's devices something of the host: every one but `except`, or only `deviceId`. */
@@ -1029,7 +1054,10 @@ class DeviceConnection {
     const port = await this.server.options.openAgentPort({
       id: device.id,
       name: device.name,
-      ...(hello.features?.includes(BROWSER_FEATURE) ? { browser: true as const } : {}),
+      projectAccess: device.projectAccess,
+      ...(device.projectAccess !== 'isolated' && hello.features?.includes(BROWSER_FEATURE)
+        ? { browser: true as const }
+        : {}),
       ...(hello.features?.includes(IMAGE_REFS_FEATURE) ? { imageRefs: true as const } : {}),
       ...(hello.features?.includes(TOOL_DIGESTS_FEATURE) ? { toolDigests: true as const } : {}),
       ...(hello.features?.includes(TOOL_OUTPUT_APPEND_FEATURE)
@@ -1037,6 +1065,10 @@ class DeviceConnection {
         : {}),
     })
     if (this.state !== 'opening') return port?.close()
+    if (this.server.options.devices.get(device.id)?.projectAccess !== device.projectAccess) {
+      port?.close()
+      return this.close('unavailable')
+    }
     if (!port) return this.close('unavailable')
     const session = new DeviceSession(this.server, this.device, version, port)
     this.session = session
@@ -1096,6 +1128,7 @@ class DeviceConnection {
     const added = await this.server.addDevice({
       publicKey: Buffer.from(publicKey).toString('base64'),
       name: normalizeDeviceName(answer.name) ?? name,
+      projectAccess: answer.projectAccess,
       model,
       kind,
       platform,
@@ -1613,7 +1646,9 @@ class DeviceSession {
 
   /** Something of the host its owner hears, beside the agent host's events. */
   adminEvent(event: HostAdminEvent): void {
-    if (this.live && this.role === 'owner') this.send({ type: 'event', event })
+    if (this.live && this.role === 'owner' && this.device.projectAccess !== 'isolated') {
+      this.send({ type: 'event', event })
+    }
   }
 
   /** Settles once everything queued in the outbox so far has reached the device, or the session closed. */
@@ -1672,7 +1707,9 @@ class DeviceSession {
         LOAD_FEATURE,
         TOOL_OUTPUT_APPEND_FEATURE,
         SESSION_LIST_DELTA_FEATURE,
-        SESSION_SCOPE_FEATURE,
+        hidesProjectList(this.device.projectAccess)
+          ? ISOLATED_PROJECTS_FEATURE
+          : SESSION_SCOPE_FEATURE,
         RESPONSE_STREAM_FEATURE,
         ...(this.version >= PUSH_VERSION && this.server.options.notifications?.()
           ? [PUSH_FEATURE, WEB_PUSH_FEATURE]
@@ -1684,7 +1721,7 @@ class DeviceSession {
       ],
       role: this.role,
       device: { id: this.device.id, name: this.device.name },
-      terminal: this.server.terminal,
+      terminal: this.device.projectAccess !== 'isolated' && this.server.terminal,
       addresses: this.server.addresses,
       ...this.server.relay(),
       ...(this.token ? { resume: this.token } : {}),
@@ -1753,6 +1790,7 @@ class DeviceSession {
         if (!this.uploads.open(stream, size)) void this.close('invalid')
         return
       case 'forward.open':
+        if (this.device.projectAccess === 'isolated') return
         if (!this.uploads.takeId(stream)) void this.close('invalid')
         else this.forwards.open(stream, value as Record<string, unknown>)
         return
@@ -1796,7 +1834,17 @@ class DeviceSession {
     }
     const refused =
       typeof method === 'string' &&
-      (forbiddenToDevices(method, params) || REMOTE_HOST_ONLY.has(method))
+      (forbiddenToDevices(method, params) ||
+        REMOTE_HOST_ONLY.has(method) ||
+        (this.device.projectAccess === 'isolated' &&
+          ((isHostAdminMethod(method) && method !== 'host.info') ||
+            isTerminalMethod(method) ||
+            isDeviceMethod(method) ||
+            method === NOTIFICATIONS_GET ||
+            method === NOTIFICATIONS_SET ||
+            method === 'artifacts.openFrame' ||
+            method === 'artifacts.closeFrame' ||
+            method === 'artifacts.frameRuntime')))
     if (refused) {
       this.server.options.log(
         'warn',
@@ -1879,7 +1927,25 @@ class DeviceSession {
       error: { code: 'internal', message: t('remote.hostCouldNotAnswer') },
     }))
     if ('error' in answer) reply({ type: 'error', id, error: answer.error })
-    else reply({ type: 'response', id, result: answer.result })
+    else if (this.device.projectAccess === 'isolated' && method === 'host.info') {
+      const { name, version, system, isPackaged } = answer.result as Record<string, unknown>
+      reply({
+        type: 'response',
+        id,
+        result: {
+          name,
+          version,
+          system,
+          isPackaged,
+          userDataPath: '',
+          sharing: false,
+          updates: false,
+          isolatedProjects: true,
+          mkdir: true,
+          drives: true,
+        },
+      })
+    } else reply({ type: 'response', id, result: answer.result })
   }
 
   /** Puts the bytes of the uploads a request names in their places, then passes it on. */
@@ -1954,13 +2020,14 @@ class DeviceSession {
     this.mediaReads++
     let streaming = false
     try {
-      const { projectPath, path, sessionId } = (params ?? {}) as Record<string, unknown>
+      const { projectPath, path, sessionId, download } = (params ?? {}) as Record<string, unknown>
       // The agent host checks these as it checks a window's media.open, or as files.read without
       // a session.
       const answer = await this.ask('media.authorize', {
         projectPath,
         path,
         ...(sessionId === undefined ? {} : { sessionId }),
+        ...(download === undefined ? {} : { download }),
       })
       if (answer.kind !== 'granted') {
         return reply({ type: 'response', id, result: { kind: answer.kind } })
@@ -1972,6 +2039,10 @@ class DeviceSession {
         return reply({ type: 'response', id, result: { kind: 'not_found' } })
       }
       const { handle, size, mtimeMs, ctimeMs } = opened
+      if (download === true && media.version !== `${size}:${mtimeMs}:${ctimeMs}`) {
+        await handle.close()
+        return fail({ code: 'conflict', message: t('remote.fileUnreadable') })
+      }
       if (range.offset > size) {
         await handle.close()
         return fail({ code: 'invalid_params', message: 'offset is past the end of the file' })

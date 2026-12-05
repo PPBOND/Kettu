@@ -36,7 +36,12 @@ import { BROWSER_UNAVAILABLE } from '@shared/browser'
 import { resolveLocale, type Locale } from '@shared/locale'
 import type { DeviceActivity } from '@shared/remote/activity'
 import { isDirectStatus, isPort } from '@shared/remote/address'
-import { deviceId, otherAccount, type NewDevice } from '@shared/remote/device'
+import {
+  deviceId,
+  otherAccount,
+  type DeviceProjectAccess,
+  type NewDevice,
+} from '@shared/remote/device'
 import {
   parseDiscoveredHosts,
   parseDiscoveryEvent,
@@ -1129,9 +1134,14 @@ export class Hosts {
   }
 
   /** The answer to the device the code's asker was asked about. */
-  answerPairing(codeId: number, add: boolean, name: string): void {
+  answerPairing(
+    codeId: number,
+    add: boolean,
+    name: string,
+    projectAccess?: DeviceProjectAccess,
+  ): void {
     if (!this.askers.has(codeId)) throw new ControlError('not_found', 'The code is not open')
-    this.remote.post({ type: 'remote-host:pair-answer', codeId, add, name })
+    this.remote.post({ type: 'remote-host:pair-answer', codeId, add, name, projectAccess })
   }
 
   /** Outbound paired hosts reported by the remote host. */

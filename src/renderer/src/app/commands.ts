@@ -31,12 +31,15 @@ export function useActionLog(): void {
 }
 
 /** Commands from main: the app menu and notification clicks. */
-export function useAppCommands(): void {
+export function useAppCommands(setScreenshotOpen: (open: boolean) => void): void {
   useEffect(
     () =>
       window.kettu.app.onCommand((command) => {
         recordAction(`command.${command.kind}`)
         switch (command.kind) {
+          case 'capture-selection':
+            setScreenshotOpen(true)
+            break
           case 'open-project':
             void openProjectDialog()
             break
@@ -117,6 +120,6 @@ export function useAppCommands(): void {
             break
         }
       }),
-    [],
+    [setScreenshotOpen],
   )
 }

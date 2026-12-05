@@ -1,6 +1,7 @@
 import { useContext, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import {
   BrowserIcon,
+  Download01Icon,
   File01Icon,
   FolderOpenIcon,
   Link01Icon,
@@ -22,6 +23,7 @@ import { useNoHover } from '@renderer/hooks/use-no-hover'
 import { fileManagerName, isMod, isWeb } from '@renderer/lib/platform'
 import { openFile } from '@renderer/stores/files'
 import { loadSiteIcons, useDefaultBrowser } from '@renderer/stores/site-icons'
+import { canDownloadProjectFile, downloadProjectFile } from './download-project-file'
 import type { FilePreviewSource } from './file-hover-cache'
 import {
   formatFileTarget,
@@ -156,6 +158,12 @@ function FileChip({
       </FileHoverPreview>
       <ContextMenuContent className="min-w-56">
         {page && <PageItems page={page} onOpen={onOpen} />}
+        {previewSource.kind === 'project' && canDownloadProjectFile(projectPath) && (
+          <ContextMenuItem onClick={() => void downloadProjectFile(projectPath, path)}>
+            <HugeiconsIcon icon={Download01Icon} strokeWidth={1.9} aria-hidden />
+            {t('preview.saveToComputer')}
+          </ContextMenuItem>
+        )}
         {localFile && (
           <>
             <ContextMenuItem onClick={() => openFileInDefaultApp(localFile)}>

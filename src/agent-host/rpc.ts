@@ -18,7 +18,7 @@ import type { FromPort, PortError } from '@shared/port-rpc'
 import { withOperation, writeLog } from '@shared/log/process-log'
 import { isReadMethod, logDeviceAnswer, logRequest } from '@shared/log/requests'
 import { forbiddenToDevices } from '@shared/remote/allow-list'
-import type { PortDevice } from '@shared/remote/device'
+import { hasHiddenProjects, type PortDevice } from '@shared/remote/device'
 import { findPlaces, isBinary } from '@shared/remote/places'
 import { HostError, isHostError } from './errors'
 import { t } from './i18n'
@@ -44,6 +44,8 @@ export interface PortHubDeps {
   validators: Validators
   /** A port closed: its watches and retains go with it. */
   closed(portId: string): void
+  authorizeGuest?(method: HostMethod, params: unknown, device: PortDevice): Promise<void>
+  guestEvent?(device: PortDevice, event: HostEvent): HostEvent | null
   log(level: 'info' | 'warn' | 'error', message: string): void
 }
 
@@ -308,10 +310,21 @@ export class PortHub {
     return found
   }
 
-  broadcast(event: HostEvent): void {
+  broadcast(event: HostEvent, isolatedOnly = false): void {
     let bytesOnly: HostEvent | null = null
     for (const [portId, channel] of this.ports) {
       if (!this.takesEvent(portId, event)) continue
+      const device = this.devices.get(portId)
+      if (hasHiddenProjects(device)) {
+        const visible = this.deps.guestEvent?.(device, event)
+        if (visible)
+          channel.send({
+            type: 'event',
+            event: this.readsImageRefs(portId) ? visible : withoutImageRefs(visible),
+          })
+        continue
+      }
+      if (isolatedOnly) continue
       const sent = this.readsImageRefs(portId) ? event : (bytesOnly ??= withoutImageRefs(event))
       const pacer = this.pacers.get(portId)
       if (pacer) pacer.enqueue(sent)
@@ -323,6 +336,18 @@ export class PortHub {
     let bytesOnly: HostEvent | null = null
     for (const portId of portIds) {
       if (!this.takesEvent(portId, event)) continue
+      const device = this.devices.get(portId)
+      if (hasHiddenProjects(device)) {
+        const visible = this.deps.guestEvent?.(device, event)
+        if (visible)
+          this.ports
+            .get(portId)
+            ?.send({
+              type: 'event',
+              event: this.readsImageRefs(portId) ? visible : withoutImageRefs(visible),
+            })
+        continue
+      }
       const sent = this.readsImageRefs(portId) ? event : (bytesOnly ??= withoutImageRefs(event))
       const pacer = this.pacers.get(portId)
       if (pacer) pacer.enqueue(sent)
@@ -572,6 +597,10 @@ export class PortHub {
       throw new HostError('invalid_params', (error as Error).message)
     }
     logRequest(method, params, ctx.device?.id ?? null)
+    if (ctx.device?.projectAccess === 'isolated') {
+      if (!this.deps.authorizeGuest) throw new HostError('forbidden', 'Isolated device')
+      await this.deps.authorizeGuest(method, params, ctx.device)
+    }
     return this.deps.handlers[method](params, ctx)
   }
 }

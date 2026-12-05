@@ -65,6 +65,7 @@ import {
   type BotRemoteAnswer,
   type BotRemoteCall,
   type BotRemoteEvent,
+  type BotView,
 } from '@shared/bots'
 import type {
   HostBridgeAnswer,
@@ -109,7 +110,7 @@ import { limitsForModel } from '@shared/plan-limits'
 import { sessionModel } from '@shared/session-groups'
 import type { PortChannel } from '@shared/port-channel'
 import type { FromPort, PortErrorCode } from '@shared/port-rpc'
-import type { PortDevice } from '@shared/remote/device'
+import { hasHiddenProjects, type PortDevice } from '@shared/remote/device'
 import type { MemorySource } from '@shared/memory'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import {
@@ -340,6 +341,15 @@ import { IdleRelease } from './idle-release'
 import { LoadMonitor } from './load/monitor'
 import { SystemReader } from './load/system'
 import { PortHub, type Handlers, type RequestContext } from './rpc'
+import {
+  GuestWorkspaces,
+  guestAgent,
+  guestBot,
+  guestDenied,
+  guestOptions,
+  guestTask,
+  guestText,
+} from './guest-workspaces'
 import { Attachments, toArrayBuffer } from './attachments'
 import { RoutinesManager, type RoutineTimings } from './routines/manager'
 import { AutoFixService } from './autofix/service'
@@ -733,6 +743,8 @@ export class AgentHost {
   /** The types artifacts are made from: their formats, guidance and exports. */
   readonly artifactTypes = new ArtifactTypes()
   readonly hub: PortHub
+  private readonly guests: GuestWorkspaces
+  private readonly guestBotStarts = new Set<string>()
   private settings: HostSettings
   private readonly git: GitServiceApi | null
   /** Runs git for the project's files, with the agent environment. */
@@ -3437,10 +3449,39 @@ export class AgentHost {
       send: (portId, event) => this.hub.send([portId], event),
       servicePort: () => this.artifactService.listeningPort,
     })
+    this.guests = new GuestWorkspaces(
+      options.userDataPath,
+      platform,
+      (id, filesIsolated) => this.sessions.remoteGuestOwner(id, filesIsolated),
+      (level, message) => this.diagnostics.log(level, message),
+    )
     this.hub = new PortHub({
       handlers: this.handlers(),
       validators: createValidators(platform),
       closed: (portId) => this.portClosed(portId),
+      authorizeGuest: (method, params, device) => this.guests.authorize(method, params, device),
+      guestEvent: (device, event) => {
+        if (
+          device.projectAccess === 'hidden' &&
+          event.type === 'task.changed' &&
+          event.task.from &&
+          this.guests.ownsSession(device, event.task.from.sessionId)
+        )
+          return event
+        if (event.type !== 'bot.changed') return this.guests.event(device, event)
+        const { revision, ...selection } = this.guests.currentBotSelection(event.bot)
+        const main = this.sessions.guestBotSession(
+          device.id,
+          event.bot.id,
+          selection.agentId,
+          revision,
+          device.projectAccess === 'hidden',
+        )
+        return {
+          type: event.type,
+          bot: guestBot({ ...event.bot, ...selection }, main, device.projectAccess === 'hidden'),
+        }
+      },
       log,
     })
     this.projects.onChange((projects, noProject) => {
@@ -6739,8 +6780,76 @@ export class AgentHost {
 
   private handlers(): Handlers {
     const { agents, sessions, projects, artifacts, routines, memory } = this
+    const isolatedBot = async (device: PortDevice, bot: BotView) => {
+      const { revision, ...selection } = await this.guests.botSelection(bot)
+      const main = sessions.guestBotSession(
+        device.id,
+        bot.id,
+        selection.agentId,
+        revision,
+        device.projectAccess === 'hidden',
+      )
+      return {
+        view: guestBot({ ...bot, ...selection }, main, device.projectAccess === 'hidden'),
+        revision,
+      }
+    }
     return {
-      'agents.list': () => agents.list(),
+      'agents.list': async (_, { device }) => {
+        const listed = await agents.list()
+        if (!hasHiddenProjects(device)) return listed
+        return listed
+          .filter((agent) => guestAgent(agent.id, device.projectAccess))
+          .map((agent) => ({
+            id: agent.id,
+            name: agent.name,
+            harnessId: agent.harnessId,
+            harnessName: agent.harnessName,
+            isDefault: agent.isDefault,
+            registered: agent.registered,
+            disabled: agent.disabled,
+            hidden: agent.hidden,
+            apiKey: null,
+            state: agent.state,
+            version: agent.version,
+            package: null,
+            signIn: agent.signIn,
+            authMethods: [],
+            canLogout: false,
+            account: null,
+            limits: agent.limits,
+            detail: null,
+            installUrl: null,
+            progress: [],
+            launchCommand: '',
+            binaryOverride: null,
+            binaryCommand: null,
+            update: null,
+            updateCheckedAt: null,
+            updateSkipped: false,
+            task: null,
+            installMethods: [],
+            cli: null,
+            configDir: null,
+            kettuServer: { runs: false, active: null },
+            capabilities: {
+              loadSession: false,
+              listSessions: false,
+              resumeSession: agent.capabilities.resumeSession,
+              closeSession: false,
+              deleteSession: false,
+              forkSession: false,
+              forkAtMessage: false,
+              steering: false,
+              reports: false,
+              context: false,
+              liveContext: false,
+              account: false,
+              mcpHttp: false,
+              prompt: null,
+            },
+          }))
+      },
       'agents.check': ({ agentId }) => agents.check(agentId),
       'agents.reloadEnvironment': async () => {
         const result = await agents.reloadEnvironment()
@@ -6823,7 +6932,8 @@ export class AgentHost {
       'agents.setCodebuddySite': ({ agentId, change }) => agents.setCodebuddySite(agentId, change),
       'agents.refreshAccount': ({ agentId, force, afterSignIn }) =>
         agents.refreshAccount(agentId, { force, afterSignIn }),
-      'agents.options': () => {
+      'agents.options': (_, { device }) => {
+        if (device?.projectAccess === 'isolated') return []
         void agents.refreshStaleConfigOptions()
         return this.agentOptions.list().map((o) => this.withStartMode(o))
       },
@@ -6979,11 +7089,31 @@ export class AgentHost {
       },
       'agents.listSessions': ({ agentId, projectPath, cursor, allFolders }) =>
         sessions.listImportable(agentId, projectPath, cursor ?? null, allFolders === true),
-      'projects.list': () => {
+      'projects.list': async (_, { device }) => {
         void projects.refreshMissing()
-        return projects.listScanned()
+        const list = await projects.listScanned()
+        if (device?.projectAccess === 'hidden') {
+          await this.guests.loadLists(device.id)
+          return list.filter((project) => this.guests.showsProject(device.id, project.path))
+        }
+        return device?.projectAccess === 'isolated' ? this.guests.projects(device.id, list) : list
       },
-      'projects.add': ({ path }) => projects.add(path),
+      'projects.add': async ({ path }, { device }) => {
+        const project = await projects.add(path)
+        if (
+          device?.projectAccess === 'hidden' &&
+          (await this.guests.showInList(device.id, 'projects', project.path))
+        ) {
+          this.broadcast({
+            type: 'projects.changed',
+            projects: projects.list(),
+            noProject: projects.noProject(),
+          })
+        }
+        return device?.projectAccess === 'isolated'
+          ? (this.guests.projects(device.id, [project])[0] ?? guestDenied())
+          : project
+      },
       'projects.update': ({ path, name, folders, icon, ignoreRepositories }) =>
         projects.update(projects.matchPrimary(path), {
           ...(name !== undefined ? { name } : {}),
@@ -7039,29 +7169,113 @@ export class AgentHost {
         }
         projects.setSessionSort(projects.matchPrimary(path), sort, order)
       },
-      'projects.noProject': () => projects.noProject(),
+      'projects.noProject': (_, { device }) =>
+        device?.projectAccess === 'isolated' ? { pinnedAt: null } : projects.noProject(),
       'projects.worktreeSettings': ({ path }) =>
         projects.worktreeSettings(projects.match(path).path),
       'projects.setWorktreeSettings': ({ path, settings }) =>
         projects.setWorktreeSettings(projects.match(path).path, settings),
-      'paths.complete': ({ path }) =>
-        completePath(path, this.options.platform, this.options.homeDir ?? os.homedir()),
-      'paths.drives': () => listDrives(this.options.platform),
-      'paths.mkdir': ({ parent, name }) =>
-        createDirectory(parent, name, this.options.platform, this.options.homeDir ?? os.homedir()),
-      'sessions.list': ({ projectPath, since }) =>
-        since !== undefined ? sessions.listDelta(since, projectPath) : sessions.list(projectPath),
+      'paths.complete': async ({ path }, { device }) =>
+        completePath(
+          device?.projectAccess === 'isolated'
+            ? await this.guests.completion(device.id, path)
+            : path,
+          this.options.platform,
+          this.options.homeDir ?? os.homedir(),
+        ),
+      'paths.drives': async (_, { device }) =>
+        device?.projectAccess === 'isolated'
+          ? [await this.guests.root(device.id)]
+          : listDrives(this.options.platform),
+      'paths.mkdir': async ({ parent, name }, { device }) =>
+        createDirectory(
+          device?.projectAccess === 'isolated'
+            ? await this.guests.project(device.id, parent)
+            : parent,
+          name,
+          this.options.platform,
+          this.options.homeDir ?? os.homedir(),
+        ),
+      'sessions.list': async ({ projectPath, since }, { device }) => {
+        if (
+          device?.projectAccess === 'isolated' ||
+          (device?.projectAccess === 'hidden' && projectPath === undefined)
+        ) {
+          if (device.projectAccess === 'hidden') await this.guests.loadLists(device.id)
+          const visible = sessions
+            .list(projectPath)
+            .filter(
+              (item) =>
+                this.guests.ownsSession(device, item.id) ||
+                (device.projectAccess === 'hidden' &&
+                  this.guests.showsProject(device.id, item.projectOwner ?? item.projectPath)),
+            )
+          return since === undefined
+            ? visible
+            : {
+                revision: sessions.listDelta(since, projectPath).revision,
+                full: true,
+                changed: visible,
+                removed: [],
+              }
+        }
+        return since !== undefined
+          ? sessions.listDelta(since, projectPath)
+          : sessions.list(projectPath)
+      },
       'sessions.create': async (params, { portId, device }) => {
+        if (device?.projectAccess === 'isolated') {
+          if (!guestAgent(params.agentId, device.projectAccess)) guestDenied()
+          if (params.prompt) guestText(params.prompt)
+          const projectPath =
+            params.projectPath === null
+              ? await this.guests.scratch(device.id)
+              : await this.guests.project(device.id, params.projectPath)
+          return sessions.create(
+            {
+              agentId: params.agentId,
+              projectPath,
+              registerProject: params.projectPath !== null,
+              options: guestOptions(params.options),
+              remoteGuest: {
+                deviceId: device.id,
+                ...(params.projectPath === null && { scratch: true }),
+              },
+              device: fromDevice(device),
+              prompt: params.prompt,
+            },
+            portId,
+          )
+        }
         // A worktree is made with git, which is found as the agents find it.
         if (params.worktree || params.bot) await this.env.ready()
         if (params.prompt) this.shareSurfaces(null, params.prompt)
         // Work a Bot sends from another computer records that computer as its home.
         const bot = params.bot && device ? { ...params.bot, homeHostId: device.id } : params.bot
         const withHome = bot ? { ...params, bot } : params
-        return sessions.create(
-          device ? { ...withHome, device: fromDevice(device) } : withHome,
+        const created = await sessions.create(
+          device
+            ? {
+                ...withHome,
+                device: fromDevice(device),
+                ...(device.projectAccess === 'hidden'
+                  ? { remoteGuest: { deviceId: device.id, hideListOnly: true as const } }
+                  : {}),
+              }
+            : withHome,
           portId,
         )
+        if (device?.projectAccess === 'hidden' && params.projectPath !== null) {
+          const project = projects.find(created.projectOwner ?? created.projectPath)
+          if (project && (await this.guests.showInList(device.id, 'projects', project.path))) {
+            this.broadcast({
+              type: 'projects.changed',
+              projects: projects.list(),
+              noProject: projects.noProject(),
+            })
+          }
+        }
+        return created
       },
       'sessions.prepare': (params, { portId }) => sessions.prepare(params, portId),
       'sessions.discard': ({ sessionId }) => sessions.discard(sessionId),
@@ -7449,12 +7663,50 @@ export class AgentHost {
       'routines.cancelRun': ({ runId }) => routines.cancelRun(runId),
       'routines.runs': ({ routineId, before }) => routines.runsOf(routineId, before),
       'routines.markSeen': ({ routineId }) => routines.markSeen(routineId),
-      'bots.list': () => this.bots.list(),
-      'bots.get': ({ botId }) => this.bots.get(botId),
-      'bots.show': ({ botId, chatSessionId }, { portId }) =>
-        this.bots.show(botId, portId, chatSessionId ?? null),
+      'bots.list': async (_, { device }) => {
+        const list = await this.bots.list()
+        if (!hasHiddenProjects(device)) return list
+        return {
+          bots: await Promise.all(
+            list.bots.map(async (bot) => (await isolatedBot(device, bot)).view),
+          ),
+          requests: sessions
+            .guestBotTasks(device.id)
+            .map(({ botId, prompt, session }) =>
+              guestTask(botId, prompt, session, this.options.platform, this.localHostName()),
+            ),
+          channels: [],
+        }
+      },
+      'bots.get': async ({ botId }, { device }) => {
+        const bot = await this.bots.get(botId)
+        return hasHiddenProjects(device) ? (await isolatedBot(device, bot)).view : bot
+      },
+      'bots.show': ({ botId, chatSessionId }, { portId, device }) => {
+        if (!hasHiddenProjects(device)) this.bots.show(botId, portId, chatSessionId ?? null)
+      },
       'bots.create': (draft) => this.bots.create(draft),
-      'bots.update': ({ botId, changes }) => this.bots.update(botId, changes),
+      'bots.update': async ({ botId, changes }, { device }) => {
+        if (!hasHiddenProjects(device)) return this.bots.update(botId, changes)
+        if (
+          device.projectAccess === 'hidden' &&
+          Object.keys(changes).some(
+            (key) => key !== 'agentId' && key !== 'model' && key !== 'effort',
+          )
+        ) {
+          return (await isolatedBot(device, await this.bots.update(botId, changes))).view
+        }
+        const bot = await this.bots.get(botId)
+        if (
+          changes.agentId &&
+          !(await agents.list()).some((agent) => agent.id === changes.agentId && agent.registered)
+        )
+          guestDenied()
+        if (await this.guests.updateBotSelection(bot, changes, device.projectAccess)) {
+          this.hub.broadcast({ type: 'bot.changed', bot }, true)
+        }
+        return (await isolatedBot(device, bot)).view
+      },
       'bots.delete': ({ botId, keepSessions }) => this.bots.delete(botId, keepSessions ?? true),
       // A paired device's answer crosses the encrypted channel, which caps one message.
       'bots.export': async ({ botId }, { device }) => {
@@ -7463,7 +7715,55 @@ export class AgentHost {
         return { fileName, bytes: toArrayBuffer(bytes) }
       },
       'bots.setPaused': ({ botId, paused }) => this.bots.setPaused(botId, paused),
-      'bots.sendMain': (params) => this.bots.sendMain(params),
+      'bots.sendMain': async (params, { device, portId }) => {
+        if (!hasHiddenProjects(device)) return this.bots.sendMain(params)
+        const bot = await this.bots.get(params.botId)
+        const { view, revision } = await isolatedBot(device, bot)
+        if (!guestAgent(view.agentId, device.projectAccess))
+          throw new CapabilityError(
+            'unsupported',
+            'This Bot’s agent cannot run in an isolated workspace',
+          )
+        if (bot.paused) throw new HostError('forbidden', 'This Bot is paused')
+        const prompt: UserContent[] = params.content?.length
+          ? params.content
+          : [{ type: 'text', text: params.text }]
+        if (device.projectAccess === 'isolated') guestText(prompt)
+        const key = `${device.id}:${bot.id}`
+        if (this.guestBotStarts.has(key)) throw new HostError('busy', 'The Bot is starting')
+        this.guestBotStarts.add(key)
+        try {
+          let sessionId = view.mainSessionId
+          if (sessionId !== null) {
+            await sessions.queue(sessionId, prompt, portId, fromDevice(device))
+          } else {
+            const created = await sessions.create(
+              {
+                agentId: view.agentId,
+                projectPath: await this.guests.scratch(device.id),
+                registerProject: false,
+                options: guestOptions({ model: view.model, effort: view.effort }),
+                title: view.name,
+                guestBot: { name: view.name, description: view.description },
+                remoteGuest: {
+                  deviceId: device.id,
+                  botId: bot.id,
+                  botRevision: revision,
+                  scratch: true,
+                  ...(device.projectAccess === 'hidden' ? { hideListOnly: true as const } : {}),
+                },
+                prompt,
+                device: fromDevice(device),
+              },
+              portId,
+            )
+            sessionId = created.id
+          }
+          return { sessionId, bot: { ...view, mainSessionId: sessionId } }
+        } finally {
+          this.guestBotStarts.delete(key)
+        }
+      },
       'bots.resetMain': ({ botId }) => this.bots.resetMain(botId),
       'bots.newChat': ({ botId }) => this.bots.newChat(botId),
       'bots.sendChat': (params) => this.bots.sendChat(params),
@@ -7471,8 +7771,51 @@ export class AgentHost {
       'bots.restoreChat': ({ botId, chatId }) => this.bots.restoreChat(botId, chatId),
       'bots.setChatLevel': ({ botId, chatId, level }) =>
         this.bots.setChatLevel(botId, chatId, level),
-      'bots.dispatch': (params) =>
-        this.bots.dispatch({
+      'bots.dispatch': async (params, { device, portId }) => {
+        if (
+          device?.projectAccess === 'isolated' ||
+          (device?.projectAccess === 'hidden' && params.targetHostId === null)
+        ) {
+          if (params.targetHostId !== null) guestDenied()
+          const bot = await this.bots.get(params.botId)
+          const { view, revision } = await isolatedBot(device, bot)
+          if (!guestAgent(view.agentId, device.projectAccess))
+            throw new CapabilityError(
+              'unsupported',
+              'This Bot’s agent cannot run in an isolated workspace',
+            )
+          if (bot.paused) throw new HostError('forbidden', 'This Bot is paused')
+          const session = await sessions.create(
+            {
+              agentId: view.agentId,
+              projectPath:
+                device.projectAccess === 'hidden'
+                  ? params.projectPath
+                  : await this.guests.project(device.id, params.projectPath),
+              options: guestOptions({ model: view.model, effort: view.effort }),
+              title: params.title,
+              prompt: [{ type: 'text', text: params.prompt }],
+              guestBot: { name: view.name, description: view.description },
+              remoteGuest: {
+                deviceId: device.id,
+                botId: bot.id,
+                botRevision: revision,
+                task: params.prompt,
+                ...(device.projectAccess === 'hidden' ? { hideListOnly: true as const } : {}),
+              },
+              device: fromDevice(device),
+            },
+            portId,
+          )
+          return guestTask(
+            bot.id,
+            params.prompt,
+            session,
+            this.options.platform,
+            this.localHostName(),
+          )
+        }
+        return this.bots.dispatch({
           ...params,
           source: params.sourceSessionId
             ? {
@@ -7481,7 +7824,8 @@ export class AgentHost {
                 hostId: params.sourceHostId ?? null,
               }
             : { kind: 'main' },
-        }),
+        })
+      },
       'bots.retryPending': ({ requestId }) => this.bots.retryPending(requestId),
       'bots.cancelRequest': ({ requestId }) => this.bots.cancelRequest(requestId),
       'bots.deliveryAction': ({ requestId, action }) => this.bots.deliveryAction(requestId, action),
@@ -7510,9 +7854,47 @@ export class AgentHost {
       'bots.uploadAvatar': ({ botId, mimeType, dataBase64, crop }) =>
         this.bots.uploadAvatar(botId, mimeType, dataBase64, crop),
       'bots.readAvatar': ({ botId }) => this.bots.readAvatar(botId),
-      'bots.listTargets': async (params) => ({
-        targets: await this.bots.listTargets(params?.botId),
-      }),
+      'bots.listTargets': async (params, { device }) => {
+        if (device?.projectAccess === 'isolated')
+          return {
+            targets: [
+              {
+                hostId: null,
+                name: this.localHostName(),
+                platform: this.options.platform,
+                online: true,
+                self: true,
+                projects: this.guests
+                  .projects(device.id, projects.list())
+                  .map(({ path, name }) => ({ path, name })),
+                agents: (await agents.list())
+                  .filter((agent) => guestAgent(agent.id, 'isolated'))
+                  .map((agent) => ({
+                    id: agent.id,
+                    name: agent.name,
+                    ready: agent.state === 'ready',
+                    mcp: false,
+                  })),
+                load: null,
+              },
+            ],
+          }
+        const targets = await this.bots.listTargets(params?.botId)
+        if (device?.projectAccess !== 'hidden') return { targets }
+        await this.guests.loadLists(device.id)
+        return {
+          targets: targets.map((target) =>
+            target.self
+              ? {
+                  ...target,
+                  projects: target.projects.filter((project) =>
+                    this.guests.showsProject(device.id, project.path),
+                  ),
+                }
+              : target,
+          ),
+        }
+      },
       'bots.checkFolder': ({ hostId, path }) => this.bots.checkFolder({ hostId, path }),
       // The user's own @handle in a composer reaches even a private Bot.
       'bots.handoff': (params) => this.bots.handoff({ ...params, byUser: true }),
@@ -7647,12 +8029,25 @@ export class AgentHost {
               ...(language ? { language } : {}),
             }
             const { view, done } = await this.workflowSuggestions.start(id, first, from)
-            void done.catch((error: unknown) =>
-              this.diagnostics.log(
-                'warn',
-                `Workflow card ${id} stopped: ${(error as Error).message}`,
-              ),
-            )
+            void done
+              .then(async (result) => {
+                if (
+                  device?.projectAccess === 'hidden' &&
+                  result.answer.kind === 'started' &&
+                  (await this.guests.showInList(device.id, 'tasks', result.answer.taskId))
+                ) {
+                  this.hub.broadcast(
+                    { type: 'task.changed', task: this.tasks.get(result.answer.taskId) },
+                    true,
+                  )
+                }
+              })
+              .catch((error: unknown) =>
+                this.diagnostics.log(
+                  'warn',
+                  `Workflow card ${id} stopped: ${(error as Error).message}`,
+                ),
+              )
             return view
           }
           case 'decline':
@@ -7679,7 +8074,18 @@ export class AgentHost {
         this.tasks.recheck()
         return this.workflowSettings()
       },
-      'tasks.list': () => this.tasks.list(),
+      'tasks.list': async (_, { device }) => {
+        const list = await this.tasks.list()
+        if (device?.projectAccess !== 'hidden') return list
+        await this.guests.loadLists(device.id)
+        return list.filter(
+          (task) =>
+            this.guests.showsTask(device.id, task.id) ||
+            (task.from !== undefined &&
+              task.from !== null &&
+              this.guests.ownsSession(device, task.from.sessionId)),
+        )
+      },
       'tasks.get': ({ taskId }) => this.tasks.get(taskId),
       'tasks.sessions': ({ taskId }) => {
         const ids = new Set(
@@ -7689,7 +8095,16 @@ export class AgentHost {
         )
         return [...ids].flatMap((id) => (sessions.has(id) ? [sessions.summary(id)] : []))
       },
-      'tasks.start': ({ from, ...params }) => this.tasks.start(params, from),
+      'tasks.start': async ({ from, ...params }, { device }) => {
+        const task = await this.tasks.start(params, from)
+        if (
+          device?.projectAccess === 'hidden' &&
+          (await this.guests.showInList(device.id, 'tasks', task.id))
+        ) {
+          this.hub.broadcast({ type: 'task.changed', task }, true)
+        }
+        return task
+      },
       'tasks.review': ({ taskId, roundId, approve, note }) =>
         this.tasks.review(taskId, roundId, approve, note ?? null),
       'tasks.answer': ({ taskId, roundId, outcome, note }) =>
@@ -7937,8 +8352,15 @@ export class AgentHost {
           this.fileWatches.read(root, path)
           return list
         }),
-      'files.read': ({ projectPath, path, asText }, { device }) =>
+      'files.read': ({ projectPath, path, asText, download }, { device }) =>
         this.filesCall(projectPath, async (root) => {
+          if (download) {
+            if (!device) throw invalidParams('Download requires a paired device')
+            const answer = await this.media.authorize(root, path, null, true)
+            if (answer.kind !== 'granted') throw notFound(t('files.notFile', { path }))
+            const { name, kind, mimeType, size, mtimeMs, version } = answer.file
+            return { kind: 'media', path, media: { name, kind, mimeType, size, mtimeMs, version } }
+          }
           // A device's media is read through its remote host, never main's media scheme.
           const content = await this.files.read(root, path, asText, device !== null)
           this.fileWatches.opened(root, path)
@@ -7979,24 +8401,36 @@ export class AgentHost {
         await this.assertOpenFolder(root)
         return this.media.open(root, path, sessionId)
       },
-      'media.authorize': async ({ projectPath, path, sessionId }, { device }) => {
+      'media.authorize': async ({ projectPath, path, sessionId, download }, { device }) => {
         // A window has the media scheme; only a device's remote host streams from the path.
         if (!device) {
           throw new HostError('forbidden', 'Only a paired device may call "media.authorize"')
         }
         const root = await projects.resolveDirectory(projectPath)
         await this.assertOpenFolder(root)
-        return this.media.authorize(root, path, sessionId ?? null)
+        return this.media.authorize(root, path, sessionId ?? null, download)
       },
-      'usage.summary': ({ dayStarts, from, to, scope, clock, model, project }) =>
-        this.usage.summary(
+      'usage.summary': async (
+        { dayStarts, from, to, scope, clock, model, project },
+        { device },
+      ) => {
+        const usage = await this.usage.summary(
           dayStarts,
           from,
           to,
           scope,
           clock,
           model === undefined && project === undefined ? undefined : { model, project },
-        ),
+        )
+        if (device?.projectAccess !== 'hidden') return usage
+        await this.guests.loadLists(device.id)
+        return {
+          ...usage,
+          projects: usage.projects.filter(
+            (row) => row.project === null || this.guests.showsProject(device.id, row.project),
+          ),
+        }
+      },
       'usage.total': ({ from, to }) => this.usage.total(from, to),
       'usage.status': () => this.usage.status(),
       'usage.sync': () => this.usage.sync(),

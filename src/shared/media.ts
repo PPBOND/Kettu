@@ -56,7 +56,9 @@ export const MEDIA_DOCUMENT_TYPES = [
 
 export type MediaDocumentType = (typeof MEDIA_DOCUMENT_TYPES)[number]
 
-export type MediaType = MediaImageType | MediaAudioType | MediaVideoType | MediaDocumentType
+export const PROJECT_FILE_MIME = 'application/octet-stream'
+export type MediaType =
+  MediaImageType | MediaAudioType | MediaVideoType | MediaDocumentType | typeof PROJECT_FILE_MIME
 
 const MEDIA_TYPES: ReadonlySet<string> = new Set([
   ...MEDIA_IMAGE_TYPES,
@@ -70,7 +72,7 @@ export function isMediaType(value: unknown): value is MediaType {
   return typeof value === 'string' && MEDIA_TYPES.has(value)
 }
 
-export type MediaKind = 'image' | 'audio' | 'video' | 'document'
+export type MediaKind = 'image' | 'audio' | 'video' | 'document' | 'download'
 
 /** A file's name that nominates it as an image; its first bytes decide. */
 export const MEDIA_IMAGE_NAME = /\.(png|jpe?g|gif|webp|avif|bmp|ico|svg)$/i

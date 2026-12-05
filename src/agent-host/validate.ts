@@ -4708,7 +4708,14 @@ export function createValidators(platform: Platform): Validators {
     },
     'media.authorize': (params) => {
       const o = fields(params)
-      return { ...mediaFile(o), ...(o.sessionId === undefined ? {} : { sessionId: sessionId(o) }) }
+      const download = optionalFlag(o, 'download')
+      if (download && o.sessionId !== undefined)
+        throw invalidParams('Download requires a project file')
+      return {
+        ...mediaFile(o),
+        ...(o.sessionId === undefined ? {} : { sessionId: sessionId(o) }),
+        ...(download ? { download } : {}),
+      }
     },
     'usage.summary': (params) => {
       const o = fields(params)
@@ -4792,10 +4799,13 @@ export function createValidators(platform: Platform): Validators {
     'files.read': (params) => {
       const o = fields(params)
       const asText = optionalFlag(o, 'asText')
+      const download = optionalFlag(o, 'download')
+      if (asText && download) throw invalidParams('Choose text or download')
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         path: relativePath(o, 'path', platform),
         ...(asText === undefined ? {} : { asText }),
+        ...(download ? { download } : {}),
       }
     },
     'files.search': (params) => {
