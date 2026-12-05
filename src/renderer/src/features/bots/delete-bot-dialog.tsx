@@ -65,6 +65,7 @@ export function DeleteBotDialog({
   const channels = useBotChannels(bot.id)
   const [spaceBytes, setSpaceBytes] = useState<number | null>(null)
   const [exportFirst, setExportFirst] = useState(true)
+  const shouldExport = exportFirst && !bot.guestMainOnly
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
@@ -128,7 +129,7 @@ export function DeleteBotDialog({
     if (busy) return
     setBusy(true)
     try {
-      if (exportFirst && !(await exportBot(bot.id))) return
+      if (shouldExport && !(await exportBot(bot.id))) return
       await removeBot(bot.id)
       onOpenChange(false)
       onDeleted()
@@ -220,14 +221,16 @@ export function DeleteBotDialog({
             </ul>
           </>
         )}
-        <label className="kbd__export">
-          <Checkbox
-            checked={exportFirst}
-            disabled={busy}
-            onCheckedChange={(checked) => setExportFirst(checked === true)}
-          />
-          {t('delete.export')}
-        </label>
+        {!bot.guestMainOnly && (
+          <label className="kbd__export">
+            <Checkbox
+              checked={exportFirst}
+              disabled={busy}
+              onCheckedChange={(checked) => setExportFirst(checked === true)}
+            />
+            {t('delete.export')}
+          </label>
+        )}
         <AlertDialogFooter>
           <AlertDialogCancel disabled={busy}>{t('create.cancel')}</AlertDialogCancel>
           <AlertDialogAction
@@ -238,7 +241,7 @@ export function DeleteBotDialog({
               void confirm()
             }}
           >
-            {exportFirst ? t('delete.confirmExport') : t('delete.confirm')}
+            {shouldExport ? t('delete.confirmExport') : t('delete.confirm')}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

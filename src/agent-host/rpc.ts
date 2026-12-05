@@ -340,12 +340,10 @@ export class PortHub {
       if (hasHiddenProjects(device)) {
         const visible = this.deps.guestEvent?.(device, event)
         if (visible)
-          this.ports
-            .get(portId)
-            ?.send({
-              type: 'event',
-              event: this.readsImageRefs(portId) ? visible : withoutImageRefs(visible),
-            })
+          this.ports.get(portId)?.send({
+            type: 'event',
+            event: this.readsImageRefs(portId) ? visible : withoutImageRefs(visible),
+          })
         continue
       }
       const sent = this.readsImageRefs(portId) ? event : (bytesOnly ??= withoutImageRefs(event))

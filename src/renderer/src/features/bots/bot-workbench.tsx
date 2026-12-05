@@ -422,7 +422,7 @@ export function BotTopBar({
       </NoDrag>
       <span className="flex-1" />
       <NoDrag className="kbw-bar-actions">
-        {!settingsShown && (
+        {!settingsShown && !bot.guestMainOnly && (
           <button
             type="button"
             disabled={newChat.busy}

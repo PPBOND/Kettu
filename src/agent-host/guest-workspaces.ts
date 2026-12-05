@@ -99,7 +99,7 @@ export function guestBot(
   mainSessionId: string | null,
   hideListOnly = false,
 ): BotView {
-  if (hideListOnly) return { ...bot, mainSessionId }
+  if (hideListOnly) return { ...bot, mainSessionId, chats: [], guestMainOnly: true }
   return {
     id: bot.id,
     name: bot.name,
@@ -113,6 +113,7 @@ export function guestBot(
     limits: { ...DEFAULT_BOT_LIMITS },
     paused: bot.paused,
     mainSessionId,
+    guestMainOnly: true,
     createdAt: bot.createdAt,
     updatedAt: bot.updatedAt,
     roleMarkdown: '',
