@@ -224,6 +224,25 @@ describe('the handshake', () => {
     expect(server.requests.some((r) => r.method.startsWith('account/login'))).toBe(false)
   })
 
+  it('reloads the external terminal login without restarting app-server', async () => {
+    const { connection, server, accounts } = await connect()
+    await until(() => accounts.length > 0)
+    expect(server.sent('account/read')).toEqual([{ refreshToken: false }])
+    server.on('account/read', (params) => {
+      expect(params).toEqual({ refreshToken: true })
+      return {
+        requiresOpenaiAuth: true,
+        account: { type: 'chatgpt', email: 'refreshed@example.com', planType: 'pro' },
+      }
+    })
+    await connection.reloadSignIn()
+    expect(accounts.at(-1)).toMatchObject({
+      kind: 'account',
+      email: 'refreshed@example.com',
+    })
+    expect(server.sent('initialize')).toHaveLength(1)
+  })
+
   it('signs out with codex logout, run with the agent environment', async () => {
     const runs: ProgramOptions[] = []
     const { connection, server } = await connect({
@@ -1178,6 +1197,55 @@ describe('a turn', () => {
     expect(
       t.effects.filter((e) => e.kind === 'tool').map((e) => e.kind === 'tool' && e.phase),
     ).toEqual(['started', 'ended', 'started', 'ended'])
+  })
+
+  it('shows retry notices for the active turn without ending it or duplicating an attempt', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const t = threadTarget()
+    connection.register('thread-1', t.target)
+    const prompt = connection.prompt('thread-1', [{ type: 'text', text: 'go' }])
+    await until(() => server.sent('turn/start').length === 1)
+    const at = { threadId: 'thread-1', turnId: 'turn-1' }
+    server.notify('turn/started', { threadId: 'thread-1', turn: turn('turn-1') })
+
+    const capacity = {
+      ...at,
+      willRetry: true,
+      error: {
+        message: 'Reconnecting... 1/5',
+        codexErrorInfo: 'serverOverloaded',
+        additionalDetails:
+          'Selected model is at capacity. Retrying sampling request (1/5 in 341.9s).',
+      },
+    }
+    server.notify('error', { ...capacity, turnId: 'previous-turn' })
+    server.notify('error', capacity)
+    server.notify('error', capacity)
+    server.notify('error', {
+      ...at,
+      willRetry: true,
+      error: {
+        message: 'Reconnecting... 2/5',
+        codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } },
+        additionalDetails: null,
+      },
+    })
+    await until(() => t.entries().filter((entry) => entry.kind === 'notice').length >= 2)
+    expect(t.entries().filter((entry) => entry.kind === 'notice')).toEqual([
+      expect.objectContaining({
+        severity: 'warning',
+        title: 'The model is at capacity. Codex will retry automatically.',
+        description: 'Retry 1 of 5 in about 342 seconds',
+      }),
+      expect.objectContaining({
+        severity: 'warning',
+        title: 'The model request was rate limited (429). Codex will retry automatically.',
+        description: 'Retry 2 of 5',
+      }),
+    ])
+    server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-1', 'completed') })
+    await expect(prompt).resolves.toMatchObject({ stopReason: 'end_turn' })
   })
 
   it('fails a turn Codex failed, with what it said, and asks for a sign-in on an expired one', async () => {

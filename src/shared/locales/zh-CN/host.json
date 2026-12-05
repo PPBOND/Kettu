@@ -1017,6 +1017,13 @@
     },
     "notice": {
       "rerouted": "Codex 从 {{from}} 换到了 {{to}}",
+      "retryCapacity": "模型当前容量已满，Codex 将自动重试。",
+      "retryRateLimited": "模型请求暂时被限流（429），Codex 将自动重试。",
+      "retryUsageLimit": "服务报告用量受限，Codex 将自动重试。",
+      "retry": "模型响应中断，Codex 将自动重试。",
+      "retryAttempt": "第 {{attempt}} 次重试，最多 {{total}} 次",
+      "retryAfter": "约 {{seconds}} 秒后重试",
+      "retryAttemptAfter": "约 {{seconds}} 秒后第 {{attempt}} 次重试，最多 {{total}} 次",
       "configWarning": "Codex 配置警告"
     },
     "command": {

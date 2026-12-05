@@ -1025,6 +1025,13 @@
     },
     "notice": {
       "rerouted": "Codex switched from {{from}} to {{to}}",
+      "retryCapacity": "The model is at capacity. Codex will retry automatically.",
+      "retryRateLimited": "The model request was rate limited (429). Codex will retry automatically.",
+      "retryUsageLimit": "The service reported a usage limit. Codex will retry automatically.",
+      "retry": "The model response was interrupted. Codex will retry automatically.",
+      "retryAttempt": "Retry {{attempt}} of {{total}}",
+      "retryAfter": "Retry in about {{seconds}} seconds",
+      "retryAttemptAfter": "Retry {{attempt}} of {{total}} in about {{seconds}} seconds",
       "configWarning": "Codex configuration warning"
     },
     "command": {

@@ -6748,6 +6748,9 @@ export class AgentManager {
       return
     }
     const wasRequired = slot.signIn === 'required'
+    if (afterSignIn || (force && wasRequired)) {
+      await slot.runtime?.connection.reloadSignIn?.()
+    }
     if (slot.runtime?.init.capabilities.authStatus && slot.runtime.connection.readAuthStatus) {
       try {
         await slot.runtime.connection.readAuthStatus()

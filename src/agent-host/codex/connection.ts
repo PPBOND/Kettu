@@ -507,6 +507,50 @@ interface Running {
   id: string
   usage: TokenUsageBreakdown | null
   error: TurnError | null
+  retryNotice?: string
+}
+
+function turnHttpStatus(info: TurnError['codexErrorInfo']): unknown {
+  return typeof info === 'object' && info !== null && !Array.isArray(info)
+    ? (Object.values(info)[0] as { httpStatusCode?: unknown } | undefined)?.httpStatusCode
+    : undefined
+}
+
+function retryNotice(error: TurnError | null | undefined) {
+  const info = error?.codexErrorInfo ?? null
+  const text = [error?.message, error?.additionalDetails]
+    .filter((part): part is string => typeof part === 'string')
+    .join('\n')
+  const rateLimited = turnHttpStatus(info) === 429 || /\b429\b|too many requests/i.test(text)
+  const message =
+    info === 'serverOverloaded' || /\bat capacity\b|\boverloaded\b/i.test(text)
+      ? t('codex.notice.retryCapacity')
+      : rateLimited
+        ? t('codex.notice.retryRateLimited')
+        : info === 'usageLimitExceeded' || /\brate limit/i.test(text)
+          ? t('codex.notice.retryUsageLimit')
+          : t('codex.notice.retry')
+  const count = /\b(?:reconnecting|retrying)[^\d\r\n]{0,48}(\d{1,2})\s*\/\s*(\d{1,2})\b/i.exec(text)
+  const attempt = count ? Number(count[1]) : 0
+  const total = count ? Number(count[2]) : 0
+  const delay =
+    /\b(?:retry(?:ing)? (?:in|after)|\d{1,2}\s*\/\s*\d{1,2} in)\s+(\d{1,6}(?:\.\d+)?)\s*(ms|s|seconds?|minutes?)\b/i.exec(
+      text,
+    )
+  const interval = delay ? Number(delay[1]) : 0
+  const unit = delay?.[2]?.toLowerCase()
+  const seconds = Math.ceil(
+    unit === 'ms' ? interval / 1000 : unit?.startsWith('min') ? interval * 60 : interval,
+  )
+  const description =
+    seconds > 0 && seconds <= 86_400
+      ? total > 0 && attempt > 0 && attempt <= total
+        ? t('codex.notice.retryAttemptAfter', { attempt, total, seconds })
+        : t('codex.notice.retryAfter', { seconds })
+      : total > 0 && attempt > 0 && attempt <= total
+        ? t('codex.notice.retryAttempt', { attempt, total })
+        : undefined
+  return { message, description }
 }
 
 type ThreadEvent = 'turn' | 'active' | 'inactive'
@@ -828,10 +872,15 @@ export class CodexConnection implements AgentConnection {
     void this.refreshAccount()
   }
 
-  private async refreshAccount(): Promise<AgentAccount | null> {
+  async reloadSignIn(): Promise<void> {
+    // An external `codex login` replaces on-disk credentials. Ask app-server to reload them.
+    if (await this.refreshAccount(true)) this.modelsReadAt = null
+  }
+
+  private async refreshAccount(refreshToken = false): Promise<AgentAccount | null> {
     try {
       const account = mapAccount(
-        await this.call<GetAccountResponse>('account/read', { refreshToken: false }),
+        await this.call<GetAccountResponse>('account/read', { refreshToken }),
       )
       this.account = account
       this.hooks.account(account)
@@ -1946,12 +1995,20 @@ export class CodexConnection implements AgentConnection {
   }
 
   private turnError(params: Record<string, unknown>): void {
-    if (params.willRetry === true) return
     const threadId = typeof params.threadId === 'string' ? params.threadId : null
     const running = threadId ? this.threads.get(threadId)?.running : null
-    if (running && (!params.turnId || params.turnId === running.id)) {
-      running.error = params.error as TurnError
+    if (!threadId || !running || (params.turnId && params.turnId !== running.id)) return
+    const error = params.error as TurnError | null | undefined
+    if (params.willRetry === true) {
+      const notice = retryNotice(error)
+      const key = notice.message + '\n' + (notice.description ?? '')
+      if (running.retryNotice !== key) {
+        running.retryNotice = key
+        this.deliver(threadId, { method: 'warning', params: notice })
+      }
+      return
     }
+    running.error = error ?? null
   }
 
   private turnCompleted(threadId: string, turn: Turn): void {
@@ -2038,10 +2095,7 @@ export class CodexConnection implements AgentConnection {
 
   private turnFailure(error: TurnError | null): AgentRequestError {
     const info = error?.codexErrorInfo ?? null
-    const status =
-      typeof info === 'object' && info !== null && !Array.isArray(info)
-        ? (Object.values(info)[0] as { httpStatusCode?: unknown } | undefined)?.httpStatusCode
-        : undefined
+    const status = turnHttpStatus(info)
     const message = error?.message ?? t('codex.turnFailed')
     if (info === 'unauthorized' || status === 401) {
       return new AgentRequestError('auth_required', message)
