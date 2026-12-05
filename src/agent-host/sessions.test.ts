@@ -12249,6 +12249,7 @@ describe('implicit adoption of in-flight prepared sessions (#3736)', () => {
   })
 
   it('starts a fresh session when implicit adoption has incompatible fullAccess mode', async () => {
+    mockNonRootUser()
     const repo = path.join(dir, 'repo-full-access')
     await mkdir(repo, { recursive: true })
 
