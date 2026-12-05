@@ -578,6 +578,8 @@ export interface AgentConnection {
   initialize(appVersion: string, signal?: AbortSignal): Promise<AgentInit>
   authenticate(methodId: string, client?: SignInClient): Promise<void>
   readAuthStatus?(): Promise<void>
+  /** Reloads credentials changed by a sign-in outside the running agent. */
+  reloadSignIn?(): Promise<void>
   logout(): Promise<void>
 
   /**

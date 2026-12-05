@@ -510,6 +510,7 @@ export class ThreadMapper {
             id: ctx.nextId(),
             severity: 'warning',
             title: message,
+            ...(typeof p.description === 'string' ? { description: p.description } : {}),
           })
         }
         break
