@@ -511,7 +511,7 @@ describe('a paired device', () => {
     full.close()
   })
 
-  it('shows the configured Bot agent to list-hidden devices without exposing the host project list', async () => {
+  it('shows the configured Bot to list-hidden devices without listing the host projects or chats', async () => {
     const t = await setup()
     const full = await t.connect()
     await full.first
@@ -520,13 +520,23 @@ describe('a paired device', () => {
       handle: 'codex-helper',
       agentId: 'codex',
     })
+    const chat = await full.port.request('bots.newChat', { botId: bot.id })
+    expect(chat.bot.chats).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: chat.chatId })]),
+    )
     expect(await t.server.setDeviceProjectAccess(t.phone.id, 'hidden')).toBe(true)
     const hidden = await t.connect()
     await hidden.first
     expect(await hidden.port.request('projects.list', undefined)).toEqual([])
     expect(await hidden.port.request('bots.get', { botId: bot.id })).toMatchObject({
       agentId: 'codex',
+      mainSessionId: null,
+      chats: [],
+      guestMainOnly: true,
     })
+    await expect(
+      hidden.port.request('bots.sendChat', { botId: bot.id, chatId: chat.chatId, text: 'Hello' }),
+    ).rejects.toMatchObject({ code: 'forbidden' })
   })
 
   it('is welcomed and runs a session with the fake agent, its events coming back', async () => {

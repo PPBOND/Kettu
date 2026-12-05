@@ -7685,7 +7685,10 @@ export class AgentHost {
       'bots.show': ({ botId, chatSessionId }, { portId, device }) => {
         if (!hasHiddenProjects(device)) this.bots.show(botId, portId, chatSessionId ?? null)
       },
-      'bots.create': (draft) => this.bots.create(draft),
+      'bots.create': async (draft, { device }) => {
+        const bot = await this.bots.create(draft)
+        return hasHiddenProjects(device) ? (await isolatedBot(device, bot)).view : bot
+      },
       'bots.update': async ({ botId, changes }, { device }) => {
         if (!hasHiddenProjects(device)) return this.bots.update(botId, changes)
         if (
@@ -7710,11 +7713,15 @@ export class AgentHost {
       'bots.delete': ({ botId, keepSessions }) => this.bots.delete(botId, keepSessions ?? true),
       // A paired device's answer crosses the encrypted channel, which caps one message.
       'bots.export': async ({ botId }, { device }) => {
+        if (hasHiddenProjects(device)) guestDenied()
         const limit = device ? BOT_MOVE_MAX_BYTES : BOT_EXPORT_MAX_BYTES
         const { fileName, bytes } = await this.bots.export(botId, limit)
         return { fileName, bytes: toArrayBuffer(bytes) }
       },
-      'bots.setPaused': ({ botId, paused }) => this.bots.setPaused(botId, paused),
+      'bots.setPaused': async ({ botId, paused }, { device }) => {
+        const bot = await this.bots.setPaused(botId, paused)
+        return hasHiddenProjects(device) ? (await isolatedBot(device, bot)).view : bot
+      },
       'bots.sendMain': async (params, { device, portId }) => {
         if (!hasHiddenProjects(device)) return this.bots.sendMain(params)
         const bot = await this.bots.get(params.botId)
@@ -7764,13 +7771,30 @@ export class AgentHost {
           this.guestBotStarts.delete(key)
         }
       },
-      'bots.resetMain': ({ botId }) => this.bots.resetMain(botId),
-      'bots.newChat': ({ botId }) => this.bots.newChat(botId),
-      'bots.sendChat': (params) => this.bots.sendChat(params),
-      'bots.archiveChat': ({ botId, chatId }) => this.bots.archiveChat(botId, chatId),
-      'bots.restoreChat': ({ botId, chatId }) => this.bots.restoreChat(botId, chatId),
-      'bots.setChatLevel': ({ botId, chatId, level }) =>
-        this.bots.setChatLevel(botId, chatId, level),
+      'bots.resetMain': async ({ botId }, { device }) => {
+        const bot = await this.bots.resetMain(botId)
+        return hasHiddenProjects(device) ? (await isolatedBot(device, bot)).view : bot
+      },
+      'bots.newChat': ({ botId }, { device }) => {
+        if (hasHiddenProjects(device)) guestDenied()
+        return this.bots.newChat(botId)
+      },
+      'bots.sendChat': (params, { device }) => {
+        if (hasHiddenProjects(device)) guestDenied()
+        return this.bots.sendChat(params)
+      },
+      'bots.archiveChat': ({ botId, chatId }, { device }) => {
+        if (hasHiddenProjects(device)) guestDenied()
+        return this.bots.archiveChat(botId, chatId)
+      },
+      'bots.restoreChat': ({ botId, chatId }, { device }) => {
+        if (hasHiddenProjects(device)) guestDenied()
+        return this.bots.restoreChat(botId, chatId)
+      },
+      'bots.setChatLevel': ({ botId, chatId, level }, { device }) => {
+        if (hasHiddenProjects(device)) guestDenied()
+        return this.bots.setChatLevel(botId, chatId, level)
+      },
       'bots.dispatch': async (params, { device, portId }) => {
         if (
           device?.projectAccess === 'isolated' ||
