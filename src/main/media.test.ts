@@ -1,9 +1,9 @@
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { DOCX_TYPE, PPTX_TYPE, XLS_TYPE, XLSX_TYPE, sameMediaGrant } from '@shared/media'
-import { HostMedia } from './host-media'
+import { HostMedia, PART_BYTES } from './host-media'
 import { MediaGrants, respondMedia } from './media'
 
 const TOKEN = 'abcdefghijklmnopqrstuvwxyz'
@@ -180,4 +180,46 @@ describe('HostMedia.grant cache invalidation', () => {
     expect(v3.url).not.toBe(v2.url)
     expect(sameMediaGrant(v2, v3)).toBe(false)
   })
+})
+
+it('saves project binaries in bounded parts and keeps the old file if the remote version changes', async () => {
+  const folder = await mkdtemp(path.join(tmpdir(), 'kettu-binary-save-'))
+  try {
+    const to = path.join(folder, 'setup.exe')
+    const source = new Uint8Array(PART_BYTES + 5).fill(65)
+    source[PART_BYTES] = 66
+    let changed = false
+    const media = new HostMedia(async (_, params) => {
+      expect(params.download).toBe(true)
+      expect(params.length).toBeLessThanOrEqual(PART_BYTES)
+      const offset = params.offset ?? 0
+      const bytes = source.slice(offset, offset + params.length!)
+      return {
+        kind: 'granted',
+        media: { size: source.length, version: changed && offset > 0 ? 'v2' : 'v1' },
+        offset,
+        length: bytes.length,
+        bytes: bytes.buffer,
+      }
+    })
+    const grant = media.grant(
+      { hostId: 'remote', projectPath: '/project', path: 'setup.exe', sessionId: null },
+      {
+        kind: 'download',
+        mimeType: 'application/octet-stream',
+        name: 'setup.exe',
+        size: source.length,
+        version: 'v1',
+      },
+    )
+    const record = media.byUrl(grant.url)!
+    await media.saveTo(record, to)
+    expect(Buffer.compare(await readFile(to), Buffer.from(source))).toBe(0)
+    await writeFile(to, 'keep this')
+    changed = true
+    await expect(media.saveTo(record, to)).rejects.toThrow()
+    expect(await readFile(to, 'utf8')).toBe('keep this')
+  } finally {
+    await rm(folder, { recursive: true, force: true })
+  }
 })

@@ -135,7 +135,7 @@ function sourceFromResult(result: Awaited<ReturnType<typeof openMedia>>): Source
   if (result.kind !== 'granted') return { state: 'gone' }
   const { grant } = result
   // A file too large to show is saved from its place in the thread instead; a document never is.
-  if (grant.kind === 'audio' || grant.kind === 'document' || grant.tooLarge) {
+  if ((grant.kind !== 'image' && grant.kind !== 'video') || grant.tooLarge) {
     return { state: 'gone' }
   }
   return {

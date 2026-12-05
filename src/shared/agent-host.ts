@@ -2971,7 +2971,7 @@ export interface HostContract {
   'files.listFolder': { params: { projectPath: string; path: string }; result: FolderList }
   // `asText` reads a media file as any other file, as an SVG's source.
   'files.read': {
-    params: { projectPath: string; path: string; asText?: boolean }
+    params: { projectPath: string; path: string; asText?: boolean; download?: boolean }
     result: FileContent
     deviceResult: DeviceFileContent
   }
@@ -3032,7 +3032,7 @@ export interface HostContract {
   // path in the answer; main is granted nothing, and a window is refused. Without `sessionId`,
   // only a file in the project is let through, as for `files.read`.
   'media.authorize': {
-    params: { projectPath: string; path: string; sessionId?: string }
+    params: { projectPath: string; path: string; sessionId?: string; download?: boolean }
     result: MediaAuthorization
   }
   // `dayStarts`: the periods to sum, local days or a day's hours, as n + 1 ascending boundaries.

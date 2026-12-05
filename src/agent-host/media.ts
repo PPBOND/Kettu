@@ -372,9 +372,25 @@ export class MediaService {
     root: string,
     written: string,
     sessionId: string | null,
+    download = false,
   ): Promise<MediaAuthorization> {
-    const found = await this.find(root, written, sessionId)
+    const found = await this.find(root, written, download ? null : sessionId)
     if (found.kind !== 'found') return found
+    if (download) {
+      const { real, info } = found
+      return {
+        kind: 'granted',
+        file: {
+          path: real,
+          name: this.paths.basename(real),
+          kind: 'download',
+          mimeType: 'application/octet-stream',
+          size: info.size,
+          mtimeMs: info.mtimeMs,
+          version: `${info.size}:${info.mtimeMs}:${info.ctimeMs}`,
+        },
+      }
+    }
     // Without a session the read is the Files pane's, which alone shows documents.
     const file = await this.describe(found.real, found.info, sessionId === null)
     return file ? { kind: 'granted', file: { path: found.real, ...file } } : { kind: 'not_media' }

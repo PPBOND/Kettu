@@ -462,6 +462,7 @@ describe('buildContextMenuTemplate', () => {
       cut: 'Cut',
       copy: 'Copy',
       copyImage: 'Copy image',
+      captureSelection: 'Screenshot',
       paste: 'Paste',
       pasteAndMatchStyle: 'Paste and Match Style',
       delete: 'Delete',
@@ -476,6 +477,7 @@ describe('buildContextMenuTemplate', () => {
       cut: '剪切',
       copy: '拷贝',
       copyImage: '复制图片',
+      captureSelection: '截图',
       paste: '粘贴',
       pasteAndMatchStyle: '粘贴并匹配样式',
       delete: '删除',
@@ -571,6 +573,17 @@ describe('attachContextMenu', () => {
     attachContextMenu(contents as unknown as WebContents)
     contents.emit('context-menu', {}, makeParams({ isEditable: false, selectionText: '' }))
     expect(state.popup).not.toHaveBeenCalled()
+  })
+
+  it('offers Screenshot on blank areas in an app window', () => {
+    const contents = new FakeWebContents()
+    const screenshot = vi.fn()
+    attachContextMenu(contents as unknown as WebContents, undefined, screenshot)
+    contents.emit('context-menu', {}, makeParams({ isEditable: false, selectionText: '' }))
+
+    const template = state.buildFromTemplate.mock.calls[0]![0] as MenuItemConstructorOptions[]
+    clickItem(template, 'Screenshot')
+    expect(screenshot).toHaveBeenCalledOnce()
   })
 
   it('ignores stale clipboard reads when a newer context-menu event arrives first', async () => {

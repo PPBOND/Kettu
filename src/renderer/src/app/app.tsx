@@ -55,6 +55,7 @@ import { usePathRequest } from '@renderer/web/host-path-request'
 import { useKeyboardShortcuts } from './shortcuts'
 import { useAttentionNotices } from './attention-notices'
 import { useActionLog, useAppCommands } from './commands'
+import { ScreenshotSelection } from './screenshot-selection'
 import { QuitHint } from './quit-hint'
 
 const SettingsPage = lazy(() => import('@renderer/features/settings/settings-page'))
@@ -86,7 +87,8 @@ export function App() {
   const [pathPicker, setPathPicker] = useState(false)
   if (pathAsked && !pathPicker) setPathPicker(true)
   useKeyboardShortcuts()
-  useAppCommands()
+  const [screenshotOpen, setScreenshotOpen] = useState(false)
+  useAppCommands(setScreenshotOpen)
   useAttentionNotices()
   useActionLog()
   useReportNotices()
@@ -164,6 +166,9 @@ export function App() {
         <BoardDragOverlay />
         <FileDragOverlay />
         <Toaster />
+        {screenshotOpen && !isWeb && (
+          <ScreenshotSelection onClose={() => setScreenshotOpen(false)} />
+        )}
         <QuitHint />
       </div>
     </TooltipProvider>

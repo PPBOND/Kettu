@@ -25,7 +25,7 @@ import type { FromHosts } from '@shared/host-sessions'
 import type { ControlChannel, PortChannel } from '@shared/port-channel'
 import { DirectWindowEvents } from './window-events'
 import { isPortError } from '@shared/port-rpc'
-import { DEVICE_ID, type PortDevice } from '@shared/remote/device'
+import { DEVICE_ID, isDeviceProjectAccess, type PortDevice } from '@shared/remote/device'
 import { isHostAdminEvent, type HostAdminMethod } from '@shared/remote/host-admin'
 import { isAccountId, type WelcomeDaemonClientInfo } from '@shared/remote/protocol'
 import { importKeyPair } from '@shared/remote/noise'
@@ -1158,6 +1158,24 @@ export function startRemoteHost(
         })
         withRunning(() => client?.resume())
         break
+      case 'remote-host:device-project-access': {
+        const { requestId, id, access } = message
+        if (!Number.isSafeInteger(requestId)) break
+        const done = (changed: boolean): void =>
+          send({ type: 'remote-host:device-project-access-saved', requestId, changed })
+        if (typeof id !== 'string' || !isDeviceProjectAccess(access)) {
+          done(false)
+          break
+        }
+        if (
+          !withServing(
+            ({ server }) => server.setDeviceProjectAccess(id, access).then(done, () => done(false)),
+            () => done(false),
+          )
+        )
+          done(false)
+        break
+      }
       case 'remote-host:rename-device':
         if (typeof message.id === 'string') {
           withServing(async ({ server: s }) => {
@@ -1178,8 +1196,11 @@ export function startRemoteHost(
       case 'remote-host:pair-answer':
         withServing(({ server: s }) =>
           s.options.pairing.answer(message.codeId, {
-            add: message.add === true,
+            add:
+              message.add === true &&
+              (message.projectAccess === undefined || isDeviceProjectAccess(message.projectAccess)),
             name: typeof message.name === 'string' ? message.name : '',
+            projectAccess: message.projectAccess,
           }),
         )
         break

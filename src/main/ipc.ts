@@ -14,7 +14,7 @@ import {
 } from 'electron'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import { addressKey, parseDirectAddress } from '@shared/remote/address'
-import { DEVICE_ID } from '@shared/remote/device'
+import { DEVICE_ID, isDeviceProjectAccess } from '@shared/remote/device'
 import {
   accountComputers,
   attachClientKinds,
@@ -1071,10 +1071,12 @@ export function registerIpcHandlers({
     codeOwners.delete(owned)
     remoteHost.closePairing(owned)
   })
-  handle('remote:pair-answer', 3, ({ event }, codeId, add, name) => {
+  handle('remote:pair-answer', 4, ({ event }, codeId, add, name, access) => {
     if (typeof add !== 'boolean') throw new Error('"remote:pair-answer" takes whether to add')
+    if (access !== undefined && !isDeviceProjectAccess(access))
+      throw new Error('Invalid device access')
     const owned = ownCode(event.sender, codeId)
-    if (owned !== null) remoteHost.answerPairing(owned, add, add ? deviceName(name) : '')
+    if (owned !== null) remoteHost.answerPairing(owned, add, add ? deviceName(name) : '', access)
   })
   handle('remote:short-code-create', 2, async (_, value, expiresAt) => {
     if (!settings.get().cloud.enabled) return null
@@ -1127,6 +1129,10 @@ export function registerIpcHandlers({
   handle('remote:rename-device', 2, async (_, id, name) =>
     (await remoteHost.renameDevice(deviceIdArg(id), deviceName(name))) ? null : 'not_renamed',
   )
+  handle('remote:device-project-access', 2, async (_, id, access) => {
+    if (!isDeviceProjectAccess(access)) throw new Error('Invalid device access')
+    return (await remoteHost.setDeviceProjectAccess(deviceIdArg(id), access)) ? null : 'not_changed'
+  })
   handle('remote:remove-device', 1, async (_, id) =>
     (await remoteHost.removeDevice(deviceIdArg(id))) ? null : 'not_removed',
   )

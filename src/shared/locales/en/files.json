@@ -95,6 +95,8 @@
     "addNote": "Add note",
     "quoteShort": "Quote",
     "openFailed": "Couldn't open this file",
+    "saveToComputer": "Save to this computer",
+    "downloadUnavailable": "This computer does not offer project file downloads.",
     "missing": "This file is no longer on disk.",
     "readFailed": "Couldn't read this file again: {{message}}",
     "closeTab": "Close tab",

@@ -65,6 +65,8 @@ export interface MediaReadParams {
   projectPath: string
   path: string
   sessionId?: string
+  /** Save a regular project file as bytes. Requires project access without a session exception. */
+  download?: true
   /** The first byte, 0 unless given. */
   offset?: number
   /** How many bytes, to the end of the file unless given. */

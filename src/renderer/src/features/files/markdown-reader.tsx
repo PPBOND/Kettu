@@ -250,6 +250,7 @@ export default function MarkdownReader({
     ],
     [t],
   )
+  const loaded = useRef<{ editor: Editor; content: JSONContent } | null>(null)
   const editor = useEditor(
     {
       extensions,
@@ -258,12 +259,20 @@ export default function MarkdownReader({
       immediatelyRender: true,
       shouldRerenderOnTransaction: false,
       editorProps: { attributes: { class: 'kd-prose', spellcheck: 'false' } },
+      onBeforeCreate: ({ editor }) => {
+        loaded.current = { editor, content }
+      },
     },
     [extensions],
   )
   useEffect(() => {
     if (!editor.isDestroyed) {
-      editor.commands.setContent(content, { emitUpdate: false })
+      if (loaded.current?.editor === editor && loaded.current.content === content) {
+        // Let extensions normalize the initial document without replacing it.
+        editor.view.dispatch(editor.state.tr.setMeta('preventUpdate', true))
+      } else if (editor.commands.setContent(content, { emitUpdate: false })) {
+        loaded.current = { editor, content }
+      }
     }
     if (page.current) {
       syncGrantedHtmlImages(page.current, granted)

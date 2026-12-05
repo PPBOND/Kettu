@@ -153,6 +153,7 @@ export function BotAvatar({
   const figureState = useFigureState(status)
   const { radius, fontSize } = boxGeometry(size)
   const resolvedImage = imageDataUrl ?? cachedUrl ?? null
+  const [failedImage, setFailedImage] = useState<string | null>(null)
   // Older hosts still send the ids from before the animals.
   const preset = avatar.kind === 'preset' ? (botAvatarPreset(avatar.preset) ?? 'fox') : null
   const paletteStyle =
@@ -189,11 +190,12 @@ export function BotAvatar({
           borderRadius: radius,
         }}
       >
-        {avatar.kind === 'image' && resolvedImage ? (
+        {avatar.kind === 'image' && resolvedImage && failedImage !== resolvedImage ? (
           <img
             src={resolvedImage}
             alt={name}
             draggable={false}
+            onError={() => setFailedImage(resolvedImage)}
             className="h-full w-full object-cover"
             style={
               avatar.crop

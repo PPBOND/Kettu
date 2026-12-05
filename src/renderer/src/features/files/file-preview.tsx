@@ -105,6 +105,7 @@ import {
 } from '@renderer/stores/file-reviews'
 import { addPreviewChatContext, usePreviewFloatingChat } from '@renderer/stores/preview-chat'
 import { ChangeBadge } from './change-badge'
+import { canDownloadProjectFile, downloadProjectFile } from './download-project-file'
 import { OfficeOpenBar } from './office-open'
 import { PathCopy, PreviewEditToggle } from './file-header'
 import { FileCommentPop, type AnchorBox } from './file-comment-pop'
@@ -924,6 +925,7 @@ function Body({
             {t('panel.openInEditor')}
           </button>
         )}
+        {!file.agent && <ProjectDownloadButton projectPath={fileRoot} path={relPath} />}
       </Notice>
     )
   }
@@ -1031,6 +1033,7 @@ function BinaryFile({
         >
           {t('preview.oldHostOpen', { name: host.name })}
         </button>
+        <ProjectDownloadButton projectPath={projectPath} path={relPath} />
       </Notice>
     )
   }
@@ -1048,7 +1051,27 @@ function BinaryFile({
           {t('preview.showIn', { name: fileManagerName() })}
         </button>
       )}
+      {!file.agent && <ProjectDownloadButton projectPath={projectPath} path={relPath} />}
     </Notice>
+  )
+}
+
+function ProjectDownloadButton({ projectPath, path }: { projectPath: string; path: string }) {
+  const { t } = useTranslation('files')
+  const [saving, setSaving] = useState(false)
+  if (!canDownloadProjectFile(projectPath)) return null
+  return (
+    <button
+      type="button"
+      className="kp-btn"
+      disabled={saving}
+      onClick={() => {
+        setSaving(true)
+        void downloadProjectFile(projectPath, path).finally(() => setSaving(false))
+      }}
+    >
+      {t('preview.saveToComputer')}
+    </button>
   )
 }
 

@@ -1690,6 +1690,26 @@ describe('preserving prepared session options when creating a worktree session',
     }
   }
 
+  it('starts a list-hidden device conversation in full access unless it chose a different mode', async () => {
+    mockNonRootUser()
+    const repo = path.join(dir, 'repo')
+    await mkdir(repo, { recursive: true })
+    const agent = configurableAgent()
+    const { sessions } = manager({}, { agents: agent.agents })
+    await sessions.load()
+    const guest = {
+      agentId: 'claude-code' as const,
+      projectPath: repo,
+      remoteGuest: { deviceId: 'b'.repeat(32), hideListOnly: true as const },
+    }
+
+    await sessions.create(guest, 'guest')
+    expect(agent.newSession.mock.calls[0]?.[1]?.fullAccess).toBe(true)
+    await sessions.create({ ...guest, options: { mode: 'plan' } }, 'guest')
+    expect(agent.newSession.mock.calls[1]?.[1]?.fullAccess).toBeUndefined()
+    expect(agent.configs.get('acp-2')?.find((option) => option.id === 'mode')?.value).toBe('plan')
+  })
+
   it('carries prepared mode and non-remembered options into a new worktree while honoring explicit settings startModes', async () => {
     mockNonRootUser()
     const repo = path.join(dir, 'repo')
