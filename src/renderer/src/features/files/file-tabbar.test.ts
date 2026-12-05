@@ -143,7 +143,7 @@ vi.mock('@renderer/stores/files', () => ({
 }))
 
 vi.mock('@renderer/stores/file-reviews', () => ({
-  useFileReviews: () => [],
+  useFileReviewMarkers: () => [],
 }))
 
 vi.mock('@renderer/stores/view', () => ({

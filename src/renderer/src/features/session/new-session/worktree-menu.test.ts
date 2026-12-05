@@ -43,6 +43,14 @@ vi.mock('@renderer/lib/host', () => ({
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }))
 
+vi.mock('@renderer/stores/hosts', () => ({
+  useHostsStore: { getState: () => ({ status: null }) },
+}))
+
+vi.mock('@renderer/stores/web-host', () => ({
+  useWebHostStore: { getState: () => ({ host: null }) },
+}))
+
 vi.mock('@renderer/lib/use-now', () => ({
   useNow: () => 10_000,
 }))

@@ -259,6 +259,7 @@ describe('FileLink interactions, context menu, error toast, and platform modifie
       useTranslation: () => ({
         t: (key: string, params?: Record<string, string>) => {
           if (key === 'preview.openWithDefault') return enFiles.preview.openWithDefault
+          if (key === 'preview.saveToComputer') return enFiles.preview.saveToComputer
           if (key === 'preview.showIn') return `Show in ${params?.name ?? 'Finder'}`
           if (key === 'tree.copyPath') return enFiles.tree.copyPath
           if (key === 'link.open') return `Open ${params?.target ?? ''}`
@@ -474,7 +475,10 @@ describe('FileLink interactions, context menu, error toast, and platform modifie
     )
     const elements = collectElements(tree)
     const menuItems = elements.filter((el) => el.props['data-mock'] === 'menu-item')
-    expect(menuItems.map((item) => textOf(item.props.children as ReactNode))).toEqual(['Copy path'])
+    expect(menuItems.map((item) => textOf(item.props.children as ReactNode))).toEqual([
+      'Save to this computer',
+      'Copy path',
+    ])
 
     const trigger = elements.find((el) => el.props['data-file-ref'] === '')!
     ;(trigger.props.onClick as (event: Partial<MouseEvent<HTMLButtonElement>>) => void)({
@@ -495,7 +499,10 @@ describe('FileLink interactions, context menu, error toast, and platform modifie
     )
     const elements = collectElements(tree)
     const menuItems = elements.filter((el) => el.props['data-mock'] === 'menu-item')
-    expect(menuItems.map((item) => textOf(item.props.children as ReactNode))).toEqual(['Copy path'])
+    expect(menuItems.map((item) => textOf(item.props.children as ReactNode))).toEqual([
+      'Save to this computer',
+      'Copy path',
+    ])
 
     const trigger = elements.find((el) => el.props['data-file-ref'] === '')!
     ;(trigger.props.onClick as (event: Partial<MouseEvent<HTMLButtonElement>>) => void)({

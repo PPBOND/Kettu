@@ -36,6 +36,14 @@ vi.mock('@renderer/stores/agents', () => ({
   useAgentsStore: { getState: () => ({ byId: {}, hosts: {} }) },
 }))
 
+vi.mock('@renderer/stores/hosts', () => ({
+  useHostsStore: { getState: () => ({ status: null }) },
+}))
+
+vi.mock('@renderer/stores/web-host', () => ({
+  useWebHostStore: { getState: () => ({ host: null }) },
+}))
+
 import { useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { receiveGitStatus, useGitStore } from '@renderer/stores/git'
 import {
