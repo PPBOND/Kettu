@@ -5,7 +5,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type KeyboardEvent,
   type ReactNode,
 } from 'react'
 import {
@@ -14,7 +13,6 @@ import {
   Cancel01Icon,
   CodeSquareIcon,
   ComputerIcon,
-  CursorRectangleSelection01Icon,
   Globe02Icon,
   LinkSquare02Icon,
   MaximizeScreenIcon,
@@ -27,8 +25,8 @@ import { useDefaultLayout } from 'react-resizable-panels'
 import { useTranslation } from 'react-i18next'
 import { isBotWorkSession } from '@shared/bots'
 import {
+  BROWSER_ANNOTATION_LIMITS,
   fitPageViewport,
-  isAnnotatableBrowserUrl,
   isUsableBrowserFrame,
   PANE_PAGE_SIZE_MODES,
   PAGE_SIZES,
@@ -41,6 +39,10 @@ import {
   type SessionBrowserEngine,
 } from '@shared/browser'
 import { onAppEvent } from '@renderer/app/events'
+import {
+  finishBrowserComment,
+  usePendingBrowserComment,
+} from '@renderer/features/session/composer/browser-annotations'
 import { useControlAgent } from '@renderer/components/control/use-control-agent'
 import {
   DropdownMenu,
@@ -70,6 +72,7 @@ import { useOpenOverlays, useOverlayStore } from '@renderer/stores/overlays'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { panelSession } from '@renderer/stores/view'
 import { AddressField } from './address-field'
+import { BrowserCommentPopover } from './browser-comment-popover'
 import { BrowserDevToolsDock } from './browser-devtools-dock'
 import { BrowserFindBar } from './browser-find-bar'
 import { attachBrowserGlideController } from './browser-glide'
@@ -93,6 +96,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   const externalState = useBrowserStore((s) =>
     sessionId ? s.externalBySession[sessionId] : undefined,
   )
+  const pendingComment = usePendingBrowserComment(sessionId)
   const still = useBrowserStore((s) => (sessionId ? s.stills[sessionId] : undefined))
   const hidden = useBrowserStore((s) => (sessionId ? !!s.unseen[sessionId] : false))
   const agentId = useSessionsStore((s) => (sessionId ? s.byId[sessionId]?.agentId : null)) ?? null
@@ -422,6 +426,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
         freezingSession.current = null
         useBrowserStore.getState().setStill(sessionId, null)
         void window.kettu.browser.hide(sessionId)
+        finishBrowserComment(sessionId)
       },
       checkCover: onCheckCover,
     })
@@ -482,6 +487,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     live.current = sessionId
     return () => {
       live.current = null
+      finishBrowserComment(sessionId)
       freezeOp.current += 1
       const hadFreeze =
         Boolean(useBrowserStore.getState().stills[sessionId]) ||
@@ -512,47 +518,17 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   }, [sessionId, showsPage, readOnly, state?.selected, state?.control.kind, selectedTab?.by])
 
   const url = state?.url ?? null
-  const annotating = state?.annotating === true
-  const agentOwnsSelected =
-    state?.control.kind === 'agent' && state.selected !== null && state.selected === state.agentTab
-  const noticeBlocksAnnotate =
-    state?.notice?.kind === 'load-failed' ||
-    state?.notice?.kind === 'crashed' ||
-    state?.notice?.kind === 'unresponsive'
-  const canAnnotate =
-    !!sessionId &&
+  const commentOnPage =
+    pendingComment &&
     !readOnly &&
-    !agentOwnsSelected &&
-    !noticeBlocksAnnotate &&
-    isAnnotatableBrowserUrl(url)
-  const toggleAnnotate = useCallback(() => {
-    if (!sessionId || readOnly) return
-    const next = !annotating
-    if (next && !canAnnotate) return
-    void window.kettu.browser
-      .setAnnotate(sessionId, next)
-      .catch((error: unknown) => console.error('Could not toggle page annotation', error))
-  }, [sessionId, readOnly, annotating, canAnnotate])
-  const onPaneKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLDivElement>) => {
-      if (annotating && sessionId && event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        void window.kettu.browser
-          .setAnnotate(sessionId, false)
-          .catch((error: unknown) => console.error('Could not exit page annotation', error))
-      }
-    },
-    [annotating, sessionId],
-  )
-  const annotateLabel = annotating ? t('annotate.exit') : t('annotate.start')
-  const annotateHint = annotating
-    ? t('annotate.exit')
-    : agentOwnsSelected
-      ? t('annotate.disabledAgent', { agent: name })
-      : !canAnnotate
-        ? t('annotate.disabledNoPage')
-        : t('annotate.startHint')
+    !state?.loading &&
+    state?.selected === pendingComment.tabId &&
+    url?.slice(0, BROWSER_ANNOTATION_LIMITS.url) === pendingComment.url
+      ? pendingComment
+      : undefined
+  useEffect(() => {
+    if (sessionId && pendingComment && !commentOnPage) finishBrowserComment(sessionId)
+  }, [commentOnPage, pendingComment, sessionId])
   const fitted =
     frameSize && state?.viewport
       ? fitPageViewport(
@@ -570,7 +546,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
       fitted.bounds.height < frameSize.height)
 
   return (
-    <PaneBody data-browser-panel="" onKeyDown={onPaneKeyDown}>
+    <PaneBody data-browser-panel="">
       <div ref={body} className="kp-body">
         {externalMode && sessionId && externalState ? (
           <ExternalBrowserPanel
@@ -642,23 +618,12 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                   )
                 }
               />
-              {!readOnly && (
-                <>
-                  <AnnotateToggleButton
-                    label={annotateLabel}
-                    tooltip={annotateHint}
-                    active={annotating}
-                    disabled={!annotating && !canAnnotate}
-                    onToggle={toggleAnnotate}
-                  />
-                  {sessionId && (
-                    <PageSizeMenu
-                      sessionId={sessionId}
-                      viewport={state.viewport}
-                      percent={fittedPercent}
-                    />
-                  )}
-                </>
+              {!readOnly && sessionId && (
+                <PageSizeMenu
+                  sessionId={sessionId}
+                  viewport={state.viewport}
+                  percent={fittedPercent}
+                />
               )}
               <BrowserToggleButton
                 label={t('find.toggle')}
@@ -698,31 +663,6 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                 <span role="progressbar" aria-label={t('loading')} className="kp-load" />
               )}
             </div>
-            {!readOnly && annotating && sessionId && (
-              <div role="status" className="kp-annotate-bar" data-browser-annotate-bar="">
-                <span className="kp-annotate-bar__text">
-                  <PaneIcon
-                    icon={CursorRectangleSelection01Icon}
-                    size={14}
-                    className="kp-annotate-bar__icon"
-                  />
-                  <span className="truncate">{t('annotate.activeHint')}</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void window.kettu.browser
-                      .setAnnotate(sessionId, false)
-                      .catch((error: unknown) =>
-                        console.error('Could not exit page annotation', error),
-                      )
-                  }
-                  className="kp-link"
-                >
-                  {t('annotate.done')}
-                </button>
-              </div>
-            )}
             {!readOnly && sessionId && state.originRequest && (
               <OriginBar
                 request={state.originRequest}
@@ -778,6 +718,15 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                     />
                   ) : (
                     still && <img src={still} alt="" aria-hidden className="kp-view__still" />
+                  )}
+                  {sessionId && commentOnPage && frameSize && (
+                    <BrowserCommentPopover
+                      key={commentOnPage.id}
+                      sessionId={sessionId}
+                      annotation={commentOnPage}
+                      frame={hasLetterbox && fitted ? fitted.bounds : { x: 0, y: 0, ...frameSize }}
+                      zoom={zoom}
+                    />
                   )}
                 </div>
               </ResizablePanel>
@@ -896,51 +845,6 @@ function BrowserToggleButton({
       <TooltipContent>
         {tooltip}
         <Kbd>{shortcut}</Kbd>
-      </TooltipContent>
-    </Tooltip>
-  )
-}
-
-/**
- * Toolbar toggle for element annotation mode. Wraps the disabled button in a span trigger so
- * hovering still explains why annotation is unavailable (e.g. blank page or agent control).
- */
-function AnnotateToggleButton({
-  label,
-  tooltip,
-  active,
-  disabled,
-  onToggle,
-}: {
-  label: string
-  tooltip: string
-  active: boolean
-  disabled: boolean
-  onToggle: () => void
-}) {
-  const button = (
-    <button
-      type="button"
-      aria-label={label}
-      aria-pressed={active}
-      disabled={disabled}
-      onClick={onToggle}
-      data-browser-annotate-toggle=""
-      className="kp-tool kp-tool--annotate app-region-no-drag"
-    >
-      <PaneIcon icon={CursorRectangleSelection01Icon} />
-    </button>
-  )
-  return (
-    <Tooltip>
-      {disabled ? (
-        <TooltipTrigger render={<span className="inline-flex" />}>{button}</TooltipTrigger>
-      ) : (
-        <TooltipTrigger render={button} />
-      )}
-      <TooltipContent>
-        {tooltip}
-        {active && <Kbd>Esc</Kbd>}
       </TooltipContent>
     </Tooltip>
   )

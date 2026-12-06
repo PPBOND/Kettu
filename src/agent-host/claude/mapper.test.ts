@@ -76,6 +76,28 @@ const boundary = (uuid: string) => ({
   compact_metadata: { trigger: 'manual', pre_tokens: 1_000 },
 })
 
+it('shows the original Claude API retry error with the SDK status and retry timing', () => {
+  const { entries } = run([
+    {
+      type: 'system',
+      subtype: 'api_retry',
+      attempt: 2,
+      max_retries: 5,
+      retry_delay_ms: 1200,
+      error_status: 429,
+      error: 'rate_limit',
+    },
+  ])
+  expect(entries).toMatchObject([
+    {
+      kind: 'notice',
+      severity: 'warning',
+      title: 'rate_limit',
+      description: 'HTTP 429\nRetry 2 of 5 in 1200 ms',
+    },
+  ])
+})
+
 describe('a compaction', () => {
   it('is one entry when the result comes before the boundary', () => {
     const { entries } = run([compacting('a'), settled('b'), boundary('c')])

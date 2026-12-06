@@ -882,6 +882,7 @@
     "alreadyUndone": "This turn’s file changes were already undone",
     "undoBusy": "Wait until the session finishes running to undo",
     "review": "Review",
+    "reviewTurn": "Changes in this turn",
     "reviewRepo": "Review changes in {{repo}}",
     "commit": "Commit and open PR",
     "commitShort": "Commit",
@@ -1048,34 +1049,13 @@
       "named": "{{hello}}, {{name}}",
       "first": "Hi, I’m Kettu",
       "lines": {
-        "morning": [
-          "Where shall we start?",
-          "What’s first?"
-        ],
-        "afternoon": [
-          "What’s next?",
-          "Time for the hard part"
-        ],
-        "evening": [
-          "Anything to wrap up?",
-          "Long day?"
-        ],
-        "late": [
-          "Take it slow",
-          "One more, then rest"
-        ],
-        "monday": [
-          "New week. What’s first?",
-          "Easing into Monday"
-        ],
-        "friday": [
-          "Friday. Wrap it up",
-          "Good week?"
-        ],
-        "weekend": [
-          "Busy weekend?",
-          "Something light today?"
-        ]
+        "morning": ["Where shall we start?", "What’s first?"],
+        "afternoon": ["What’s next?", "Time for the hard part"],
+        "evening": ["Anything to wrap up?", "Long day?"],
+        "late": ["Take it slow", "One more, then rest"],
+        "monday": ["New week. What’s first?", "Easing into Monday"],
+        "friday": ["Friday. Wrap it up", "Good week?"],
+        "weekend": ["Busy weekend?", "Something light today?"]
       }
     },
     "branchHint": "The session starts on this branch",
@@ -1325,6 +1305,7 @@
       "pickerFooter": "Select any template to preview its Schema flowchart",
       "browseMarketplace": "Marketplace →",
       "editSchema": "Edit",
+      "newSchema": "New",
       "reviewBadge": "Review",
       "crossReviewBadge": "Cross-check",
       "byYouNode": "By you",
@@ -1339,7 +1320,8 @@
       "stepFixedOption": "Pin model",
       "stepAutoWithHint": "Model selection hint: {{hint}}",
       "stepAutoNoHint": "The handing-off agent selects the best model from your prompt complexity and remaining limits.",
-      "stepFixedAgentLabel": "Pinned agent & model:"
+      "stepFixedAgentLabel": "Pinned agent & model:",
+      "chooseFixedModel": "Choose an agent and model"
     }
   },
   "signIn": {
@@ -1704,7 +1686,7 @@
     "quote": "Quoted text",
     "side": "Side chat",
     "add": "Add",
-    "addKeys": "{{add}} to add · {{send}} to add and send"
+    "addKeys": "{{add}} to add to the draft"
   },
   "planCard": {
     "label": "Plan",
@@ -1900,6 +1882,9 @@
       "inheritBadge": "Inherit · {{mode}}",
       "inheritHintNamed": "Uses this session’s current mode ({{mode}})",
       "inheritHintDefault": "Uses each step agent’s default permission mode",
+      "saved": "Workflow default",
+      "noDefault": "Inherit at run time",
+      "noDefaultHint": "The starting session’s mode, or each step’s default",
       "modes": {
         "ask": {
           "name": "Ask",
@@ -1928,6 +1913,10 @@
     "card": {
       "label": "Suggested by {{agent}}",
       "labelWaiting": "Suggested by {{agent}} · Waiting for you",
+      "runOptions": "Agent, model, and speed",
+      "pinnedModels_one": "{{count}} step pinned",
+      "pinnedModels_other": "{{count}} steps pinned",
+      "runStep": "Workflow step",
       "labelSave": "Written by {{agent}} · Waiting for you",
       "title": "I plan to do it like this",
       "saveTitle": "Save a new workflow “{{name}}”",

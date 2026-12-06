@@ -503,6 +503,9 @@ export type DeviceReport =
 
 /** The host's own facts, and what it can do beyond its sessions. */
 export interface HostInfo extends AppInfo {
+  deviceProjectAccess?: true
+  hiddenProjectAccess?: true
+  isolatedProjects?: true
   /** Publishing artifacts, which the desktop app has and the daemon does not. */
   sharing: boolean
   /** Updating Kettu from Settings, which the desktop app has and the daemon does not. */
@@ -673,7 +676,15 @@ export interface HostAdminContract {
   /** Host-only: forbidden for paired devices over host-admin RPC. */
   'remote.closePairing': { params: { codeId: number }; result: null }
   /** Host-only: forbidden for paired devices over host-admin RPC. */
-  'remote.answerPairing': { params: { codeId: number; add: boolean; name: string }; result: null }
+  'remote.answerPairing': {
+    params: {
+      codeId: number
+      add: boolean
+      name: string
+      projectAccess?: import('./device').DeviceProjectAccess
+    }
+    result: null
+  }
   /**
    * The request of a device of the account that waits now, if any; returned only to paired native
    * mobile clients permitted to approve discovery requests, and null to other device kinds.

@@ -16,6 +16,7 @@ import type {
   RemoteAgentCatalog,
   RemoteSessionInspect,
 } from '@shared/host-dispatch'
+import { resolveWorkflowStepPermission } from '@shared/permission-modes'
 import type { AgentId } from '@shared/thread'
 import type { StepPick, TaskView } from '@shared/workflow'
 import { TaskEngine, type TaskEngineDeps, type TaskSessions, type TaskStepStart } from './engine'
@@ -521,12 +522,159 @@ describe('parseRemoteStepReport', () => {
 })
 
 describe('TaskEngine cross-host workflow orchestration', () => {
-  it('runs a hybrid workflow: local -> remote (with Full access) -> local end-to-end', async () => {
+  it('runs a single local workflow in the selected project despite step and pin targets', async () => {
     const h = await setupHarness(HYBRID_WORKFLOW)
+    const pin = {
+      agentId: 'claude-code' as const,
+      model: 'sonnet',
+      effort: null,
+      host: 'linux-box',
+    }
+    const started = await h.engine.start({
+      projectPath: '/Users/dev/project',
+      workflowId: h.workflowId,
+      text: 'Run locally',
+      agentId: 'claude-code',
+      options: {},
+      placement: { mode: 'single', host: 'my-macbook', project: '/Users/dev/selected' },
+      pins: { prepare: pin, 'build-remote': pin },
+    })
+    await h.flush()
+    expect(started.placement).toEqual({
+      mode: 'single',
+      host: 'local',
+      project: '/Users/dev/selected',
+    })
+    await h.engine.report(h.createdLocal[0]!.id, {
+      outcome: 'Ready',
+      note: 'Prepared',
+      artifactId: null,
+    })
+    await h.flush()
+    expect(h.createdLocal.map(({ params }) => params.projectPath)).toEqual([
+      '/Users/dev/selected',
+      '/Users/dev/selected',
+    ])
+    expect(h.bridgeCalls).toEqual([])
+  })
+
+  it('binds every step to one remote project and passes fixed model options', async () => {
+    const h = await setupHarness(HYBRID_WORKFLOW)
+    const params = {
+      projectPath: '/Users/dev/project',
+      workflowId: h.workflowId,
+      text: 'Run everything in the remote project',
+      agentId: 'claude-code' as const,
+      options: {},
+      placement: { mode: 'single' as const, host: 'mac-studio', project: 'app' },
+      pins: {
+        'build-remote': {
+          host: 'linux-box',
+          project: '/srv/work/project',
+          agentId: 'claude-code' as const,
+          model: 'sonnet',
+          effort: 'high',
+        },
+      },
+    }
+    await expect(
+      h.engine.start({
+        ...params,
+        placement: { ...params.placement, project: 'missing' },
+      }),
+    ).rejects.toThrow()
+    const started = await h.engine.start(params)
+    await h.flush()
+    expect(started.placement).toEqual({
+      mode: 'single',
+      host: 'host-mac-0001',
+      project: '/Users/ci/app',
+    })
+    const first = [...h.remoteSessions.values()][0]!
+    await h.finishRemoteTurn(
+      first.hostId,
+      first.summary.id,
+      ' ```kettu-step-report\n{"outcome":"Ready","note":"Prepared"}\n```'.trim(),
+    )
+    const [next] = [...h.remoteSessions.values()].slice(1)
+    expect(next).toMatchObject({
+      hostId: 'host-mac-0001',
+      createParams: { projectPath: '/Users/ci/app', options: { model: 'sonnet' } },
+    })
+    expect(first.createParams.projectPath).toBe('/Users/ci/app')
+    expect(h.createdLocal).toHaveLength(0)
+    expect(h.worktreesCreated).toHaveLength(0)
+  })
+
+  it('sends the workflow’s saved permission to local and remote steps as one task policy', async () => {
+    const h = await setupHarness(HYBRID_WORKFLOW)
+    await (h.deps.library as WorkflowLibrary).saveUserWorkflow({
+      workflowId: h.workflowId,
+      text: HYBRID_WORKFLOW,
+      approve: true,
+      permission: 'auto',
+    })
+    const started = await h.engine.start({
+      projectPath: '/Users/dev/project',
+      workflowId: h.workflowId,
+      text: 'Build across hosts with the saved permission',
+      placement: { mode: 'distributed' },
+      agentId: 'claude-code',
+      options: { mode: 'bypassPermissions' },
+    })
+    await h.flush()
+    const policy = { source: 'explicit', level: 'auto' }
+    expect(started.permission).toEqual(policy)
+    expect(h.createdLocal[0]!.params.permission).toEqual(policy)
+    expect(h.createdLocal[0]!.params.options).not.toHaveProperty('mode')
+
+    await h.engine.report(h.createdLocal[0]!.id, {
+      outcome: 'Ready',
+      note: 'Prepared build scripts.',
+      artifactId: null,
+    })
+    await h.flush()
+    const [remote] = [...h.remoteSessions.values()]
+    const local = resolveWorkflowStepPermission({
+      policy: started.permission!,
+      targetAgentId: remote!.createParams.agentId!,
+    })
+    expect(remote!.createParams.options?.mode).toBe('auto')
+    expect(remote!.createParams.options?.mode).toBe(local.mode?.value)
+  })
+
+  it('starts an unpinned first step on the single remote computer with the chosen model', async () => {
+    const h = await setupHarness(HYBRID_WORKFLOW)
+    await h.engine.start({
+      projectPath: '/Users/dev/project',
+      workflowId: h.workflowId,
+      text: 'Run on the studio with the model chosen here',
+      agentId: 'claude-code',
+      autoAgent: false,
+      options: { model: 'sonnet', effort: 'high' },
+      placement: { mode: 'single', host: 'mac-studio', project: 'app' },
+    })
+    await h.flush()
+    const [first] = [...h.remoteSessions.values()]
+    expect(first).toMatchObject({
+      hostId: 'host-mac-0001',
+      createParams: {
+        agentId: 'claude-code',
+        projectPath: '/Users/ci/app',
+        options: { model: 'sonnet', effort: 'high' },
+      },
+    })
+  })
+
+  it('overrides a single-computer default and runs local -> remote -> local', async () => {
+    const h = await setupHarness(
+      HYBRID_WORKFLOW.replace('steps:', 'placement: { mode: single, host: local }\nsteps:'),
+    )
     const started = await h.engine.start({
       projectPath: '/Users/dev/project',
       workflowId: h.workflowId,
       text: 'Build and ship across hosts',
+      placement: { mode: 'distributed' },
       pace: 'balanced',
       agentId: 'claude-code',
       options: {},

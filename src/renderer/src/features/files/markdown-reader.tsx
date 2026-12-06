@@ -189,7 +189,6 @@ export default function MarkdownReader({
   sessionId,
   agent,
   canComment,
-  queued,
   onSelect,
   onComment,
   onAsk,
@@ -205,12 +204,10 @@ export default function MarkdownReader({
   /** The agent Ask names; null hides Ask. */
   agent: PassageAgent | null
   canComment: boolean
-  /** Whether a comment waits in the session's queue, said in the card. */
-  queued: boolean
   /** The passage selected, for the pane's own reference button and shortcut. */
-  onSelect: (passage: FilePassage | null) => void
+  onSelect?: (passage: FilePassage | null) => void
   onComment: (passage: FilePassage, note: string) => Promise<void>
-  onAsk: (passage: FilePassage) => void
+  onAsk?: (passage: FilePassage) => void
 }) {
   const { t } = useTranslation('files')
   const box = useRef<HTMLDivElement>(null)
@@ -254,6 +251,7 @@ export default function MarkdownReader({
     ],
     [t],
   )
+  const loaded = useRef<{ editor: Editor; content: JSONContent } | null>(null)
   const editor = useEditor(
     {
       extensions,
@@ -262,12 +260,20 @@ export default function MarkdownReader({
       immediatelyRender: true,
       shouldRerenderOnTransaction: false,
       editorProps: { attributes: { class: 'kd-prose', spellcheck: 'false' } },
+      onBeforeCreate: ({ editor }) => {
+        loaded.current = { editor, content }
+      },
     },
     [extensions],
   )
   useEffect(() => {
     if (!editor.isDestroyed) {
-      editor.commands.setContent(content, { emitUpdate: false })
+      if (loaded.current?.editor === editor && loaded.current.content === content) {
+        // Let extensions normalize the initial document without replacing it.
+        editor.view.dispatch(editor.state.tr.setMeta('preventUpdate', true))
+      } else if (editor.commands.setContent(content, { emitUpdate: false })) {
+        loaded.current = { editor, content }
+      }
     }
     if (page.current) {
       syncGrantedHtmlImages(page.current, granted)
@@ -308,7 +314,7 @@ export default function MarkdownReader({
       const range = window.getSelection()?.rangeCount ? window.getSelection()!.getRangeAt(0) : null
       const inside = !!root && !!range && root.contains(range.commonAncestorContainer)
       const passage = inside && !editor.isDestroyed ? passageOf(editor, text, spans) : null
-      onSelect(passage)
+      onSelect?.(passage)
       if (!passage || !range || !root) return setSelected(null)
       const rect = range.getBoundingClientRect()
       const origin = root.getBoundingClientRect()
@@ -372,12 +378,11 @@ export default function MarkdownReader({
             width={selected.width}
             agent={agent}
             canComment={canComment}
-            queued={queued}
             onComment={onComment}
             onAsk={(passage) => {
               window.getSelection()?.removeAllRanges()
               setSelected(null)
-              onAsk(passage)
+              onAsk?.(passage)
             }}
             onWriting={() => (writing.current = true)}
             onClose={() => {

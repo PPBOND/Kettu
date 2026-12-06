@@ -304,9 +304,13 @@ class FakeWebContentsView {
 }
 
 const createdViews: FakeWebContentsView[] = []
+const selectionMenu = vi.fn<(items: Array<{ click: () => void }>) => { popup: () => void }>(() => ({
+  popup: vi.fn(),
+}))
 
 vi.mock('electron', () => ({
   BrowserWindow: class {},
+  Menu: { buildFromTemplate: (items: Array<{ click: () => void }>) => selectionMenu(items) },
   session: {
     fromPartition: () => ({
       getUserAgent: () => 'Mozilla/5.0 Electron/44.0.0 Chrome/152.0.0.0',
@@ -1452,6 +1456,82 @@ describe('BrowserViews element annotation mode (#1812)', () => {
     expect(latestState()?.annotating).toBe(false)
     expect(teardownCommands(view)).toHaveLength(1)
     expect(teardownCommands(view)[0]!.params.contextId).toBe(42)
+  })
+
+  it('opens a comment from normal browsing only for the current selection', async () => {
+    selectionMenu.mockClear()
+    const { views, annotatedEvents, latestState, focus } = makeAnnotateHarness()
+    views.show('s1')
+    views.setBounds('s1', WIDE_PANE)
+    views.navigate('s1', 'https://example.com/app')
+    const contents = createdViews.at(-1)!.webContents
+    const params = { selectionText: 'only this', editFlags: { canCopy: true } }
+    contents.emit('context-menu', {}, { ...params, frame: {} })
+    expect(selectionMenu).not.toHaveBeenCalled()
+    contents.debugger.commandHandler = (method, args) =>
+      method === 'Runtime.evaluate' && String(args.expression).includes('CONTEXT_TARGET')
+        ? {
+            result: {
+              value: {
+                url: contents.getURL(),
+                selector: '#section',
+                tag: 'p',
+                selection: 'only this',
+              },
+            },
+          }
+        : undefined
+
+    contents.emit('context-menu', {}, { ...params, frame: contents.mainFrame })
+    selectionMenu.mock.lastCall?.[0][0]?.click()
+    await vi.waitFor(() => expect(annotatedEvents).toHaveLength(1))
+    expect(annotatedEvents[0]!.annotation.selection).toBe('only this')
+    expect(latestState()?.annotating).toBe(false)
+    expect(focus).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens a comment when the user right-clicks an image with no text selection', async () => {
+    selectionMenu.mockClear()
+    const { views, annotatedEvents } = makeAnnotateHarness()
+    views.show('s1')
+    views.setBounds('s1', WIDE_PANE)
+    views.navigate('s1', 'https://example.com/app')
+    const contents = createdViews.at(-1)!.webContents
+    contents.debugger.commandHandler = (method, args) =>
+      method === 'Runtime.evaluate' && String(args.expression).includes('"kind":"image"')
+        ? {
+            result: {
+              value: {
+                url: contents.getURL(),
+                selector: '#chart',
+                tag: 'img',
+                attributes: { alt: 'Sales chart' },
+              },
+            },
+          }
+        : undefined
+
+    contents.emit(
+      'context-menu',
+      {},
+      {
+        frame: contents.mainFrame,
+        mediaType: 'image',
+        srcURL: 'https://example.com/chart.png',
+        selectionText: '',
+        hasImageContents: true,
+        editFlags: { canCopy: false },
+        x: 40,
+        y: 80,
+      },
+    )
+    selectionMenu.mock.lastCall?.[0][0]?.click()
+    await vi.waitFor(() => expect(annotatedEvents).toHaveLength(1))
+    expect(annotatedEvents[0]!.annotation).toMatchObject({
+      tag: 'img',
+      selector: '#chart',
+      attributes: { alt: 'Sales chart' },
+    })
   })
 
   it('exits annotation mode on Escape key, binding exit, navigation, tab switch, and panel hide', async () => {

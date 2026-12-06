@@ -2,7 +2,7 @@
 // Edits step fields, multi-outcome DAG branches (including parallel `to: [a, b]`),
 // send-back limits, tools (MCP/Skills), role, cross-host declarations, and review gates losslessly.
 
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
   Add01Icon,
   Cancel01Icon,
@@ -10,11 +10,10 @@ import {
   Delete02Icon,
   GitForkIcon,
   PlugSocketIcon,
-  SparklesIcon,
   UndoIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { HandIn, TaskEnd, Workflow } from '@shared/workflow'
+import { workflowStartIds, type HandIn, type TaskEnd, type Workflow } from '@shared/workflow'
 import {
   isDraftBackOutcome,
   type WorkflowAstOutcome,
@@ -27,18 +26,13 @@ import { SHEET } from '@renderer/features/shell/sheet'
 import { NoDrag } from '@renderer/features/shell/top-bar'
 import { cn } from '@renderer/lib/utils'
 
-interface HostChoice {
-  id: string
-  name: string
-}
-
 export interface StepInspectorProps {
   step: WorkflowAstStep
   allSteps: WorkflowAstStep[]
   workflow: Workflow | null
   globalSendBackLimit: number
-  otherHosts: readonly HostChoice[]
-  localHostLabel: string
+  modelOptions: ReactNode
+  targetOptions: ReactNode
   disabled?: boolean
   onPatchStep: (patch: Partial<WorkflowAstStep>) => void
   /** 窄屏覆盖层模式下的关闭回调，存在时在右上角显示返回/关闭按钮。 */
@@ -50,8 +44,8 @@ export function StepInspector({
   allSteps,
   workflow,
   globalSendBackLimit,
-  otherHosts,
-  localHostLabel,
+  modelOptions,
+  targetOptions,
   disabled = false,
   onPatchStep,
   onClose,
@@ -62,6 +56,8 @@ export function StepInspector({
 
   const otherSteps = allSteps.filter((s) => s.id !== step.id)
   const stepIndex = allSteps.findIndex((s) => s.id === step.id)
+  const starts = new Set(workflowStartIds(workflow ?? { steps: allSteps }))
+  const nextForward = allSteps.slice(stepIndex + 1).find((s) => !starts.has(s.id))?.id
 
   const updateOutcome = (index: number, patch: Partial<WorkflowAstOutcome>) => {
     const next = step.outcomes.map((o, i) => (i === index ? { ...o, ...patch } : o))
@@ -74,7 +70,7 @@ export function StepInspector({
   }
 
   const addOutcome = () => {
-    const nextTarget = allSteps[stepIndex + 1]?.id ?? allSteps[0]?.id
+    const nextTarget = nextForward ?? allSteps[0]?.id
     const name = `Branch ${step.outcomes.length + 1}`
     const outcome: WorkflowAstOutcome = nextTarget
       ? { name, to: [nextTarget], end: null, limit: null }
@@ -258,7 +254,7 @@ export function StepInspector({
                         if (val === 'done' || val === 'dropped') {
                           updateOutcome(oi, { end: val, to: [], limit: null })
                         } else {
-                          const fallback = allSteps[stepIndex + 1]?.id ?? allSteps[0]?.id
+                          const fallback = nextForward ?? allSteps[0]?.id
                           updateOutcome(oi, {
                             end: null,
                             to: fallback ? [fallback] : [],
@@ -290,6 +286,7 @@ export function StepInspector({
                         {allSteps.map((candidate, ci) => {
                           const active = outcome.to.includes(candidate.id)
                           const backCandidate = ci <= stepIndex
+                          if (!backCandidate && !active && starts.has(candidate.id)) return null
                           return (
                             <button
                               key={candidate.id}
@@ -357,15 +354,7 @@ export function StepInspector({
         {/* Model hint card (portable: never hard-codes personal models into YAML) */}
         {step.by !== 'you' && (
           <div className="flex flex-col gap-2 rounded-xl bg-surface p-3 shadow-(--thread-card-shadow)">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-small font-semibold text-primary">
-                {t('editor.modelCardTitle')}
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-full bg-[color-mix(in_srgb,var(--agent-violet)_12%,transparent)] px-2 py-0.5 text-[10px] font-medium text-(--agent-violet)">
-                <Glyph icon={SparklesIcon} size={10} />
-                {t('editor.modelAutoPill')}
-              </span>
-            </div>
+            {modelOptions}
             <p className="text-small leading-snug text-secondary">{t('editor.modelCardDesc')}</p>
             <label className="flex flex-col gap-1">
               <span className="flex items-center justify-between text-small font-medium text-tertiary">
@@ -517,7 +506,7 @@ export function StepInspector({
         )}
 
         {/* Cross-host declarations */}
-        {step.by !== 'you' && (
+        {step.by !== 'you' && targetOptions && (
           <div className="flex flex-col gap-2 rounded-xl bg-surface p-3 shadow-(--thread-card-shadow)">
             <div className="flex items-center justify-between gap-2">
               <span className="text-small font-semibold text-primary">
@@ -529,38 +518,7 @@ export function StepInspector({
                 </span>
               )}
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              <label className="flex flex-col gap-1">
-                <span className="text-small text-tertiary">{t('editor.targetHost')}</span>
-                <select
-                  value={step.host}
-                  onChange={(e) => onPatchStep({ host: e.target.value })}
-                  className="h-8 rounded-lg bg-subtle px-2 text-small text-primary outline-none focus:ring-[1.5px] focus:ring-(--focus)"
-                >
-                  <option value="">{localHostLabel}</option>
-                  {otherHosts.map((h) => (
-                    <option key={h.id} value={h.name}>
-                      {h.name}
-                    </option>
-                  ))}
-                  {step.host &&
-                    !otherHosts.some((h) => h.name === step.host || h.id === step.host) && (
-                      <option value={step.host}>{step.host}</option>
-                    )}
-                </select>
-              </label>
-              <label className="flex flex-col gap-1">
-                <span className="text-small text-tertiary">{t('editor.remoteProject')}</span>
-                <input
-                  type="text"
-                  value={step.project}
-                  disabled={!step.host}
-                  placeholder={t('editor.remoteProjectPlaceholder')}
-                  onChange={(e) => onPatchStep({ project: e.target.value })}
-                  className="h-8 rounded-lg bg-subtle px-2 font-mono text-small text-primary outline-none disabled:opacity-50 focus:ring-[1.5px] focus:ring-(--focus)"
-                />
-              </label>
-            </div>
+            <div className="grid grid-cols-2 gap-2">{targetOptions}</div>
           </div>
         )}
 

@@ -39,6 +39,7 @@ type FormMode = 'new' | 'change' | 'replace'
 
 /** The problems the access key causes; the others are the address's. */
 const KEY_PROBLEMS: ReadonlySet<OwnRelayProblem> = new Set(['key', 'key_refused'])
+const EMPTY_RELAY_LIST: never[] = []
 
 /** The own relay report from the host, regardless of whether the official relay is active. */
 function useOwnReport(): OwnRelayReport | null {
@@ -76,8 +77,8 @@ export function RelayCard() {
   const [editing, setEditing] = useState<FormMode | null>(null)
   const [confirm, setConfirm] = useState<RelayDisableWarning | null>(null)
   const [apply, error] = useApply()
-  const devices = useRemoteStore((s) => s.status?.devices ?? [])
-  const onlineIds = useRemoteStore((s) => s.status?.online ?? [])
+  const devices = useRemoteStore((s) => s.status?.devices) ?? EMPTY_RELAY_LIST
+  const onlineIds = useRemoteStore((s) => s.status?.online) ?? EMPTY_RELAY_LIST
   const offlineCount = devices.filter((device) => !onlineIds.includes(device.id)).length
   // Official regions show once the host signed in to them or reported available regions.
   const regions = useRemoteStore(

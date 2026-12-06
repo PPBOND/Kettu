@@ -3,7 +3,7 @@
 // sits.
 
 import { randomUUID } from 'node:crypto'
-import { BrowserWindow, session as electronSession, shell, WebContentsView } from 'electron'
+import { BrowserWindow, Menu, session as electronSession, shell, WebContentsView } from 'electron'
 import type { HandlerDetails, Input, WebContents, WindowOpenHandlerResponse } from 'electron'
 import {
   AGENT_VIEWPORT,
@@ -44,12 +44,15 @@ import type { SettingsFile } from '@shared/settings'
 import type { ThemesState } from '@shared/themes'
 import { forwardedKey } from '../artifacts/guards'
 import { sendEvent } from '../events'
+import { t } from '../i18n'
 import { createLogger } from '../log'
 import type { AllowedSites } from '@shared/ipc'
 import {
   ANNOTATE_BINDING,
   ANNOTATE_WORLD,
+  buildAnnotateImageScript,
   buildAnnotateInstallScript,
+  buildAnnotateSelectionScript,
   buildAnnotateTeardownScript,
   parseBindingMessage,
   sanitizeAnnotatedPayload,
@@ -1410,22 +1413,9 @@ export class BrowserViews {
     const op = ++tab.annotateOp
     const token = randomUUID()
     tab.annotateToken = token
-    let contextId: number | null = null
     try {
       await contents.debugger.sendCommand('Runtime.enable')
-      const frameTree = (await contents.debugger.sendCommand('Page.getFrameTree')) as {
-        frameTree?: { frame?: { id?: string } }
-      }
-      const frameId = frameTree?.frameTree?.frame?.id
-      if (typeof frameId === 'string' && frameId.length > 0) {
-        const world = (await contents.debugger.sendCommand('Page.createIsolatedWorld', {
-          frameId,
-          worldName: ANNOTATE_WORLD,
-        })) as { executionContextId?: number }
-        if (typeof world?.executionContextId === 'number') {
-          contextId = world.executionContextId
-        }
-      }
+      const contextId = await this.annotationWorld(contents)
       await contents.debugger.sendCommand(
         'Runtime.addBinding',
         contextId !== null
@@ -3145,6 +3135,36 @@ export class BrowserViews {
     contents.on('blur', () => {
       this.clearFocusRestore(tab)
     })
+    contents.on('context-menu', (_event, params) => {
+      const selection = params.selectionText.trim()
+      const image = params.mediaType === 'image' && params.srcURL
+      if ((!selection && !image) || (params.frame && params.frame !== contents.mainFrame)) return
+      if (this.selected(tab.sessionId) !== tab || !this.canAnnotate(tab)) return
+      const window = tab.hostWindow ?? this.visibleWindow()
+      if (!window || window.isDestroyed()) return
+      Menu.buildFromTemplate([
+        {
+          label: t(image ? 'menu.annotateBrowserImage' : 'menu.annotateBrowserSelection'),
+          click: () =>
+            void this.annotateContext(
+              tab,
+              image
+                ? buildAnnotateImageScript(params.x, params.y, params.srcURL)
+                : buildAnnotateSelectionScript(selection),
+            ),
+        },
+        {
+          label: t(image ? 'menu.copyImage' : 'menu.copy'),
+          enabled: image ? params.hasImageContents : params.editFlags.canCopy,
+          click: () => {
+            if (!contents.isDestroyed()) {
+              if (image) contents.copyImageAt(params.x, params.y)
+              else contents.copy()
+            }
+          },
+        },
+      ]).popup({ window, sourceType: params.menuSourceType })
+    })
     this.silenceDialogs(tab.id, contents)
     contents.once('destroyed', () => {
       // The view drops its contents once they are destroyed, so it is compared itself.
@@ -3524,6 +3544,7 @@ export class BrowserViews {
 
   /** Whether `tab` can enter element annotation mode right now. */
   private canAnnotate(tab: Tab): boolean {
+    if (this.isReadOnly(tab.sessionId)) return false
     const contents = this.contentsOf(tab)
     if (!contents || contents.isCrashed() || !contents.debugger.isAttached()) return false
     if (
@@ -3535,6 +3556,46 @@ export class BrowserViews {
     }
     if (!isAnnotatableBrowserUrl(this.urlOf(tab))) return false
     return !this.holdsInput(tab)
+  }
+
+  private async annotationWorld(contents: WebContents): Promise<number | null> {
+    const tree = (await contents.debugger.sendCommand('Page.getFrameTree')) as {
+      frameTree?: { frame?: { id?: string } }
+    }
+    const frameId = tree.frameTree?.frame?.id
+    if (!frameId) return null
+    const world = (await contents.debugger.sendCommand('Page.createIsolatedWorld', {
+      frameId,
+      worldName: ANNOTATE_WORLD,
+    })) as { executionContextId?: number }
+    return world.executionContextId ?? null
+  }
+
+  private async annotateContext(tab: Tab, expression: string): Promise<void> {
+    const contents = this.contentsOf(tab)
+    if (!contents || this.selected(tab.sessionId) !== tab || !this.canAnnotate(tab)) return
+    const url = this.urlOf(tab)
+    const op = tab.annotateOp
+    try {
+      const contextId = await this.annotationWorld(contents)
+      if (contextId === null) return
+      const answer = (await contents.debugger.sendCommand('Runtime.evaluate', {
+        expression,
+        contextId,
+        returnByValue: true,
+      })) as { result?: { value?: unknown } }
+      if (
+        this.selected(tab.sessionId) !== tab ||
+        this.contentsOf(tab) !== contents ||
+        tab.annotateOp !== op ||
+        this.urlOf(tab) !== url ||
+        !this.canAnnotate(tab)
+      )
+        return
+      this.openAnnotation(tab, answer.result?.value)
+    } catch (error) {
+      log.warn(`Could not open a browser comment: ${(error as Error).message}`)
+    }
   }
 
   /** Exits annotation mode on `tab`, tearing down injected overlay DOM and listeners when live. */
@@ -3581,12 +3642,11 @@ export class BrowserViews {
       void this.disableAnnotate(tab)
       return
     }
-    const annotation = sanitizeAnnotatedPayload(
-      message.element,
-      this.urlOf(tab),
-      tab.lastTitle,
-      tab.id,
-    )
+    this.openAnnotation(tab, message.element)
+  }
+
+  private openAnnotation(tab: Tab, element: unknown): void {
+    const annotation = sanitizeAnnotatedPayload(element, this.urlOf(tab), tab.lastTitle, tab.id)
     if (!annotation) return
     // Return keyboard focus to the host window so the session composer can immediately accept notes.
     const window = this.deps.window()

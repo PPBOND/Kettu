@@ -21,6 +21,7 @@ import { generateKeyPair, type KeyPair } from '@shared/remote/noise'
 import { pair, type PairProgress } from '@shared/remote/pair'
 import { pairingCode, parsePairingLink, type PairingState } from '@shared/remote/pairing'
 import { BACKGROUND_PACE_MS, PROTOCOL_VERSION } from '@shared/remote/protocol'
+import type { MediaReadResult } from '@shared/remote/streams'
 import { encodeRelayBytes, importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
 import { startTestHost, type TestHost } from '../agent-host/testing/harness'
 import { ActivityLog } from './activity'
@@ -235,6 +236,309 @@ async function setup(
 }
 
 describe('a paired device', () => {
+  it('provides model options to a list-hidden device before it sends a Bot message', async () => {
+    const t = await setup()
+    const full = await t.connect()
+    await full.first
+    await full.port.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: t.agent.project,
+    })
+    const modelChoices = async (port: typeof full.port) => {
+      const catalog = await port.request('agents.options', undefined)
+      return catalog
+        .find((entry) => entry.agentId === 'fake-agent')
+        ?.config.find((option) => option.category === 'model')
+    }
+    await expect.poll(() => modelChoices(full.port)).toBeDefined()
+    const expected = await modelChoices(full.port)
+    const bot = await full.port.request('bots.create', {
+      name: 'Model Picker Fixture',
+      handle: 'model-picker-fixture',
+      agentId: 'fake-agent',
+    })
+
+    expect(await t.server.setDeviceProjectAccess(t.phone.id, 'hidden')).toBe(true)
+    const hidden = await t.connect()
+    await hidden.first
+    expect((await hidden.port.request('bots.get', { botId: bot.id })).mainSessionId).toBeNull()
+    expect(await modelChoices(hidden.port)).toEqual(expected)
+
+    expect(await t.server.setDeviceProjectAccess(t.phone.id, 'isolated')).toBe(true)
+    const isolated = await t.connect()
+    await isolated.first
+    expect(await isolated.port.request('agents.options', undefined)).toEqual([])
+  })
+
+  it('hides existing project lists after reconnect without blocking normal host actions', async () => {
+    const t = await setup()
+    const before = await t.connect()
+    await before.first
+    const privateSession = await before.port.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: t.agent.project,
+    })
+    const local = t.agent.connect()
+    const workflow = await local.request('workflows.add', {
+      kind: 'file',
+      name: 'visibility.yaml',
+      text: [
+        'format: 1',
+        'name: Visibility',
+        'steps:',
+        '  - id: check',
+        '    name: Check',
+        '    prompt: Check visibility.',
+        '    hand_in: note',
+        '    outcomes:',
+        '      - name: Done',
+        '        end: done',
+      ].join('\n'),
+    })
+    await local.request('workflows.approve', { workflowId: workflow.id, hash: workflow.hash })
+    const taskParams = {
+      workflowId: workflow.id,
+      projectPath: t.agent.project,
+      title: 'Existing workflow',
+      text: 'Check visibility',
+      pace: 'balanced' as const,
+      agentId: 'fake-agent' as const,
+      options: {},
+    }
+    const existing = await local.request('tasks.start', taskParams)
+
+    expect(await t.server.setDeviceProjectAccess(t.phone.id, 'hidden')).toBe(true)
+    expect(t.server.online()).not.toContain(t.phone.id)
+    const hidden = await t.connect()
+    await hidden.first
+    expect(await hidden.port.request('projects.list', undefined)).toEqual([])
+    expect(await hidden.port.request('tasks.list', undefined)).toEqual([])
+    expect(await hidden.port.request('sessions.list', {})).toEqual([])
+    expect((await hidden.port.request('tasks.get', { taskId: existing.id })).id).toBe(existing.id)
+    expect(
+      (await hidden.port.request('sessions.open', { sessionId: privateSession.id })).session.id,
+    ).toBe(privateSession.id)
+    await expect(
+      hidden.port.request('sessions.resumeQueue', { sessionId: privateSession.id }),
+    ).resolves.toBeUndefined()
+    expect(await hidden.port.request('usage.total', { from: 0, to: Date.now() })).toMatchObject({
+      total: expect.any(Number),
+    })
+
+    const { path: added } = await hidden.port.request('paths.mkdir', {
+      parent: t.agent.project,
+      name: 'Phone project',
+    })
+    await hidden.port.request('projects.add', { path: added })
+    expect(
+      (await hidden.port.request('projects.list', undefined)).map((project) => project.path),
+    ).toEqual([added])
+
+    const task = await hidden.port.request('tasks.start', {
+      ...taskParams,
+      projectPath: added,
+      title: 'Phone workflow',
+    })
+    expect((await hidden.port.request('tasks.list', undefined)).map((run) => run.id)).toEqual([
+      task.id,
+    ])
+
+    const reconnected = await t.connect()
+    await reconnected.first
+    expect(
+      (await reconnected.port.request('projects.list', undefined)).map((project) => project.path),
+    ).toEqual([added])
+    expect((await reconnected.port.request('tasks.list', undefined)).map((run) => run.id)).toEqual([
+      task.id,
+    ])
+
+    expect(await t.server.setDeviceProjectAccess(t.phone.id, 'all')).toBe(true)
+    const restored = await t.connect()
+    await restored.first
+    expect((await restored.port.request('sessions.list', {})).map((s) => s.id)).toContain(
+      privateSession.id,
+    )
+  })
+
+  it('keeps the full and isolated devices connected with separate project visibility and Bot chats', async () => {
+    const t = await setup({ admin: async () => ({ result: null }) })
+    const full = await t.connect()
+    await full.first
+    const privateSession = await full.port.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: t.agent.project,
+    })
+    const bot = await full.port.request('bots.create', {
+      name: 'Helper',
+      handle: 'helper',
+      agentId: 'fake-agent',
+    })
+    const fullBot = await full.port.request('bots.sendMain', { botId: bot.id, text: 'owner note' })
+    const isolatedKey = await generateKeyPair()
+    const isolated = await t.pairWith(t.openCode(), isolatedKey)
+    await t.until(1, 'confirm')
+    t.pairing.answer(1, { add: true, name: 'Guest', projectAccess: 'isolated' })
+    expect(await isolated.first).toMatchObject({
+      terminal: false,
+      features: expect.arrayContaining(['isolated-projects']),
+    })
+    expect(await isolated.port.request('projects.list', undefined)).toEqual([])
+    expect(await isolated.port.request('sessions.list', {})).toEqual([])
+    await expect(
+      isolated.port.request('sessions.open', { sessionId: privateSession.id }),
+    ).rejects.toMatchObject({ code: 'forbidden' })
+    await expect(
+      isolated.port.request('files.read', {
+        projectPath: t.agent.project,
+        path: 'fixture.exe',
+        download: true,
+      }),
+    ).rejects.toMatchObject({ code: 'forbidden' })
+
+    const { folder } = await isolated.port.request('paths.complete', { path: '~' })
+    const { path: projectPath } = await isolated.port.request('paths.mkdir', {
+      parent: folder,
+      name: 'Guest project',
+    })
+    await isolated.port.request('projects.add', { path: projectPath })
+    const own = await isolated.port.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath,
+    })
+    const ownBot = await isolated.port.request('bots.sendMain', {
+      botId: bot.id,
+      text: 'guest note',
+    })
+    expect(ownBot.sessionId).not.toBe(fullBot.sessionId)
+    expect(
+      (await isolated.port.request('sessions.list', {})).map((item) => item.id).sort(),
+    ).toEqual([own.id, ownBot.sessionId].sort())
+    expect((await full.port.request('sessions.list', {})).map((item) => item.id)).toEqual(
+      expect.arrayContaining([privateSession.id, own.id]),
+    )
+    expect((await isolated.port.request('bots.get', { botId: bot.id })).mainSessionId).toBe(
+      ownBot.sessionId,
+    )
+    expect((await full.port.request('bots.get', { botId: bot.id })).mainSessionId).toBe(
+      fullBot.sessionId,
+    )
+    const peer = await t.pairWith(t.openCode(2), await generateKeyPair())
+    await t.until(2, 'confirm')
+    t.pairing.answer(2, { add: true, name: 'Other guest', projectAccess: 'isolated' })
+    await peer.first
+    const changedBot = await isolated.port.request('bots.update', {
+      botId: bot.id,
+      changes: { effort: 'high' },
+    })
+    expect(changedBot).toMatchObject({ effort: 'high', mainSessionId: null })
+    expect((await full.port.request('bots.get', { botId: bot.id })).effort).toBe(bot.effort)
+    await expect
+      .poll(() => peer.messages)
+      .toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            type: 'event',
+            event: expect.objectContaining({
+              type: 'bot.changed',
+              bot: expect.objectContaining({ id: bot.id, effort: 'high', mainSessionId: null }),
+            }),
+          }),
+        ]),
+      )
+    expect(await peer.port.request('bots.get', { botId: bot.id })).toMatchObject({
+      effort: 'high',
+      mainSessionId: null,
+    })
+    await expect(
+      isolated.port.request('bots.update', { botId: bot.id, changes: { name: 'Renamed' } }),
+    ).rejects.toMatchObject({ code: 'forbidden' })
+    const changedChat = await isolated.port.request('bots.sendMain', {
+      botId: bot.id,
+      text: 'guest after switching',
+    })
+    expect(changedChat.sessionId).not.toBe(ownBot.sessionId)
+    await expect(
+      peer.port.request('sessions.open', { sessionId: changedChat.sessionId }),
+    ).rejects.toMatchObject({ code: 'forbidden' })
+    expect(
+      (await isolated.port.request('sessions.open', { sessionId: ownBot.sessionId })).session.id,
+    ).toBe(ownBot.sessionId)
+    const task = await isolated.port.request('bots.dispatch', {
+      botId: bot.id,
+      targetHostId: null,
+      projectPath,
+      title: 'Guest task',
+      prompt: 'Explain the fixture',
+    })
+    expect(task.projectPath).toBe(projectPath)
+    expect((await isolated.port.request('bots.list', undefined)).requests).toEqual([
+      expect.objectContaining({ id: task.id, projectPath }),
+    ])
+    await expect(
+      isolated.port.request('bots.dispatch', {
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: t.agent.project,
+        title: 'Private',
+        prompt: 'Hidden',
+      }),
+    ).rejects.toMatchObject({ code: 'forbidden' })
+
+    const bytes = Buffer.from([0x4d, 0x5a, 0, 1, 2, 3, 4])
+    await writeFile(path.join(projectPath, 'fixture.exe'), bytes)
+    const file = await isolated.port.request('files.read', {
+      projectPath,
+      path: 'fixture.exe',
+      download: true,
+    })
+    expect(file).toMatchObject({ kind: 'media', media: { kind: 'download', size: bytes.length } })
+    await isolated.send({
+      type: 'request',
+      id: 20001,
+      method: 'media.read',
+      params: { projectPath, path: 'fixture.exe', download: true, offset: 1, length: 5 },
+    })
+    const response = () =>
+      isolated.messages.find((message) => (message as { id?: number }).id === 20001) as
+        { result: MediaReadResult } | undefined
+    await expect.poll(() => response()?.result.kind).toBe('granted')
+    const part = response()!.result
+    if (part.kind !== 'granted') throw new Error('Expected a file stream')
+    expect(await isolated.download(part.bytes.$stream)).toEqual(
+      new Uint8Array(bytes.subarray(1, 6)),
+    )
+    isolated.close()
+    full.close()
+  })
+
+  it('shows the configured Bot to list-hidden devices without listing the host projects or chats', async () => {
+    const t = await setup()
+    const full = await t.connect()
+    await full.first
+    const bot = await full.port.request('bots.create', {
+      name: 'Codex Helper',
+      handle: 'codex-helper',
+      agentId: 'codex',
+    })
+    const chat = await full.port.request('bots.newChat', { botId: bot.id })
+    expect(chat.bot.chats).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: chat.chatId })]),
+    )
+    expect(await t.server.setDeviceProjectAccess(t.phone.id, 'hidden')).toBe(true)
+    const hidden = await t.connect()
+    await hidden.first
+    expect(await hidden.port.request('projects.list', undefined)).toEqual([])
+    expect(await hidden.port.request('bots.get', { botId: bot.id })).toMatchObject({
+      agentId: 'codex',
+      mainSessionId: null,
+      chats: [],
+      guestMainOnly: true,
+    })
+    await expect(
+      hidden.port.request('bots.sendChat', { botId: bot.id, chatId: chat.chatId, text: 'Hello' }),
+    ).rejects.toMatchObject({ code: 'forbidden' })
+  })
+
   it('is welcomed and runs a session with the fake agent, its events coming back', async () => {
     const t = await setup()
     const device = await t.connect()

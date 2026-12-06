@@ -8,9 +8,8 @@ import {
   type BrowserState,
   type ExternalBrowserSessionState,
 } from '@shared/browser'
-import { emitAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
-import { addDraftBrowserAnnotation } from '@renderer/features/session/composer/browser-annotations'
+import { beginBrowserComment } from '@renderer/features/session/composer/browser-annotations'
 import { i18n } from '@renderer/lib/i18n'
 import { readJson, writeRaw } from '@renderer/lib/storage'
 import { activeBrowserIdsOf, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
@@ -247,9 +246,7 @@ export function markTakenOverBrowserTabClosing(sessionId: string): void {
 }
 
 /**
- * Handles a picked page element from the built-in browser: attaches it to the active session's
- * composer draft and focuses the composer, or shows a clear non-crashing notice when the target
- * session cannot accept composer references.
+ * Opens the session's comment editor for a pick, when the session can accept browser references.
  */
 export function handleBrowserAnnotatedEvent(event: BrowserElementAnnotatedEvent): boolean {
   const session = useSessionsStore.getState().byId[event.sessionId]
@@ -268,8 +265,8 @@ export function handleBrowserAnnotatedEvent(event: BrowserElementAnnotatedEvent)
     toast(i18n.t('composer:browserAnnotations.sessionStarting'), undefined, { tone: 'info' })
     return false
   }
-  const result = addDraftBrowserAnnotation(event.sessionId, event.annotation)
-  if (result.limitReached) {
+  const result = beginBrowserComment(event.sessionId, { ...event.annotation, tabId: event.tabId })
+  if (result === 'limit') {
     toast(
       i18n.t('composer:browserAnnotations.limit', { count: MAX_BROWSER_ANNOTATIONS }),
       undefined,
@@ -279,7 +276,10 @@ export function handleBrowserAnnotatedEvent(event: BrowserElementAnnotatedEvent)
     )
     return false
   }
-  emitAppEvent({ kind: 'focus-composer', sessionId: event.sessionId })
+  if (result === 'busy') {
+    toast(i18n.t('composer:browserAnnotations.finishComment'), undefined, { tone: 'info' })
+    return false
+  }
   return true
 }
 

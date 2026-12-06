@@ -463,6 +463,7 @@ export interface SessionOptions {
   localPlugins?: readonly string[]
   /** Set for a session Kettu opens for itself, which no thread shows and nobody sees. */
   hidden?: HiddenPurpose
+  isolatedRemote?: true
   /**
    * The user let the folder's own settings for this agent's harness apply, which the harness then
    * loads; without it, a harness Kettu can hold them for starts the session without them.
@@ -577,6 +578,8 @@ export interface AgentConnection {
   initialize(appVersion: string, signal?: AbortSignal): Promise<AgentInit>
   authenticate(methodId: string, client?: SignInClient): Promise<void>
   readAuthStatus?(): Promise<void>
+  /** Reloads credentials changed by a sign-in outside the running agent. */
+  reloadSignIn?(): Promise<void>
   logout(): Promise<void>
 
   /**

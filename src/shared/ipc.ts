@@ -92,14 +92,11 @@ import type {
 } from './ssh-vault'
 import type { TerminalMethod, TerminalsApi } from './terminal-host'
 import type { DeviceCaptureKind, DevicesApi } from './device-host'
+import type { DeviceProjectAccess } from './remote/device'
 import type { PreparedReport, ReportFileView, ReportRequest, ReportSubmitResult } from './report'
 import type { CatalogInstallResult, CatalogState, ThemeInstallResult, ThemesState } from './themes'
 import type { IslandState } from './island'
-import type {
-  NativePluginId,
-  NativePluginRecord,
-  NativePluginsSnapshot,
-} from './native-plugins'
+import type { NativePluginId, NativePluginRecord, NativePluginsSnapshot } from './native-plugins'
 import type { AgentId, HarnessId } from './thread'
 import type {
   TrayHostAgents,
@@ -216,6 +213,7 @@ export interface AllowedSites {
 /** Commands main sends to the renderer, from the app menu or a notification. */
 export type AppCommand =
   | { kind: 'open-project' }
+  | { kind: 'capture-selection' }
   | { kind: 'new-session' }
   /** Settings, at a section and one of its rows when they are named. */
   | { kind: 'open-settings'; section?: string; row?: string }
@@ -582,7 +580,10 @@ export interface IpcInvokeContract {
   // progress comes as `remote:pairing` under the id.
   'remote:pair': { args: []; result: number | null }
   'remote:pair-close': { args: [codeId: number]; result: void }
-  'remote:pair-answer': { args: [codeId: number, add: boolean, name: string]; result: void }
+  'remote:pair-answer': {
+    args: [codeId: number, add: boolean, name: string, projectAccess?: DeviceProjectAccess]
+    result: void
+  }
   // Short-lived 8-character alias for a pairing link backed by the Kettu account service.
   'remote:short-code-create': {
     args: [link: string, expiresAt: number]
@@ -602,6 +603,10 @@ export interface IpcInvokeContract {
   'remote:answer-offer': { args: [clientId: string, turnOn: boolean]; result: void }
   // Null once done, else a code the page words in the user's language.
   'remote:rename-device': { args: [id: string, name: string]; result: 'not_renamed' | null }
+  'remote:device-project-access': {
+    args: [id: string, access: DeviceProjectAccess]
+    result: 'not_changed' | null
+  }
   'remote:remove-device': { args: [id: string]; result: 'not_removed' | null }
   'remote:activity': { args: [id: string]; result: DeviceActivity[] }
   'remote:reset': { args: []; result: void }
@@ -1151,7 +1156,12 @@ export interface KettuApi {
     /** Add device closed, which voids its code. */
     closePairing(codeId: number): Promise<void>
     /** Adds the device the code paired, under `name`, or rejects it. */
-    answerPairing(codeId: number, add: boolean, name: string): Promise<void>
+    answerPairing(
+      codeId: number,
+      add: boolean,
+      name: string,
+      projectAccess?: DeviceProjectAccess,
+    ): Promise<void>
     /** Mints a best-effort 8-character short code for a pairing link; null when cloud is off or unreachable. */
     createShortCode(link: string, expiresAt: number): Promise<ShortPairingCode | null>
     /** Exchanges a user-entered 8-character short code for its underlying pairing link. */
@@ -1177,6 +1187,8 @@ export interface KettuApi {
     onOffer(listener: (offer: RemoteOffer | null) => void): () => void
     /** Null once renamed, else why not. */
     renameDevice(id: string, name: string): Promise<'not_renamed' | null>
+    /** Changes the scope of a device paired with this desktop host. */
+    setDeviceProjectAccess?(id: string, access: DeviceProjectAccess): Promise<'not_changed' | null>
     /** Removes the device and ends its sessions at once; null once removed, else why not. */
     removeDevice(id: string): Promise<'not_removed' | null>
     /** The device's activity of the last 30 days, newest first. */

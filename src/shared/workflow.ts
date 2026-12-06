@@ -53,6 +53,26 @@ export const STEP_HINT_CHARS = 500
 export const STEP_HOST_CHARS = 120
 /** 跨机步骤声明远端项目路径或名称的最大长度。 */
 export const STEP_PROJECT_CHARS = 500
+export type WorkflowPlacement =
+  { mode: 'distributed' } | { mode: 'single'; host: string; project?: string }
+
+export const DEFAULT_WORKFLOW_PLACEMENT: WorkflowPlacement = { mode: 'distributed' }
+
+export function isWorkflowPlacement(value: unknown): value is WorkflowPlacement {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const { mode, host, project } = value as Record<string, unknown>
+  if (mode === 'distributed') return true
+  return (
+    mode === 'single' &&
+    typeof host === 'string' &&
+    host.trim().length > 0 &&
+    host.length <= STEP_HOST_CHARS &&
+    (project === undefined ||
+      (typeof project === 'string' &&
+        project.trim().length > 0 &&
+        project.length <= STEP_PROJECT_CHARS))
+  )
+}
 export const WORKFLOW_ID_CHARS = 64
 export const TASK_TEXT_CHARS = 100_000
 export const TASK_TITLE_CHARS = 120
@@ -127,7 +147,11 @@ export interface Workflow {
   when?: string
   locales: Record<string, WorkflowLocale>
   sendBackLimit: number
-  /** In forward order; the first is the start. An arrow to itself or an earlier step sends back. */
+  /** The steps activated together at the start. Older workflows start with their first step. */
+  start?: string[]
+  /** A workflow's default execution scope. Old definitions keep step-by-step placement. */
+  placement?: WorkflowPlacement
+  /** In forward order. An arrow to itself or an earlier step sends back. */
   steps: WorkflowStep[]
 }
 
@@ -165,11 +189,31 @@ export type WorkflowOrigin =
  */
 export type WorkflowApproval = 'approved' | 'pending' | 'changed'
 
-/** Who does a step: an agent with its model and effort; null ones leave the agent's own. */
+// Codex names its speed fast-mode or service-tier; Claude Code names its Fast mode fast.
+const WORKFLOW_SPEED_IDS = ['fast-mode', 'service-tier', 'service_tier', 'fast'] as const
+type WorkflowSpeedId = (typeof WORKFLOW_SPEED_IDS)[number]
+type WorkflowSpeed = { id: WorkflowSpeedId; value: string | boolean }
+
+export function isWorkflowSpeedId(id: unknown): id is WorkflowSpeedId {
+  return typeof id === 'string' && WORKFLOW_SPEED_IDS.some((option) => option === id)
+}
+
+export function workflowSpeed(
+  values: Readonly<Record<string, string | boolean>>,
+): WorkflowSpeed | undefined {
+  for (const id of WORKFLOW_SPEED_IDS) {
+    const value = values[id]
+    if (value !== undefined) return { id, value }
+  }
+  return undefined
+}
+
+/** Who does a step: an agent with its model, effort and optional speed. */
 export interface StepPick {
   agentId: AgentId
   model: string | null
   effort: string | null
+  speed?: WorkflowSpeed
   /** 可选：固定或覆盖该步骤的目标主机名/ID（省略或 null 表示遵循步骤声明或本机）。 */
   host?: string | null
   /** 可选：固定或覆盖该步骤在目标主机上的项目路径或项目名。 */
@@ -200,6 +244,11 @@ export interface WorkflowEntry {
   pins: Record<string, StepPick>
   /** 是否启用（缺省为 true）；关闭后新建会话与 Agent 建议列表自动隐藏该工作流。 */
   enabled?: boolean
+  /**
+   * The permission mode its tasks start with unless a run chooses another; absent inherits as a
+   * task always did. Only the user sets it, from the editor, never the workflow file.
+   */
+  permission?: WorkflowPermissionMode
 }
 
 /**
@@ -281,6 +330,10 @@ export interface WorkflowSaveParams {
   text: string
   /** Approve the saved revision immediately when parsing succeeds without format errors. */
   approve?: boolean
+  /** Local runtime choices kept with the workflow in the library. */
+  pins?: Record<string, StepPick>
+  /** The permission mode its tasks start with; null inherits, omitted keeps the saved one. */
+  permission?: WorkflowPermissionMode | null
 }
 
 export interface WorkflowSaveResult {
@@ -524,7 +577,10 @@ export interface TaskView extends TaskSummary {
   /** The workflow as it was when the task started; later changes never reach it. */
   workflow: Workflow
   workflowHash: string
+  placement?: WorkflowPlacement
   pins: Record<string, StepPick>
+  /** Saved workflow picks beneath per-task overrides. */
+  workflowPins?: Record<string, StepPick>
   notes: TaskNote[]
   rounds: RoundView[]
   waiting: WaitingView[]
@@ -552,13 +608,14 @@ export interface TaskStart {
   autoAgent?: boolean
   options: Record<string, string | boolean>
   /**
-   * Explicit task-level permission mode override, or `'inherit'` to inherit the originating
-   * session's effective permission mode. When omitted, tasks started from a session inherit that
-   * session's effective mode while tasks from New session use any mode in `options` or defaults.
+   * This run's permission mode. Omitted, the workflow's saved permission applies when it has one;
+   * otherwise, as with `'inherit'`, a mode in `options` applies, then the originating session's
+   * effective mode, then each step agent's default.
    */
   permissionMode?: WorkflowPermissionMode | 'inherit'
   /** Who does steps for this task only, by step id. */
   pins?: Record<string, StepPick>
+  placement?: WorkflowPlacement
   /** The task's worktree in a Git repository: the ref to cut from and its branch's name. */
   worktree?: { base: string; branch?: string; repositories?: string[] }
   /** Optional BCP 47 UI language tag of the client starting the task, for auto-generated titles. */
@@ -721,6 +778,13 @@ export type CheckNext =
 
 // Helpers both the host and its clients use.
 
+export function workflowStartIds(workflow: {
+  start?: readonly string[]
+  steps: readonly { id: string }[]
+}): readonly string[] {
+  return workflow.start ?? workflow.steps.slice(0, 1).map((step) => step.id)
+}
+
 /** The step's index in the workflow, -1 when it has none. */
 export function stepIndex(workflow: Workflow, stepId: string): number {
   return workflow.steps.findIndex((step) => step.id === stepId)
@@ -823,6 +887,7 @@ export function isLocalHostAlias(value: string | null | undefined): boolean {
 export function isStepPick(value: unknown): value is StepPick {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
   const pick = value as Record<string, unknown>
+  const speed = pick.speed as { id?: unknown; value?: unknown } | null | undefined
   const name = (v: unknown): boolean => v === null || (typeof v === 'string' && v.length <= 200)
   const optionalText = (v: unknown, max: number): boolean =>
     v === undefined ||
@@ -832,6 +897,13 @@ export function isStepPick(value: unknown): value is StepPick {
     isAgentId(pick.agentId) &&
     name(pick.model) &&
     name(pick.effort) &&
+    (speed === undefined ||
+      (speed !== null &&
+        isWorkflowSpeedId(speed.id) &&
+        (typeof speed.value === 'boolean' ||
+          (typeof speed.value === 'string' &&
+            speed.value.trim().length > 0 &&
+            speed.value.length <= 64)))) &&
     optionalText(pick.host, STEP_HOST_CHARS) &&
     optionalText(pick.project, STEP_PROJECT_CHARS)
   )

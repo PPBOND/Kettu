@@ -831,7 +831,11 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     }
     try {
       // The main chat's first message picks its agent through the chat call.
-      const mainChat = options?.start && existing ? botChats(existing)[0] : undefined
+      if (options?.start && existing?.guestMainOnly && startingFirst) {
+        await get().update(botId, options.start)
+      }
+      const mainChat =
+        options?.start && existing && !existing.guestMainOnly ? botChats(existing)[0] : undefined
       const res =
         mainChat && options?.start
           ? await host('bots.sendChat', {

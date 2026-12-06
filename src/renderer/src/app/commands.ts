@@ -5,7 +5,7 @@ import { confirmDebugRestart } from '@renderer/stores/debug'
 import { showQuitHint } from '@renderer/stores/quit-hint'
 import { openReport } from '@renderer/stores/report'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { askUpdateList, checkForUpdates } from '@renderer/stores/updates'
+import { askUpdateList } from '@renderer/stores/updates'
 import { useTasksStore } from '@renderer/stores/tasks'
 import {
   openArtifacts,
@@ -31,12 +31,15 @@ export function useActionLog(): void {
 }
 
 /** Commands from main: the app menu and notification clicks. */
-export function useAppCommands(): void {
+export function useAppCommands(setScreenshotOpen: (open: boolean) => void): void {
   useEffect(
     () =>
       window.kettu.app.onCommand((command) => {
         recordAction(`command.${command.kind}`)
         switch (command.kind) {
+          case 'capture-selection':
+            setScreenshotOpen(true)
+            break
           case 'open-project':
             void openProjectDialog()
             break
@@ -49,7 +52,6 @@ export function useAppCommands(): void {
             } else {
               openSettings((command.section as SettingsSection | undefined) ?? null)
             }
-            if (command.section === 'about') void checkForUpdates()
             break
           case 'remove-device':
             askRemoveDevice(null, command.deviceId)
@@ -118,6 +120,6 @@ export function useAppCommands(): void {
             break
         }
       }),
-    [],
+    [setScreenshotOpen],
   )
 }

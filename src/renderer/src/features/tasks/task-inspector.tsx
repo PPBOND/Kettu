@@ -9,7 +9,7 @@ import {
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { TaskView } from '@shared/workflow'
+import { workflowStartIds, type TaskView } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
@@ -22,6 +22,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
+import { useOtherHosts } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { taskPanel } from '@renderer/stores/view'
 import { DeliverableRows } from './deliverables'
@@ -159,7 +160,9 @@ function StepDetailBody({
 }) {
   const { t } = useTranslation('tasks')
   const now = useNow()
-  const step = view.workflow.steps.find((s) => s.id === stepId) ?? view.workflow.steps[0]
+  const step =
+    view.workflow.steps.find((s) => s.id === stepId) ??
+    view.workflow.steps.find((s) => s.id === workflowStartIds(view.workflow)[0])
   const summary = step ? view.steps.find((s) => s.id === step.id) : undefined
   const round = step ? latestRound(view, step.id) : undefined
   const waiting = step ? view.waiting.find((w) => w.stepId === step.id) : undefined
@@ -170,14 +173,16 @@ function StepDetailBody({
     waiting?.pick?.by ??
     (step ? view.pins[step.id] : null) ??
     round?.by ??
+    (step ? view.workflowPins?.[step.id] : null) ??
     null
   const models = useModelText(effectiveHostId, pick)
   const session = useSessionsStore((s) => (round?.sessionId ? s.byId[round.sessionId] : undefined))
+  const hosts = useOtherHosts()
 
   if (!step || !summary) return null
 
   const title = stepTitle(view.workflow, step.id)
-  const remoteHost = stepHostLabel(view, step.id)
+  const remoteHost = stepHostLabel(view, step.id, hosts)
   const word = stepWord(summary, view)
   const canOpenSession = Boolean(round?.sessionId && (session || round.hostId))
   const elapsed =
@@ -420,7 +425,9 @@ function DeliverablesBody({ view }: { view: TaskView }) {
 
 function PinBody({ view, stepId }: { view: TaskView; stepId: string }) {
   const { t } = useTranslation('tasks')
-  const step = view.workflow.steps.find((s) => s.id === stepId) ?? view.workflow.steps[0]
+  const step =
+    view.workflow.steps.find((s) => s.id === stepId) ??
+    view.workflow.steps.find((s) => s.id === workflowStartIds(view.workflow)[0])
   if (!step) return null
   if (step.by === 'you') {
     return (

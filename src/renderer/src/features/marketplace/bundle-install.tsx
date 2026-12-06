@@ -35,6 +35,7 @@ import { AgentPicker, InputLabel } from './install'
 import { McpConfirmation } from './mcp-confirmation'
 
 const tm = i18n.getFixedT(null, 'marketplace')
+const EMPTY_KEYS: never[] = []
 
 function warn(message: string): void {
   toast(message, undefined, { tone: 'warning' })
@@ -401,7 +402,7 @@ export function BundleInstallButton({ listing }: { listing: MarketListing }) {
 export function BundleUpdateButton({ kept, version }: { kept: MarketServer; version: string }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const keys = scope.useMarketplaceStore((s) => s.keys?.[kept.id] ?? [])
+  const keys = scope.useMarketplaceStore((s) => s.keys?.[kept.id]) ?? EMPTY_KEYS
   const listingId = kept.id.slice('kettu:'.length)
   const [busy, setBusy] = useState(false)
   const [plan, setPlan] = useState<BundlePlan | null>(null)

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Edit02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { DeviceActivity } from '@shared/remote/activity'
-import { otherAccount, type PairedDevice } from '@shared/remote/device'
+import { otherAccount, type DeviceProjectAccess, type PairedDevice } from '@shared/remote/device'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -23,7 +23,15 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSettingsItem } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { Fact } from './agent-parts'
-import { CONFIRM, ControlError, DangerButton, IconAction, Pill, Skel } from './controls'
+import {
+  CONFIRM,
+  ControlError,
+  DangerButton,
+  IconAction,
+  Pill,
+  SettingSelect,
+  Skel,
+} from './controls'
 import { useDeviceRemove } from './device-remove'
 import { DeviceIcon, DeviceTile, ThisBrowserBadge } from './remote-parts'
 import { changeDevice, deviceLine, nextDeviceName, whenAt } from './remote-text'
@@ -107,7 +115,11 @@ function DevicePageBody({
         item={device.id}
         icon={<DeviceTile large icon={<DeviceIcon device={device} />} />}
         title={<DeviceName device={device} />}
-        subtitle={<span className="k-name">{deviceLine(t, device)}</span>}
+        subtitle={
+          <span className="k-name">
+            {deviceLine(t, device)} · {t(`remote.projectAccess.${device.projectAccess ?? 'all'}`)}
+          </span>
+        }
       >
         {online && <Pill tone="success">{t('remote.devices.online')}</Pill>}
         {!online && away && <Pill tone="warning">{t('remote.devices.otherAccount')}</Pill>}
@@ -122,6 +134,7 @@ function DevicePageBody({
           {away && <GroupNote>{t('remote.device.otherAccount', onHost)}</GroupNote>}
         </section>
         <Activity device={device} events={events} />
+        {!readOnly && <DeviceProjectAccessRow key={device.id} device={device} />}
         {canRemove ? (
           <section aria-label={t('remote.device.remove.name')} className="k-group">
             <RowGroup>
@@ -153,6 +166,48 @@ function DevicePageBody({
         )}
       </div>
     </>
+  )
+}
+
+function DeviceProjectAccessRow({ device }: { device: PairedDevice }) {
+  const { api } = useHostScope()
+  const { t } = useTranslation('settings')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const change = api.remote.setDeviceProjectAccess
+  if (!change) return null
+  const value = device.projectAccess ?? 'all'
+  const label = t('remote.projectAccess.label')
+  const accessOptions: DeviceProjectAccess[] =
+    value === 'isolated' ? ['hidden', 'all', 'isolated'] : ['hidden', 'all']
+  const options = accessOptions.map((value) => ({
+    value,
+    label: t(`remote.projectAccess.${value}`),
+    hint: t(`remote.projectAccess.${value}Hint`),
+    disabled: value === 'isolated',
+  }))
+  const update = async (access: DeviceProjectAccess): Promise<void> => {
+    setSaving(true)
+    setError(await changeDevice(t, () => change(device.id, access)))
+    setSaving(false)
+  }
+  return (
+    <section aria-label={label} className="k-group">
+      <RowGroup>
+        <RowFrame
+          text={<RowText name={label} description={t(`remote.projectAccess.${value}Hint`)} />}
+        >
+          <SettingSelect
+            label={label}
+            value={value}
+            options={options}
+            disabled={saving}
+            onChange={(access) => void update(access)}
+          />
+        </RowFrame>
+      </RowGroup>
+      <ControlError error={error} />
+    </section>
   )
 }
 

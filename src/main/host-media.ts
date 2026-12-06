@@ -4,7 +4,8 @@
 // fetches only what it plays, and copy and save read the file from the host the same way.
 
 import { randomBytes } from 'node:crypto'
-import { open, rm } from 'node:fs/promises'
+import { open, rename, rm } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import {
   mediaUrl,
   mediaUrlToken,
@@ -29,11 +30,18 @@ export interface HostMediaRecord extends HostMediaFile {
   name: string
   mimeType: MediaType
   size: number
+  downloadVersion?: string
 }
 
 /** A part of the file, as the host's link hands main its bytes. */
 type Part =
-  | { kind: 'granted'; media: { size: number }; offset: number; length: number; bytes: ArrayBuffer }
+  | {
+      kind: 'granted'
+      media: { size: number; version?: string }
+      offset: number
+      length: number
+      bytes: ArrayBuffer
+    }
   | { kind: 'not_found' | 'forbidden' | 'not_media' }
 
 export type ReadPart = (hostId: string, params: MediaReadParams) => Promise<unknown>
@@ -88,6 +96,7 @@ export class HostMedia implements HostMediaGrants {
       name: media.name,
       mimeType: media.mimeType,
       size: media.size,
+      ...(media.kind === 'download' && { downloadVersion: media.version }),
     }
     this.byToken.delete(token)
     this.byToken.set(token, record)
@@ -144,6 +153,7 @@ export class HostMedia implements HostMediaGrants {
       const headers: Record<string, string> = {
         ...HEADERS,
         'Content-Type': record.mimeType,
+        ...(record.downloadVersion && { 'Content-Disposition': 'attachment' }),
         'Content-Length': String(end - start + 1),
         ...(range ? { 'Content-Range': `bytes ${start}-${end}/${size}` } : {}),
       }
@@ -182,7 +192,8 @@ export class HostMedia implements HostMediaGrants {
 
   /** Writes the file to `to`, part by part; nothing is left there when it fails. */
   async saveTo(record: HostMediaRecord, to: string): Promise<void> {
-    const file = await open(to, 'w')
+    const temp = join(dirname(to), `.kettu-download-${this.random(12).toString('hex')}`)
+    const file = await open(temp, 'wx', 0o600)
     try {
       let offset = 0
       let size = record.size
@@ -191,13 +202,15 @@ export class HostMedia implements HostMediaGrants {
         if (part.kind !== 'granted') throw new Error(t('media.goneOnHost'))
         size = part.media.size
         if (part.length === 0) break
-        await file.write(new Uint8Array(part.bytes))
+        await file.writeFile(new Uint8Array(part.bytes))
         offset += part.length
       } while (offset < size)
+      if (offset !== size) throw new Error(t('media.changedOnHost'))
       await file.close()
+      await rename(temp, to)
     } catch (error) {
       await file.close().catch(() => {})
-      await rm(to, { force: true })
+      await rm(temp, { force: true })
       throw error
     }
   }
@@ -233,6 +246,7 @@ export class HostMedia implements HostMediaGrants {
       projectPath,
       path,
       ...(sessionId === null ? {} : { sessionId }),
+      ...(record.downloadVersion && { download: true as const }),
       offset,
       length,
     }
@@ -242,8 +256,18 @@ export class HostMedia implements HostMediaGrants {
         kind: part?.kind === 'forbidden' || part?.kind === 'not_media' ? part.kind : 'not_found',
       }
     }
-    if (!(part.bytes instanceof ArrayBuffer) || part.bytes.byteLength !== part.length) {
+    if (
+      !(part.bytes instanceof ArrayBuffer) ||
+      part.bytes.byteLength !== part.length ||
+      part.offset !== offset
+    ) {
       throw new Error('The host sent a part that is not the one asked for')
+    }
+    if (
+      record.downloadVersion &&
+      (part.media.version !== record.downloadVersion || part.media.size !== record.size)
+    ) {
+      throw new Error(t('media.changedOnHost'))
     }
     return part
   }

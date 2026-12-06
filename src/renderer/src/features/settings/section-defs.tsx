@@ -56,30 +56,21 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { loadHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { useUpdatesStore } from '@renderer/stores/updates'
 import {
   openAgentSettings,
   openHarnessSettings,
   openSettingsItem,
   useViewStore,
 } from '@renderer/stores/view'
-import {
-  CheckAllUpdatesButton,
-  FleetUpdateCard,
-} from '@renderer/features/updates/fleet-update-card'
 import { pageRow } from '@renderer/features/sidebar/sidebar-pages'
 import {
   AboutHero,
-  AutomaticUpdates,
   ContactEmailText,
   CopyContactEmail,
-  DownloadSource,
   FollowOnX,
   JoinWeChat,
   NewIssue,
-  NoUpdates,
   RefreshWebCache,
-  UpdateRow,
 } from './about-section'
 import { AppIconTiles } from './app-icon-section'
 import { useIdleSessionRows } from './idle-sessions'
@@ -106,7 +97,6 @@ import {
 import { ArchivedSection } from './archived-section'
 import { CloudSwitchRow, OtherConnections } from './cloud-section'
 import { useCloudOffHere } from './use-cloud-off-here'
-import { useGitHubOnly } from './use-github-only'
 import { FontFamily, FontsCard } from './font-family'
 import { ConsentRow, ConsentsState } from './artifacts-section'
 import { GroupNote, PageHeader } from './rows'
@@ -123,7 +113,6 @@ import {
 import { useDiscoveredHosts } from './use-discovered'
 import {
   AddHostButton,
-  AutoUpdateSshDaemonsSwitch,
   ConnectPhoneButton,
   HostRow,
   HostsLoading,
@@ -189,7 +178,7 @@ import {
   OpenAtLogin,
   OpenLinksIn,
   OutlineSummaries,
-  PromptCacheDropNotice,
+  PromptCacheNotice,
   ReduceMotion,
   RememberedSitesList,
   RunningSend,
@@ -314,10 +303,26 @@ export function useGeneralSection(): SectionDef {
         render: () => <OutlineSummaries label={t('general.outlineSummaries.name')} />,
       },
       {
+        id: 'prompt-cache-expiry-notice',
+        setting: 'general.prompt-cache-expiry-notice',
+        group: thread,
+        render: () => (
+          <PromptCacheNotice
+            field="promptCacheExpiryNotice"
+            label={t('general.promptCacheExpiryNotice.name')}
+          />
+        ),
+      },
+      {
         id: 'prompt-cache-drop-notice',
         setting: 'general.prompt-cache-drop-notice',
         group: thread,
-        render: () => <PromptCacheDropNotice label={t('general.promptCacheDropNotice.name')} />,
+        render: () => (
+          <PromptCacheNotice
+            field="promptCacheDropNotice"
+            label={t('general.promptCacheDropNotice.name')}
+          />
+        ),
       },
       {
         id: 'thought-expand',
@@ -613,14 +618,6 @@ export function useNotificationsSection(): SectionDef {
     ...(isWeb
       ? []
       : [
-          {
-            id: 'updates',
-            setting: 'notifications.updates' as const,
-            group: when,
-            render: () => (
-              <NotificationSwitch field="updates" label={t('notifications.updates.name')} />
-            ),
-          },
           {
             id: 'plan-limits',
             setting: 'notifications.plan-limits' as const,
@@ -1269,14 +1266,8 @@ export function useBrowserSection(): SectionDef {
 
 export function useAboutSection(): SectionDef {
   const { t } = useTranslation('settings')
-  const status = useUpdatesStore((s) => s.status)
   const info = useAppInfo()
-  // A host whose Kettu Settings cannot update, as the daemon's, says so in the row.
-  const updatable = useHostHas('updates')
-  const githubOnly = useGitHubOnly()
-  const cloudOffHere = useCloudOffHere()
   const web = group('web', t('about.groups.web'))
-  const updates = group('updates', t('about.groups.updates'))
   const contact = group('contact', t('about.groups.contact'))
   return {
     id: 'about',
@@ -1295,34 +1286,6 @@ export function useAboutSection(): SectionDef {
             },
           ] satisfies RowDef[])
         : []),
-      {
-        id: 'update',
-        setting: 'about.update',
-        group: updates,
-        layout: 'block',
-        render: () => (updatable === false ? <NoUpdates /> : <UpdateRow status={status} />),
-      },
-      ...(updatable === false || status?.state.kind === 'off'
-        ? []
-        : ([
-            {
-              id: 'automatic',
-              setting: 'about.automatic',
-              group: updates,
-              render: () => <AutomaticUpdates />,
-            },
-            {
-              id: 'source',
-              setting: 'about.source',
-              description: cloudOffHere
-                ? t('about.source.local')
-                : githubOnly
-                  ? t('about.source.githubDetail')
-                  : t('about.source.autoDetail'),
-              group: updates,
-              render: () => <DownloadSource />,
-            },
-          ] satisfies RowDef[])),
       { id: 'issues', setting: 'about.issues', group: contact, render: () => <NewIssue /> },
       {
         id: 'email',
@@ -1478,13 +1441,10 @@ function useDesktopHostsSection(): SectionDef {
     void loadHosts()
   }, [active])
   const hosts = status?.hosts
-  const hasRemoteHosts = (hosts?.length ?? 0) > 0
-  const hasSshHosts = (hosts ?? []).some((host) => Boolean(host.ssh))
   const list = group('hosts', t('hosts.connectedGroup'), {
     count: status ? 1 + (hosts?.length ?? 0) : undefined,
     actions: (
       <>
-        {hasRemoteHosts && <CheckAllUpdatesButton />}
         <ConnectPhoneButton />
         <AddHostButton />
       </>
@@ -1621,28 +1581,15 @@ function useDesktopHostsSection(): SectionDef {
       ),
     })
   }
-  // Only render the SSH daemon auto-update switch when at least one SSH host exists.
-  if (hasSshHosts) {
-    const sshUpdates = group('ssh-updates', t('hosts.sshUpdates.group'))
-    rows.push({
-      id: 'auto-update-ssh-daemons',
-      setting: 'hosts.auto-update-ssh-daemons',
-      group: sshUpdates,
-      render: () => <AutoUpdateSshDaemonsSwitch label={t('hosts.sshUpdates.autoUpdate.name')} />,
-    })
-  }
   return {
     id: 'hosts',
     title: t('sections.hosts'),
     description: t('pages.hosts'),
     icon: ServerStack02Icon,
     hero: (
-      <>
-        <PageHeader id="settings-hosts" title={t('sections.hosts')}>
-          {t('pages.hosts')}
-        </PageHeader>
-        <FleetUpdateCard />
-      </>
+      <PageHeader id="settings-hosts" title={t('sections.hosts')}>
+        {t('pages.hosts')}
+      </PageHeader>
     ),
     rows,
     itemPage: (id: string) => <HostPage id={id} />,

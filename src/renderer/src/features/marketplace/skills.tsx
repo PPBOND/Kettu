@@ -15,12 +15,7 @@ import {
   UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type {
-  CatalogSkill,
-  MarketSkill,
-  SkillFilesResult,
-  SkillTrust,
-} from '@shared/marketplace'
+import type { CatalogSkill, MarketSkill, SkillFilesResult, SkillTrust } from '@shared/marketplace'
 import { displayTitle } from '@shared/marketplace'
 import { Dropdown, Icon, Popover } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -195,13 +190,7 @@ function stripFrontmatter(md: string): string {
 }
 
 /** 技能 SKILL.md 预览与文件树区（支持已安装、内置与本地缓存目录技能）。 */
-function SkillFilesPreview({
-  id,
-  kind,
-}: {
-  id: string
-  kind: 'installed' | 'builtin'
-}) {
+function SkillFilesPreview({ id, kind }: { id: string; kind: 'installed' | 'builtin' }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const requestKey = `${scope.hostId ?? ''}|${kind}|${id}`
@@ -269,7 +258,7 @@ function BuiltinSkillListing({ name, back }: { name: string; back: () => void })
   const disabledList = scope.useSettingsStore(
     (s) => s.settings.marketplace.disabledBuiltinSkills ?? [],
   )
-  const builtIns = scope.useMarketplaceStore((s) => s.skills?.builtIn ?? [])
+  const builtIns = scope.useMarketplaceStore((s) => s.skills?.builtIn) ?? []
   const item = builtIns.find((s) => s.name === name) ?? null
   const enabled = !disabledList.includes(name)
   const allAgents = useChoosableAgents()
@@ -419,11 +408,7 @@ function ManagedSkillListing({
         </span>
         <span className="k-mkt-head__act">
           {kept && updateInfo?.hasUpdate && (
-            <Button
-              size="md"
-              loading={busy}
-              onClick={() => void updateManagedSkill(scope, kept)}
-            >
+            <Button size="md" loading={busy} onClick={() => void updateManagedSkill(scope, kept)}>
               {t('skills.updateNow')}
             </Button>
           )}

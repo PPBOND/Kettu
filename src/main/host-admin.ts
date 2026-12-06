@@ -14,7 +14,9 @@ import {
   DEVICE_ID,
   isDesktopPairingDevice,
   isDiscoveryApprovalDevice,
+  isDeviceProjectAccess,
   normalizeDeviceName,
+  type DeviceProjectAccess,
   type PairedDevice,
 } from '@shared/remote/device'
 import {
@@ -165,7 +167,12 @@ export interface AdminRemote {
   /** Opens a code, voiding any other, whose progress `listener` hears; null while it is off. */
   pair(listener: (pairing: PairingState) => void): number | null
   closePairing(codeId: number): void
-  answerPairing(codeId: number, add: boolean, name: string): void
+  answerPairing(
+    codeId: number,
+    add: boolean,
+    name: string,
+    projectAccess?: DeviceProjectAccess,
+  ): void
   /** The request of a device of the account that waits now, if any. */
   pendingDiscovery(): DiscoveryRequestEvent | null
   /** An answer to it from the paired device named `by`: true when it was the first and counted. */
@@ -686,10 +693,13 @@ export class HostAdmin {
         if (!this.canPairDevice(deviceId)) {
           throw new AdminError('forbidden', t('hostAdmin.pairHostOnly'))
         }
-        const { codeId, add, name } = fields(params)
+        const { codeId, add, name, projectAccess } = fields(params)
         if (typeof add !== 'boolean') throw invalid('"add" must be a boolean')
+        if (projectAccess !== undefined && !isDeviceProjectAccess(projectAccess))
+          throw invalid('Invalid device access')
         const owned = this.ownCode(deviceId, codeId)
-        if (owned !== null) remote.answerPairing(owned, add, add ? deviceName(name) : '')
+        if (owned !== null)
+          remote.answerPairing(owned, add, add ? deviceName(name) : '', projectAccess)
         return null
       }
       case 'remote.pendingDiscovery':

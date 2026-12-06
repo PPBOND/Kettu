@@ -1875,6 +1875,21 @@ describe('selectable desktop app icon', () => {
   })
 })
 
+describe('prompt cache expiry notice setting', () => {
+  it('defaults to off and persists independently of the measured drop notice', async () => {
+    const store = await SettingsStore.load(dir)
+    expect(store.get().thread.promptCacheExpiryNotice).toBe(false)
+    const patch = validateSettingsPatch({ thread: { promptCacheExpiryNotice: true } })
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    store.update(patch)
+    await store.flush()
+    const { thread } = (await SettingsStore.load(dir)).get()
+    expect(thread.promptCacheExpiryNotice).toBe(true)
+    expect(thread.promptCacheDropNotice).toBe(false)
+    expect(() => validateSettingsPatch({ thread: { promptCacheExpiryNotice: 'true' } })).toThrow()
+  })
+})
+
 describe('prompt cache drop notice setting', () => {
   it('defaults to false, loads stored booleans, and falls back to false on invalid values', async () => {
     expect((await SettingsStore.load(dir)).get().thread.promptCacheDropNotice).toBe(false)

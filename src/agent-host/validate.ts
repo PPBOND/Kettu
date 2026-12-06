@@ -160,6 +160,7 @@ import {
   TASK_TEXT_CHARS,
   TASK_TITLE_CHARS,
   isPace,
+  isWorkflowPlacement,
   isStepPick,
   type StepPick,
 } from '@shared/workflow'
@@ -817,6 +818,7 @@ function stepPickOf(value: unknown): StepPick | null {
     agentId: value.agentId,
     model: value.model,
     effort: value.effort,
+    ...(value.speed ? { speed: { id: value.speed.id, value: value.speed.value } } : {}),
     ...(host !== undefined ? { host } : {}),
     ...(project !== undefined ? { project } : {}),
   }
@@ -827,7 +829,7 @@ function stepPicks(value: unknown): Record<string, StepPick> {
   const entries = Object.entries(o)
   if (entries.length > MAX_WORKFLOW_STEPS)
     throw invalidParams(`pins holds more than ${MAX_WORKFLOW_STEPS}`)
-  const out: Record<string, StepPick> = {}
+  const out: Record<string, StepPick> = Object.create(null)
   for (const [key, pick] of entries) {
     if (key.length > 64) throw invalidParams('A pin names a step id that is too long')
     const checked = stepPickOf(pick)
@@ -843,6 +845,18 @@ function optionalWorkflowPermissionMode(o: Fields): WorkflowPermissionMode | 'in
   throw invalidParams('permissionMode must be inherit, ask, accept-edits, auto or full-access')
 }
 
+function optionalWorkflowPlacement(o: Fields) {
+  const value = o.placement
+  if (value === undefined) return undefined
+  if (!isWorkflowPlacement(value)) throw invalidParams(t('workflowFile.invalidPlacement'))
+  if (value.mode === 'distributed') return { mode: 'distributed' as const }
+  return {
+    mode: 'single' as const,
+    host: value.host.trim(),
+    ...(value.project ? { project: value.project.trim() } : {}),
+  }
+}
+
 function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'> {
   const o = fields(value)
   const pace = o.pace === undefined ? 'balanced' : o.pace
@@ -853,6 +867,7 @@ function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'
   const permissionMode = optionalWorkflowPermissionMode(o)
   const language = optionalLanguageTag(o)
   const autoAgent = optionalFlag(o, 'autoAgent')
+  const placement = optionalWorkflowPlacement(o)
   return {
     projectPath: absolutePath(o, 'projectPath', platform),
     workflowId: workflowId(o),
@@ -865,6 +880,7 @@ function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'
     options: configValues(o.options ?? {}),
     ...(permissionMode === undefined ? {} : { permissionMode }),
     ...(o.pins === undefined ? {} : { pins: stepPicks(o.pins) }),
+    ...(placement === undefined ? {} : { placement }),
     ...(o.worktree === undefined ? {} : { worktree: worktreeRequest(o.worktree, platform) }),
     ...(from ? { from } : {}),
     ...(language === undefined ? {} : { language }),
@@ -894,11 +910,14 @@ function answerSuggestion(value: unknown): HostParams<'workflows.answerSuggestio
   }
   const permissionMode = optionalWorkflowPermissionMode(o)
   const language = optionalLanguageTag(o)
+  const placement = optionalWorkflowPlacement(o)
   return {
     id: suggestionId(o),
     answer: o.answer as HostParams<'workflows.answerSuggestion'>['answer'],
     ...(o.agentId === undefined ? {} : { agentId: agentId(o) }),
     ...(o.options === undefined ? {} : { options: configValues(o.options) }),
+    ...(o.pins === undefined ? {} : { pins: stepPicks(o.pins) }),
+    ...(placement === undefined ? {} : { placement }),
     ...(permissionMode === undefined ? {} : { permissionMode }),
     ...(language === undefined ? {} : { language }),
   }
@@ -920,10 +939,18 @@ function workflowAddSource(value: unknown): HostParams<'workflows.add'> {
 function workflowSave(value: unknown): HostParams<'workflows.save'> {
   const o = fields(value)
   const approve = optionalFlag(o, 'approve')
+  if (
+    o.permission !== undefined &&
+    o.permission !== null &&
+    !isWorkflowPermissionMode(o.permission)
+  )
+    throw invalidParams('permission must be ask, accept-edits, auto, full-access or null')
   return {
     ...(o.workflowId === undefined ? {} : { workflowId: workflowId(o) }),
     text: string(o, 'text', WORKFLOW_FILE_BYTES),
     ...(approve === undefined ? {} : { approve }),
+    ...(o.pins === undefined ? {} : { pins: stepPicks(o.pins) }),
+    ...(o.permission === undefined ? {} : { permission: o.permission }),
   }
 }
 
@@ -2676,16 +2703,10 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       const id = string(o, 'id', ID_CHARS)
       const kind = o.kind
-      if (
-        kind !== undefined &&
-        kind !== 'installed' &&
-        kind !== 'builtin' &&
-        kind !== 'local'
-      ) {
+      if (kind !== undefined && kind !== 'installed' && kind !== 'builtin' && kind !== 'local') {
         throw invalidParams('kind must be installed, builtin or local')
       }
-      const path =
-        o.path !== undefined ? absolutePath(o, 'path', platform) : undefined
+      const path = o.path !== undefined ? absolutePath(o, 'path', platform) : undefined
       return {
         id,
         ...(kind !== undefined ? { kind } : {}),
@@ -2890,12 +2911,7 @@ export function createValidators(platform: Platform): Validators {
         throw invalidParams('publisher must be a valid publisher handle')
       }
       const sort = o.sort
-      if (
-        sort !== undefined &&
-        sort !== 'popular' &&
-        sort !== 'recent' &&
-        sort !== 'official'
-      ) {
+      if (sort !== undefined && sort !== 'popular' && sort !== 'recent' && sort !== 'official') {
         throw invalidParams('sort must be popular, recent or official')
       }
       const runtimeTier = o.runtimeTier
@@ -4945,7 +4961,14 @@ export function createValidators(platform: Platform): Validators {
     },
     'media.authorize': (params) => {
       const o = fields(params)
-      return { ...mediaFile(o), ...(o.sessionId === undefined ? {} : { sessionId: sessionId(o) }) }
+      const download = optionalFlag(o, 'download')
+      if (download && o.sessionId !== undefined)
+        throw invalidParams('Download requires a project file')
+      return {
+        ...mediaFile(o),
+        ...(o.sessionId === undefined ? {} : { sessionId: sessionId(o) }),
+        ...(download ? { download } : {}),
+      }
     },
     'usage.summary': (params) => {
       const o = fields(params)
@@ -5029,10 +5052,13 @@ export function createValidators(platform: Platform): Validators {
     'files.read': (params) => {
       const o = fields(params)
       const asText = optionalFlag(o, 'asText')
+      const download = optionalFlag(o, 'download')
+      if (asText && download) throw invalidParams('Choose text or download')
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         path: relativePath(o, 'path', platform),
         ...(asText === undefined ? {} : { asText }),
+        ...(download ? { download } : {}),
       }
     },
     'files.search': (params) => {

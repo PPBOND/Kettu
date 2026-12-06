@@ -1822,7 +1822,10 @@ export interface HostContract {
   // 列出当前主机各 Agent 终端 CLI 目录的受管 Skills 软链同步状态。
   'market.skillTerminal': { params: void; result: SkillTerminalRow[] }
   // 开启或关闭指定 Agent 的终端 Skills 目录受管软链同步（关闭即精准移除受管软链）。
-  'market.setSkillTerminal': { params: { agentId: AgentId; on: boolean }; result: SkillTerminalRow[] }
+  'market.setSkillTerminal': {
+    params: { agentId: AgentId; on: boolean }
+    result: SkillTerminalRow[]
+  }
   // 扫描并返回当前主机已安装的自定义 Commands 与 Roles（含来源与文件路径）。
   'market.commandsAndRoles': { params: void; result: CommandsAndRolesResult }
   // Any window's or device's answer to a Marketplace card: Publish (or Unlist) or Not now; the
@@ -2453,6 +2456,8 @@ export interface HostContract {
       // The first step's agent and its option values, as the session runs them.
       agentId?: AgentId
       options?: Record<string, string | boolean>
+      pins?: Record<string, StepPick>
+      placement?: import('./workflow').WorkflowPlacement
       // Explicit task-level permission override for `start`, or `'inherit'` for the source session.
       permissionMode?: WorkflowPermissionMode | 'inherit'
       // Optional BCP 47 UI language tag of the client starting the task, for auto-generated titles.
@@ -3068,7 +3073,7 @@ export interface HostContract {
   'files.listFolder': { params: { projectPath: string; path: string }; result: FolderList }
   // `asText` reads a media file as any other file, as an SVG's source.
   'files.read': {
-    params: { projectPath: string; path: string; asText?: boolean }
+    params: { projectPath: string; path: string; asText?: boolean; download?: boolean }
     result: FileContent
     deviceResult: DeviceFileContent
   }
@@ -3129,7 +3134,7 @@ export interface HostContract {
   // path in the answer; main is granted nothing, and a window is refused. Without `sessionId`,
   // only a file in the project is let through, as for `files.read`.
   'media.authorize': {
-    params: { projectPath: string; path: string; sessionId?: string }
+    params: { projectPath: string; path: string; sessionId?: string; download?: boolean }
     result: MediaAuthorization
   }
   // `dayStarts`: the periods to sum, local days or a day's hours, as n + 1 ascending boundaries.

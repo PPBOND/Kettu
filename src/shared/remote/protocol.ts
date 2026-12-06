@@ -86,6 +86,7 @@ export const SESSION_LIST_DELTA_FEATURE = 'session-list-delta'
  * ownership metadata for cross-host Bot work dispatches.
  */
 export const SESSION_SCOPE_FEATURE = 'session-scope'
+export const ISOLATED_PROJECTS_FEATURE = 'isolated-projects'
 
 /**
  * 大响应流式分块传输能力：客户端在 hello 中声明后，超过 64 KiB 的纯 JSON RPC 回答

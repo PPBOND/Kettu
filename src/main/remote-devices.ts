@@ -3,7 +3,11 @@
 // with remote access off.
 
 import type { DeviceActivity } from '@shared/remote/activity'
-import { normalizeDeviceName, type PairedDevice } from '@shared/remote/device'
+import {
+  normalizeDeviceName,
+  type DeviceProjectAccess,
+  type PairedDevice,
+} from '@shared/remote/device'
 import type { LogFn } from '../agent-host/storage'
 import { ActivityLog } from '../remote-host/activity'
 import { DeviceStore } from '../remote-host/devices'
@@ -12,6 +16,7 @@ export interface StoredDevices {
   list(): PairedDevice[]
   /** False when there is no such device or nothing of the name is left once cleaned up. */
   rename(id: string, name: string): Promise<boolean>
+  setProjectAccess(id: string, access: DeviceProjectAccess): Promise<boolean>
   remove(id: string): Promise<boolean>
   /** Newest first. */
   activity(id: string): DeviceActivity[]
@@ -36,6 +41,7 @@ export async function loadStoredDevices(userDataPath: string, log: LogFn): Promi
       await activity.flush()
       return true
     },
+    setProjectAccess: (id, access) => devices.setProjectAccess(id, access),
     async remove(id) {
       if (!(await devices.remove(id))) return false
       activity.record(id, { kind: 'removed', by: 'owner' })

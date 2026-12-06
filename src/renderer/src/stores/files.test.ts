@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { FileList, FolderList } from '@shared/files'
-import type { GitStatus } from '@shared/git'
+import type { FileContent, FileList, FolderList } from '@shared/files'
+import type { FileDiff, GitStatus } from '@shared/git'
 
 const { hostMock, setUnsavedMock } = vi.hoisted(() => ({
   hostMock: vi.fn(),
@@ -36,6 +36,8 @@ vi.mock('@renderer/lib/host', () => ({
 
 import {
   ensureFiles,
+  diffId,
+  diffKey,
   filesChanged,
   loadFiles,
   notePanel,
@@ -43,12 +45,14 @@ import {
   readIgnoredFolder,
   refreshWatchedFiles,
   rewatchFiles,
+  showOpenDiff,
+  showOpenFile,
   useFilesStore,
   watchFiles,
 } from './files'
 import { receiveGitStatus, useGitStore } from './git'
 import { useSessionsStore } from './sessions'
-import { botPanel, openBot, useViewStore } from './view'
+import { botPanel, openBot, openSession, shownFileTab, useViewStore } from './view'
 
 function listOf(
   paths: string[],
@@ -119,6 +123,72 @@ describe('files store multi-directory refresh and cache invalidation', () => {
 
   afterAll(() => {
     vi.unstubAllGlobals()
+  })
+
+  it('leaves one refresh to the selected file tab and updates the cached text if it changed', async () => {
+    const project = '/file-read-fixture'
+    const panel = 'file-read-session'
+    let text = 'first'
+    hostMock.mockImplementation(
+      async (_method: string, { path }: { path: string }): Promise<FileContent> => ({
+        kind: 'text',
+        path,
+        size: text.length,
+        text,
+        version: text,
+        editable: true,
+      }),
+    )
+
+    openSession(panel, project)
+    openFile(project, 'a.ts')
+    await flushMicrotasks()
+    const cached = useFilesStore.getState().open[project]?.[0]
+    expect(cached?.content).toMatchObject({ text: 'first' })
+    openFile(project, 'b.ts')
+    await flushMicrotasks()
+
+    hostMock.mockClear()
+    openFile(project, 'a.ts')
+    const tab = shownFileTab(useViewStore.getState(), panel)
+    expect(tab?.id).toBe('a.ts')
+    showOpenFile(project, tab!)
+    await flushMicrotasks()
+    expect(hostMock.mock.calls).toEqual([['files.read', { projectPath: project, path: 'a.ts' }]])
+    expect(useFilesStore.getState().open[project]?.[0]).toBe(cached)
+
+    text = 'updated'
+    openFile(project, 'a.ts')
+    await flushMicrotasks()
+    expect(useFilesStore.getState().open[project]?.[0]?.content).toMatchObject({ text })
+  })
+
+  it('keeps an unchanged diff snapshot and replaces it when either side changes', async () => {
+    const project = '/diff-read-fixture'
+    const target = { path: 'a.ts', oldPath: null, ref: null, projectFile: 'a.ts' }
+    const key = diffKey(project, diffId(target))
+    let result: FileDiff = {
+      path: 'a.ts',
+      oldText: 'before',
+      newText: 'after',
+      binary: false,
+      tooLarge: false,
+    }
+    hostMock.mockImplementation(async () => ({ ...result }))
+    showOpenDiff(project, target)
+    await flushMicrotasks()
+    const cached = useFilesStore.getState().diffs[key]
+    expect(cached?.result).toEqual(result)
+
+    showOpenDiff(project, target)
+    await flushMicrotasks()
+    expect(useFilesStore.getState().diffs[key]).toBe(cached)
+
+    result = { ...result, oldText: 'new base' }
+    showOpenDiff(project, target)
+    await flushMicrotasks()
+    expect(useFilesStore.getState().diffs[key]?.result).toEqual(result)
+    expect(useFilesStore.getState().diffs[key]?.result).not.toBe(cached?.result)
   })
 
   it('refreshes cached files when watchFiles starts a new host watch (e.g. after ensureFiles)', async () => {

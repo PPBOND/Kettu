@@ -4,10 +4,55 @@
 import type { SessionSummary } from '@shared/agent-host'
 import type { SessionView, UserContent } from '@shared/thread'
 import { host } from '@renderer/lib/host'
+import { addComment } from '@renderer/stores/reply-comments'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { showSending, useThreadsStore } from '@renderer/stores/threads'
-import { fileNoteMessage, type FilePassage } from './file-quote'
+import { clipPassageText, fileNoteMessage, lineRef, type FilePassage } from './file-quote'
 import { quoteInComposer, type MentionMiss } from './mention-lines'
+
+/** Adds an anchored file comment to the session's saved composer draft. */
+export function stageFileComment(
+  sessionId: string,
+  {
+    projectPath = null,
+    path,
+    openPath,
+    passage,
+    note,
+    context,
+    label,
+  }: {
+    projectPath?: string | null
+    path: string
+    openPath?: string
+    passage: FilePassage
+    note: string
+    context?: string
+    label?: string
+  },
+): void {
+  const body = note.trim()
+  if (!body) return
+  const [startLine, endLine] = passage.lines ?? [null, null]
+  addComment(sessionId, {
+    id: crypto.randomUUID(),
+    entryId: `file:${path}`,
+    passage: label ?? (passage.lines ? lineRef(path, passage.lines) : path),
+    start: startLine ?? 0,
+    end: endLine ?? 0,
+    comment: body,
+    file: {
+      projectPath,
+      path,
+      openPath,
+      startLine,
+      endLine,
+      text: clipPassageText(passage.text),
+      prose: passage.prose,
+      context,
+    },
+  })
+}
 
 export type NoteDisabledReason =
   'no-session' | 'subagent' | 'starting' | 'held-outside' | 'unavailable'

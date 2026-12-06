@@ -444,6 +444,7 @@ import {
 } from './session-tools'
 import {
   defaultMode,
+  fullAccessModeId,
   FULL_ACCESS_RANK,
   inheritedMode,
   isRanked,
@@ -2462,6 +2463,42 @@ export class SessionManager {
     return this.live.has(sessionId) || this.records.has(sessionId)
   }
 
+  remoteGuestOwner(sessionId: string, filesIsolated = false): string | undefined {
+    const guest = (this.live.get(sessionId)?.record ?? this.records.get(sessionId))?.remoteGuest
+    return filesIsolated && guest?.hideListOnly ? undefined : guest?.deviceId
+  }
+
+  guestBotSession(
+    deviceId: string,
+    botId: string,
+    agentId: AgentId,
+    revision: number,
+    hideListOnly: boolean,
+  ): string | null {
+    for (const record of this.records.values()) {
+      if (
+        record.remoteGuest?.deviceId === deviceId &&
+        record.remoteGuest.botId === botId &&
+        record.agentId === agentId &&
+        Boolean(record.remoteGuest.hideListOnly) === hideListOnly &&
+        (record.remoteGuest.botRevision ?? 0) === revision &&
+        record.remoteGuest.task === undefined &&
+        record.archivedAt === undefined
+      )
+        return record.id
+    }
+    return null
+  }
+
+  guestBotTasks(deviceId: string) {
+    return [...this.records.values()].flatMap((record) => {
+      const guest = record.remoteGuest
+      return guest?.deviceId === deviceId && guest.botId && guest.task !== undefined
+        ? [{ botId: guest.botId, prompt: guest.task, session: this.summary(record.id) }]
+        : []
+    })
+  }
+
   /** The titles of a project's sessions, which a fork's title is chosen to differ from. */
   private titlesIn(projectPath: string): Set<string> {
     const titles = new Set<string>()
@@ -2735,7 +2772,8 @@ export class SessionManager {
       projectPath: record.projectPath,
       ...(record.projectOwner ? { projectOwner: record.projectOwner } : {}),
       ...(record.folders && record.folders.length > 1 ? { folders: [...record.folders] } : {}),
-      scratch: this.deps.scratch.contains(record.projectPath),
+      scratch:
+        record.remoteGuest?.scratch === true || this.deps.scratch.contains(record.projectPath),
       title: record.customTitle ?? sanitizedTitle(session ? session.title : record.title),
       status,
       attention,
@@ -8872,6 +8910,19 @@ export class SessionManager {
     record: SessionRecord,
     runtime: AgentRuntime | null | undefined,
   ): Promise<SessionOptions> {
+    if (record.remoteGuest && !record.remoteGuest.hideListOnly) {
+      if (
+        record.agentId !== 'fake-agent' &&
+        (harnessOf(record.agentId) !== 'claude-code' || !runtime?.connection.answerQuestion)
+      ) {
+        throw new HostError('forbidden', 'This agent cannot run an isolated conversation')
+      }
+      return {
+        isolatedRemote: true,
+        mcpServers: [],
+        ...(record.role ? { role: roleBlock(record.role.title, record.role.instructions) } : {}),
+      }
+    }
     const project = await this.projectState(sessionId, record)
     const projectHooks = this.projectHooksGate(sessionId)
     const own = this.kettuServers(sessionId, record, runtime)
@@ -8957,6 +9008,7 @@ export class SessionManager {
     record: SessionRecord,
     tools: boolean,
   ): Promise<SessionMemory | null> {
+    if (record.remoteGuest) return null
     const memory = this.deps.memory
     if (!memory?.enabled) return null
     const project = this.deps.projects.find(record.projectPath)?.path ?? null
@@ -10543,6 +10595,8 @@ export class SessionManager {
       registerProject?: boolean
       /** Cross-host starter reference marking this session as a leaf node (max hop depth = 1). */
       remoteStartedBy?: RemoteStarterRef
+      remoteGuest?: SessionRecord['remoteGuest']
+      guestBot?: { name: string; description: string }
     },
     portId?: string,
   ): Promise<SessionSummary> {
@@ -10550,12 +10604,29 @@ export class SessionManager {
     if (!agents.has(params.agentId))
       throw invalidParams(t('agent.unknown', { agent: params.agentId }))
     agents.assertEnabled(params.agentId)
+    if (params.remoteGuest?.hideListOnly) {
+      const harness = harnessOf(params.agentId)
+      const id = modeOptionId(params.agentId)
+      if (
+        id &&
+        isRanked(harness) &&
+        params.options?.[id] === undefined &&
+        this.allowsAgentFullAccess(params.agentId)
+      ) {
+        params = { ...params, options: { ...params.options, [id]: fullAccessModeId(harness) } }
+      }
+    }
     // Before a prepared session is taken over, so a refused prompt leaves it prepared. What
     // another session's agent sends is no command of the user's.
     let prompt = params.prompt && this.hydrate(params.prompt)
     let commandTools: CommandNeeds | null = null
     let commandRun: CommandRun | null = null
-    if (prompt && params.from === undefined && params.startedBy === undefined) {
+    if (
+      prompt &&
+      params.from === undefined &&
+      params.startedBy === undefined &&
+      !params.remoteGuest
+    ) {
       const own = this.live.get(params.preparedId ?? '')?.thread.session.commands ?? []
       const found = await this.commandContent(params.agentId, null, own, prompt)
       prompt = found.content
@@ -10570,7 +10641,9 @@ export class SessionManager {
     // has answered the window, adopt the matching in-flight prepared session for this port instead
     // of launching a duplicate cold session concurrently.
     const preparedCandidate =
-      !commandTools && !role ? this.preparedCandidateForCreate(params, portId) : null
+      !commandTools && !role && !params.remoteGuest?.hideListOnly
+        ? this.preparedCandidateForCreate(params, portId)
+        : null
     if (preparedCandidate) {
       const adopted = await this.adopt({
         agentId: params.agentId,
@@ -10607,9 +10680,11 @@ export class SessionManager {
       await projects.add(projectPath)
     }
     const projectOwner =
-      params.parentId !== undefined
-        ? (this.recordOf(params.parentId).projectOwner ?? this.projectOwnerOf(projectPath))
-        : this.projectOwnerOf(projectPath)
+      params.remoteGuest && !params.remoteGuest.hideListOnly
+        ? undefined
+        : params.parentId !== undefined
+          ? (this.recordOf(params.parentId).projectOwner ?? this.projectOwnerOf(projectPath))
+          : this.projectOwnerOf(projectPath)
     const ownerBotTier = params.bot?.sourceKind === 'main' ? (params.permissionMode ?? null) : null
     let worktree: WorktreeRecord | undefined
     let newWorktree = false
@@ -10645,12 +10720,13 @@ export class SessionManager {
     }
     const now = this.now()
     const givenTitle = params.title?.trim() ? params.title : null
-    const folders = worktree
-      ? undefined
-      : params.parentId !== undefined
-        ? (this.recordOf(params.parentId).folders ??
-          (await this.sessionFoldersOf(projectPath, projectOwner)))
-        : await this.sessionFoldersOf(projectPath, projectOwner)
+    const folders =
+      worktree || (params.remoteGuest && !params.remoteGuest.hideListOnly)
+        ? undefined
+        : params.parentId !== undefined
+          ? (this.recordOf(params.parentId).folders ??
+            (await this.sessionFoldersOf(projectPath, projectOwner)))
+          : await this.sessionFoldersOf(projectPath, projectOwner)
     const record: SessionRecord = {
       id: randomUUID(),
       agentId: params.agentId,
@@ -10672,12 +10748,20 @@ export class SessionManager {
       ...(params.bot && params.botContext ? { botContext: params.botContext } : {}),
       description: null,
       branch: worktree?.branch ?? null,
+      ...(params.remoteGuest ? { remoteGuest: params.remoteGuest } : {}),
     }
     if (params.startedBy !== undefined) record.startedBy = params.startedBy
     if (params.remoteStartedBy !== undefined) record.remoteStartedBy = params.remoteStartedBy
     const kept = joinNeeds(commandTools, roleTools)
     if (kept) record.commandTools = kept
     if (role) record.role = sessionRole(role)
+    if (params.guestBot) {
+      record.role = {
+        name: 'remote-bot',
+        title: params.guestBot.name,
+        instructions: params.guestBot.description,
+      }
+    }
     const options = params.options ?? {}
     await agents.syncExternalConfig?.(params.agentId, projectPath)
     const live = this.makeLive(record, false, 'starting')
@@ -15301,6 +15385,7 @@ export class SessionManager {
     live: Live,
     content: UserContent[],
   ): Promise<{ live: Live; content: UserContent[] }> {
+    if (live.record.remoteGuest) return { live, content }
     const found = await this.commandContent(
       live.record.agentId,
       live.record,
@@ -16808,6 +16893,7 @@ export class SessionManager {
    * it starts: once, and again on a later turn only after the last try failed 5 minutes ago.
    */
   private maybeWriteTitle(live: Live): void {
+    if (live.record.remoteGuest) return
     const message = live.titlePrompt
     if (this.stopped || !message || live.titleWriting) return
     if (!this.deps.settings().sessionTitles) return
@@ -16934,7 +17020,13 @@ export class SessionManager {
     upstreamTitle: string,
     clientLanguage: string | null,
   ): void {
-    if (this.stopped || live.replaying || live.titleLocalizationAttempted) return
+    if (
+      live.record.remoteGuest ||
+      this.stopped ||
+      live.replaying ||
+      live.titleLocalizationAttempted
+    )
+      return
     const settings = this.deps.settings()
     if (!settings.sessionTitles) return
     if (!(settings.localizeUpstreamTitles ?? DEFAULT_SETTINGS.general.localizeUpstreamTitles))
@@ -18892,6 +18984,7 @@ export class SessionManager {
 
   /** Reads the title an agent lists for the session, unless it has a title of its own already. */
   private maybeReadListedTitle(live: Live, afterFirstTurn: boolean): void {
+    if (live.record.remoteGuest) return
     if (this.stopped || this.live.get(live.id) !== live || live.record.titleSource !== undefined)
       return
     const runtime = this.deps.agents.runtime(live.record.agentId)
@@ -20364,6 +20457,7 @@ export class SessionManager {
    * suggestions of its own: the one its tool or hidden marker kept, or one asked of a fork.
    */
   private suggestNext(live: Live, turn: Turn, stopReason: StopReason): void {
+    if (live.record.remoteGuest) return
     // A queued message that went on is the next one already.
     if (this.stopped || stopReason !== 'end_turn' || live.turn || live.closing) return
     if (!this.deps.settings().promptSuggestions || planModeOn(live.thread.session.config)) return

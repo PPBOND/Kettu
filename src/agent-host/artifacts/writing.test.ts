@@ -17,6 +17,23 @@ describe('the prefix of a streamed JSON text', () => {
     expect(partialJson(text)).toEqual({ value, open: null })
   })
 
+  it('keeps earlier fields when a streamed number is malformed', () => {
+    expect(partialJson('{"id":"note","count":01,').value).toEqual({ id: 'note' })
+  })
+
+  it('bounds the nesting inspected in a streamed argument', () => {
+    const beyondLimit = '{"id":"note","nested":' + '['.repeat(80)
+    const result = partialJson(beyondLimit)
+    expect(result.value).toMatchObject({ id: 'note' })
+    let nested = (result.value as { nested: unknown }).nested
+    let visited = 0
+    while (Array.isArray(nested)) {
+      visited += 1
+      nested = nested[0]
+    }
+    expect(visited).toBeLessThan(80)
+  })
+
   it('cuts the last string where the text ends and says where it is', () => {
     expect(partialJson('{"id":"art_1","edits":[{"old_text":"Pinned ro')).toEqual({
       value: { id: 'art_1', edits: [{ old_text: 'Pinned ro' }] },

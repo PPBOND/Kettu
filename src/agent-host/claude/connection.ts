@@ -43,6 +43,7 @@ import {
 import type { HostedContext } from '../driver'
 import { formFields, isWebUrl } from '../elicitation'
 import type { Env } from '../find-command'
+import { providerErrorMessage } from '../errors'
 import { t } from '../i18n'
 import { frontmatter } from '../marketplace/frontmatter'
 import {
@@ -1108,7 +1109,7 @@ export class ClaudeConnection implements AgentConnection {
     const previous = this.sessions.get(sessionId)
     if (previous) void this.stop(previous)
     const hidden = options.hidden
-    const bare = hidden === 'sample'
+    const bare = hidden === 'sample' || options.isolatedRemote === true
     const sources = hidden === 'titles' || hidden === 'limits' || bare ? [] : USER_SOURCES
     const settings = await this.settings(cwd, sources)
     const allowBypass = allowsBypassPermissions(this.env)
@@ -1170,7 +1171,7 @@ export class ClaudeConnection implements AgentConnection {
       // Without it Claude Code sends no summary of its tool calls.
       CLAUDE_CODE_EMIT_TOOL_USE_SUMMARIES: '1',
       // Kettu's memory stands in for Claude Code's own, which would load and write beside it.
-      ...(options.memory ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' } : {}),
+      ...(options.memory || options.isolatedRemote ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' } : {}),
     }
     const flags: Record<string, unknown> = {}
     // Through the SDK, Claude Code runs the hooks and the helper commands of a folder's own
@@ -1323,7 +1324,11 @@ export class ClaudeConnection implements AgentConnection {
       systemPrompt: {
         type: 'preset',
         preset: 'claude_code',
-        ...(prompts.length > 0 && !bare ? { append: prompts.join('\n\n') } : {}),
+        ...(options.isolatedRemote && options.role
+          ? { append: options.role }
+          : prompts.length > 0 && !bare
+            ? { append: prompts.join('\n\n') }
+            : {}),
       },
       // A question from a page gets no tool at all: it cannot read, change or run anything.
       tools: bare ? [] : { type: 'preset', preset: 'claude_code' },
@@ -1332,8 +1337,8 @@ export class ClaudeConnection implements AgentConnection {
       // Kettu keeps a session in its folder: the panels, the diffs and the permission scope follow
       // that folder, and a worktree is Kettu's to make.
       ...(bare ? {} : { disallowedTools: [...WORKTREE_TOOLS] }),
-      permissionMode: mode,
-      allowDangerouslySkipPermissions: allowBypass,
+      permissionMode: options.isolatedRemote ? 'default' : mode,
+      allowDangerouslySkipPermissions: !options.isolatedRemote && allowBypass,
       canUseTool: (name, toolInput, permission) =>
         this.canUseTool(session, name, toolInput, permission),
       onElicitation: (request, { signal, requestId }) =>
@@ -1605,7 +1610,7 @@ export class ClaudeConnection implements AgentConnection {
           .flatMap((block) => (block.type === 'text' ? [(block as { text: string }).text] : []))
           .join('\n')
         if (turn && top) {
-          turn.notice = text || assistant.error || null
+          turn.notice = providerErrorMessage(text || assistant.error) ?? null
           turn.failure = assistant.error ?? null
         }
         if (synthetic && assistant.error) return
@@ -1680,10 +1685,12 @@ export class ClaudeConnection implements AgentConnection {
     else if (result.subtype === 'error_max_turns' || result.subtype === 'error_max_budget_usd') {
       turn.stopReason = 'max_turn_requests'
     } else if (result.is_error) {
+      const resultText = result.subtype === 'success' ? result.result : result.errors?.join('\n')
       const text =
-        (result.subtype === 'success' ? result.result : result.errors?.join('\n')) ||
-        turn.notice ||
-        result.subtype
+        providerErrorMessage(
+          resultText,
+          turn.notice && !resultText?.includes(turn.notice) ? turn.notice : undefined,
+        ) ?? result.subtype
       const signIn = turn.failure === 'authentication_failed' || SIGN_IN_TEXT.test(text)
       const missing = !signIn && missingSession(text)
       turn.error = new AgentRequestError(

@@ -8,12 +8,15 @@ import {
   type RefObject,
 } from 'react'
 import type { SelectedLineRange } from '@pierre/diffs'
+import { Virtualizer } from '@pierre/diffs/react'
 import { ArrowDown01Icon, ArrowUp01Icon, AtIcon, File01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { FileDiff } from '@shared/git'
+import { Button } from '@renderer/components/ui/button'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { toast } from '@renderer/components/ui/toast'
 import { LineCounts } from '@renderer/features/git/rows'
+import { repoFileInProject } from '@renderer/features/git/open-change-diff'
 import { PaneContext, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { isMod } from '@renderer/lib/platform'
 import { setDiffStyle, useDiffStyle, type DiffStyle } from '@renderer/stores/diff-style'
@@ -27,10 +30,13 @@ import {
   type DiffView,
 } from '@renderer/stores/files'
 import { addPreviewChatContext, usePreviewFloatingChat } from '@renderer/stores/preview-chat'
-import type { DocTab } from '@renderer/stores/view'
+import { panelSession, type DocTab } from '@renderer/stores/view'
 import { PathCopy } from './file-header'
+import { hostFilePath, isMarkdownFile } from './file-location'
 import type { AnchorRect } from './file-note-model'
-import { Lines, Notice } from './file-preview'
+import { stageFileComment, useNoteSendAvailability } from './file-note-send'
+import { Lines, Notice, RenderedMarkdown } from './file-preview'
+import { useDiffComment } from './diff-comment'
 import { stepChange, useParsedDiff } from './diff-nav'
 import {
   extractDiffSelectionContext,
@@ -44,6 +50,7 @@ import { PreviewSelectionToolbar } from './preview-selection-toolbar'
 
 const UNREAD: DiffView = { result: null, error: null }
 const FROM_PANEL = { fromPanel: true }
+type DiffViewMode = 'preview' | 'diff'
 
 /**
  * A diff tab's content: its context bar, then a file's change, uncommitted against `HEAD` or at a
@@ -64,30 +71,151 @@ export function DiffPreview({
   useEffect(() => {
     showOpenDiff(projectPath, { path, oldPath, ref, projectFile, ...(repoPath && { repoPath }) })
   }, [projectPath, path, oldPath, ref, projectFile, repoPath])
+  return <DiffPreviewContent projectPath={projectPath} panel={panel} diff={tab} view={view} />
+}
+
+/** The full diff view, with its data supplied by a Git review or a standalone tab. */
+export function DiffPreviewContent({
+  projectPath,
+  panel,
+  diff,
+  view,
+  fullFile = false,
+  retry,
+}: {
+  projectPath: string
+  panel?: string
+  diff: DiffTarget
+  view: DiffView
+  fullFile?: boolean
+  retry?: () => void
+}) {
+  const { t } = useTranslation('files')
+  const [mode, setMode] = useState<DiffViewMode>('preview')
   const { result, error } = view
-  const drawn =
-    result && !result.binary && !result.tooLarge && result.oldText !== result.newText
-      ? result
-      : null
+  const textDiff = result && !result.binary && !result.tooLarge ? result : null
+  const before = textDiff?.newText === null
+  const snapshotPath = before ? (diff.oldPath ?? diff.path) : diff.path
+  const markdown = isMarkdownFile(snapshotPath)
+    ? (textDiff?.newText ?? textDiff?.oldText ?? null)
+    : null
+  const viewToggle = markdown !== null && (
+    <SegmentedControl<DiffViewMode>
+      aria-label={t('preview.view')}
+      variant="tray"
+      size="md"
+      value={mode}
+      onChange={setMode}
+      options={[
+        { value: 'preview', label: t('preview.preview') },
+        { value: 'diff', label: t('diff.viewChanges') },
+      ]}
+    />
+  )
+  const drawn = textDiff && textDiff.oldText !== textDiff.newText ? textDiff : null
   return (
     <div className="kp-doc">
-      {drawn ? (
+      {markdown !== null && mode === 'preview' ? (
+        <>
+          <Bar
+            projectPath={projectPath}
+            diff={diff}
+            viewToggle={viewToggle}
+            counts={before && <span className="kp-doc__ref">{t('diff.beforeSide')}</span>}
+          />
+          <div className="kp-doc__body" data-markdown-diff-preview="">
+            <MarkdownSnapshot
+              key={`${snapshotPath}\0${before}`}
+              projectPath={projectPath}
+              panel={panel}
+              diff={diff}
+              path={snapshotPath}
+              before={before}
+              text={markdown}
+            />
+          </div>
+        </>
+      ) : drawn ? (
         <Changes
-          key={`${drawn.path}\0${ref ?? ''}`}
+          key={`${drawn.path}\0${diff.ref ?? ''}`}
           projectPath={projectPath}
           panel={panel}
-          diff={tab}
+          diff={diff}
           result={drawn}
+          fullFile={fullFile}
+          viewToggle={viewToggle}
         />
       ) : (
         <>
-          <Bar projectPath={projectPath} diff={tab} />
+          <Bar projectPath={projectPath} diff={diff} viewToggle={viewToggle} />
           <div className="kp-doc__body">
-            <Body result={result} error={error} />
+            <Body result={result} error={error} retry={retry} />
           </div>
         </>
       )}
     </div>
+  )
+}
+
+function pathInDiffProject(diff: DiffTarget, projectPath: string, path: string): string {
+  return diff.repoPath
+    ? (repoFileInProject(diff.repoPath, projectPath, path) ?? hostFilePath(diff.repoPath, path))
+    : path
+}
+
+/** A review reads the text of the selected revision, independently of the file editor's buffer. */
+function MarkdownSnapshot({
+  projectPath,
+  panel,
+  diff,
+  path,
+  before,
+  text,
+}: {
+  projectPath: string
+  panel?: string
+  diff: DiffTarget
+  path: string
+  before: boolean
+  text: string
+}) {
+  const { t } = useTranslation('files')
+  const sessionId = panel ? panelSession(panel) : null
+  const availability = useNoteSendAvailability(sessionId)
+  const working = diff.ref === null && !before
+  const previewRoot = diff.projectFile !== null ? projectPath : diff.repoPath
+  const previewPath = diff.projectFile ?? path
+  // Relative images are reads of the working tree; historical text cannot borrow those bytes.
+  const preview = useMemo(
+    () => (working && previewRoot ? { projectPath: previewRoot, path: previewPath } : null),
+    [previewPath, previewRoot, working],
+  )
+  const label = (before ? null : diff.projectFile) ?? pathInDiffProject(diff, projectPath, path)
+  return (
+    <RenderedMarkdown
+      viewKey={`${projectPath}\0${panel ?? ''}\0diff:${diffId(diff)}\0${before}`}
+      text={text}
+      preview={preview}
+      path={label}
+      sessionId={sessionId}
+      agent={null}
+      canComment={availability.canSend}
+      onComment={async (passage, note) => {
+        if (!sessionId) throw new Error(t('note.disabled.noSession'))
+        if (!availability.canSend) throw new Error(t('note.disabled.unavailable'))
+        const side = t(before ? 'diff.beforeSide' : 'diff.afterSide')
+        stageFileComment(sessionId, {
+          projectPath: working && diff.projectFile !== null ? projectPath : null,
+          path: label,
+          openPath: working ? (diff.projectFile ?? undefined) : undefined,
+          passage,
+          note,
+          context: diff.ref
+            ? t('diff.commentCommit', { side, ref: diff.ref })
+            : t('diff.commentWorkingTree', { side }),
+        })
+      }}
+    />
   )
 }
 
@@ -101,12 +229,16 @@ function Bar({
   counts,
   hunks = 0,
   scroller,
+  layout = !!scroller,
+  viewToggle,
 }: {
   projectPath: string
   diff: DiffTarget
   counts?: ReactNode
   hunks?: number
   scroller?: RefObject<HTMLDivElement | null>
+  layout?: boolean
+  viewToggle?: ReactNode
 }) {
   const { t } = useTranslation('files')
   // Where the last step went, among the runs of changed lines the diff draws.
@@ -118,7 +250,8 @@ function Bar({
     <PaneContext
       tools={
         <>
-          {scroller && <DiffStyleToggle />}
+          {viewToggle}
+          {layout && <DiffStyleToggle />}
           {scroller && hunks > 0 && (
             <span className="kp-doc__hunks">
               <span className="px-1.5 tabular">
@@ -173,9 +306,18 @@ function DiffStyleToggle() {
   )
 }
 
-function Body({ result, error }: DiffView) {
-  const { t } = useTranslation('files')
-  if (error && !result) return <Notice title={t('diff.failed')} description={error} />
+function Body({ result, error, retry }: DiffView & { retry?: () => void }) {
+  const { t } = useTranslation(['files', 'common'])
+  if (error && !result)
+    return (
+      <Notice title={t('diff.failed')} description={error}>
+        {retry && (
+          <Button variant="outline" size="xs" onClick={retry}>
+            {t('common:actions.retry')}
+          </Button>
+        )}
+      </Notice>
+    )
   if (!result) return <Lines />
   if (result.binary) {
     return <Notice title={t('preview.binaryTitle')} description={t('diff.binaryDescription')} />
@@ -191,32 +333,52 @@ function Changes({
   panel,
   diff,
   result,
+  fullFile,
+  viewToggle,
 }: {
   projectPath: string
   panel?: string
   diff: DiffTarget
   result: FileDiff
+  fullFile: boolean
+  viewToggle?: ReactNode
 }) {
   const { t } = useTranslation(['files', 'composer'])
   const bodyRef = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const floatingChat = usePreviewFloatingChat()
-  const fileDiff = useParsedDiff(result.path, result.oldText, result.newText ?? '')
-  const [selected, setSelected] = useState<SelectedLineRange | null>(null)
   const [lineAnchor, setLineAnchor] = useState<AnchorRect | null>(null)
   const [domSelection, setDomSelection] = useState<DiffDomSelection | null>(null)
-  const [miss, setMiss] = useState<MentionMiss | null>(null)
-
   const displayPath = diff.projectFile ?? diff.path
-
-  const onSelect = useCallback((range: SelectedLineRange | null) => {
-    setSelected(range)
-    if (range) setDomSelection(null)
-    setMiss(null)
-  }, [])
-  // Lines of a commit are not the file as it is now, so only the working tree's are mentioned.
+  const [selection, setSelection] = useState<{
+    result: FileDiff
+    range: SelectedLineRange
+  } | null>(null)
+  const selected = selection?.result === result ? selection.range : null
+  const [miss, setMiss] = useState<MentionMiss | null>(null)
+  const onSelect = useCallback(
+    (range: SelectedLineRange | null) => {
+      setSelection(range ? { result, range } : null)
+      if (range) setDomSelection(null)
+      setMiss(null)
+    },
+    [result],
+  )
+  const inProject = (path: string) => pathInDiffProject(diff, projectPath, path)
+  const comment = useDiffComment({
+    panel,
+    path: diff.projectFile ?? inProject(diff.path),
+    oldPath: diff.oldPath ? inProject(diff.oldPath) : null,
+    refName: diff.ref,
+    oldText: result.oldText,
+    newText: result.newText,
+    selected,
+    onClose: () => setSelection(null),
+  })
+  const fileDiff = useParsedDiff(result, comment.oldText, comment.newText ?? '')
+  // Lines at a commit or in a held comment snapshot may differ from the working file.
   const mentionable = diff.ref === null && diff.projectFile !== null
-  const lines = mentionable ? selectedLines(selected) : null
+  const lines = mentionable && comment.newText === result.newText ? selectedLines(selected) : null
 
   const lineContext = useMemo(
     () =>
@@ -249,11 +411,11 @@ function Changes({
     }
     measure()
     const el = scroller.current
-    el?.addEventListener('scroll', measure, { passive: true })
+    el?.addEventListener('scroll', measure, { capture: true, passive: true })
     window.addEventListener('resize', measure)
     return () => {
       cancelAnimationFrame(frame)
-      el?.removeEventListener('scroll', measure)
+      el?.removeEventListener('scroll', measure, true)
       window.removeEventListener('resize', measure)
     }
   }, [floatingChat.active, selected, fileDiff])
@@ -282,19 +444,19 @@ function Changes({
     }
     el.addEventListener('mouseup', refresh)
     el.addEventListener('keyup', refresh)
-    el.addEventListener('scroll', onScroll, { passive: true })
+    el.addEventListener('scroll', onScroll, { capture: true, passive: true })
     document.addEventListener('selectionchange', onSelectionChange)
     return () => {
       cancelAnimationFrame(frame)
       el.removeEventListener('mouseup', refresh)
       el.removeEventListener('keyup', refresh)
-      el.removeEventListener('scroll', onScroll)
+      el.removeEventListener('scroll', onScroll, true)
       document.removeEventListener('selectionchange', onSelectionChange)
     }
   }, [floatingChat.active, fileDiff, displayPath])
 
   const clearSelection = useCallback(() => {
-    setSelected(null)
+    setSelection(null)
     setLineAnchor(null)
     setDomSelection(null)
     window.getSelection()?.removeAllRanges()
@@ -348,8 +510,19 @@ function Changes({
     if (!lines || diff.projectFile === null) return
     const missed = mentionLines(projectPath, diff.projectFile, lines, panel)
     setMiss(missed)
-    if (!missed) setSelected(null)
+    if (!missed) setSelection(null)
   }
+  const code = (
+    <FilesDiff
+      fileDiff={fileDiff}
+      selected={selected}
+      onSelect={onSelect}
+      comments={comment.controls}
+      expandUnchanged={fullFile}
+    />
+  )
+  const scrollerClass =
+    'relative min-h-0 flex-1 overflow-y-auto overscroll-contain pb-9 outline-none'
 
   return (
     <>
@@ -357,7 +530,9 @@ function Changes({
         projectPath={projectPath}
         diff={diff}
         hunks={fileDiff.hunks.length}
-        scroller={scroller}
+        scroller={fullFile ? undefined : scroller}
+        layout
+        viewToggle={viewToggle}
         counts={
           <LineCounts
             insertions={fileDiff.hunks.reduce((sum, hunk) => sum + hunk.additionLines, 0)}
@@ -379,15 +554,26 @@ function Changes({
         }}
       >
         {/* Focusable, so a click on a line focuses it and Esc reaches the handler above. */}
-        <div
-          ref={scroller}
-          tabIndex={-1}
-          data-selectable=""
-          data-diff-scroller=""
-          className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain pb-9 outline-none"
-        >
-          <FilesDiff fileDiff={fileDiff} selected={selected} onSelect={onSelect} />
-        </div>
+        {fullFile ? (
+          <div
+            ref={scroller}
+            tabIndex={-1}
+            data-selectable=""
+            className="flex min-h-0 flex-1 flex-col"
+          >
+            <Virtualizer className={scrollerClass}>{code}</Virtualizer>
+          </div>
+        ) : (
+          <div
+            ref={scroller}
+            tabIndex={-1}
+            data-selectable=""
+            data-diff-scroller=""
+            className={scrollerClass}
+          >
+            {code}
+          </div>
+        )}
         {activeToolbar && (
           <PreviewSelectionToolbar
             rect={activeToolbar.rect}
@@ -408,11 +594,11 @@ function Changes({
                 ? t('diff.mentionLine', { line: lines[0] })
                 : t('diff.mentionLines', { start: lines[0], end: lines[1] })}
             </button>
-          ) : (
+          ) : selected === null ? (
             <span className="kp-doc__hint">
               {mentionable ? t('diff.selectHint') : t('diff.atCommit')}
             </span>
-          ))}
+          ) : null)}
       </div>
     </>
   )

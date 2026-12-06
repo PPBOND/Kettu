@@ -50,6 +50,7 @@ interface Known {
   name: string
   mimeType: string
   size: number
+  downloadVersion?: string
 }
 
 const files = new Map<string, Known>()
@@ -117,7 +118,13 @@ async function readPart(
       signal,
     )) as ReadResult
     if (read.kind !== 'granted') return { kind: read.kind === 'not_found' ? 'not_found' : 'failed' }
-    if (read.bytes.byteLength !== read.length) return { kind: 'failed' }
+    if (read.bytes.byteLength !== read.length || read.offset !== offset) return { kind: 'failed' }
+    if (
+      known.downloadVersion &&
+      (read.media.version !== known.downloadVersion || read.media.size !== known.size)
+    ) {
+      return { kind: 'failed' }
+    }
     known.size = read.media.size
     return {
       kind: 'granted',
@@ -190,7 +197,13 @@ async function grant(link: HostLink, params: MediaReadParams): Promise<MediaOpen
   const about = (await link.request('media.read', { ...params, length: 0 })) as ReadResult
   if (about.kind !== 'granted') return about
   const { media } = about
-  const token = remember({ params, name: media.name, mimeType: media.mimeType, size: media.size })
+  const token = remember({
+    params,
+    name: media.name,
+    mimeType: media.mimeType,
+    size: media.size,
+    ...(media.kind === 'download' && { downloadVersion: media.version }),
+  })
   const versionStamp = Math.trunc(media.mtimeMs ?? media.size)
   const shown: MediaGrant = {
     url: `${MEDIA_PATH}${token}/${encodeURIComponent(media.name)}?v=${versionStamp}`,
@@ -202,6 +215,7 @@ async function grant(link: HostLink, params: MediaReadParams): Promise<MediaOpen
     ...(media.width === undefined ? {} : { width: media.width }),
     ...(media.height === undefined ? {} : { height: media.height }),
   }
+  if (media.kind === 'download') return { kind: 'granted', grant: shown }
   const streamed = await worker
   // The worker plays any clip by ranges; a picture still decodes whole.
   const tooLarge = media.size > MAX_MEDIA_BYTES && (!streamed || media.kind === 'image')
@@ -268,7 +282,11 @@ export function mediaRequest(
   return link.request(method, params).then(async (result) => {
     const content = result as DeviceFileContent
     if (content.kind !== 'media') return content
-    const opened = await grant(link, { projectPath, path: content.path })
+    const opened = await grant(link, {
+      projectPath,
+      path: content.path,
+      ...(content.media.kind === 'download' && { download: true }),
+    })
     if (opened.kind !== 'granted') {
       return { kind: 'binary', path: content.path, size: content.media.size } satisfies FileContent
     }
@@ -336,6 +354,7 @@ export async function saveMedia(
       offset += part.length
       shown.update(offset, size)
     }
+    if (offset !== size) throw new Error('The file changed during the download')
     downloadFile(new Blob(parts, { type: known.mimeType }), known.name)
     return true
   } finally {

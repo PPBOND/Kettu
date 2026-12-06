@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangedFile, CommitDetails, FileDiff } from '@shared/git'
 import { BoundedMap } from '@renderer/lib/bounded-map'
 import { errorMessage, host } from '@renderer/lib/host'
-import { diffId, diffKey, useFilesStore } from '@renderer/stores/files'
+import { diffId, diffKey, reuseFileDiff, useFilesStore } from '@renderer/stores/files'
 import { useGitStore } from '@renderer/stores/git'
 
 export interface Loaded<T> {
@@ -69,7 +69,7 @@ export function loadFileDiff(
     path: file.path,
     oldPath: file.oldPath,
     ref: null,
-  })
+  }).then((result) => reuseFileDiff(cached?.value, result))
   const entry: CachedFileDiff = { revision, load }
   rememberFileDiff(key, entry)
   load.then(
@@ -124,7 +124,11 @@ export function useFileDiff(
     const force = forceNext.current
     forceNext.current = false
     loadFileDiff(projectPath, file, updatedAt, force).then(
-      (data) => live && setState({ data, error: null, key }),
+      (data) =>
+        live &&
+        setState((s) =>
+          s.key === key && s.data === data && s.error === null ? s : { data, error: null, key },
+        ),
       (error: unknown) =>
         live &&
         setState((s) => ({

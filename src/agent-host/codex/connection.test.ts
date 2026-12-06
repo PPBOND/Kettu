@@ -224,6 +224,25 @@ describe('the handshake', () => {
     expect(server.requests.some((r) => r.method.startsWith('account/login'))).toBe(false)
   })
 
+  it('reloads the external terminal login without restarting app-server', async () => {
+    const { connection, server, accounts } = await connect()
+    await until(() => accounts.length > 0)
+    expect(server.sent('account/read')).toEqual([{ refreshToken: false }])
+    server.on('account/read', (params) => {
+      expect(params).toEqual({ refreshToken: true })
+      return {
+        requiresOpenaiAuth: true,
+        account: { type: 'chatgpt', email: 'refreshed@example.com', planType: 'pro' },
+      }
+    })
+    await connection.reloadSignIn()
+    expect(accounts.at(-1)).toMatchObject({
+      kind: 'account',
+      email: 'refreshed@example.com',
+    })
+    expect(server.sent('initialize')).toHaveLength(1)
+  })
+
   it('signs out with codex logout, run with the agent environment', async () => {
     const runs: ProgramOptions[] = []
     const { connection, server } = await connect({
@@ -359,7 +378,8 @@ describe('sessions', () => {
 
   it('starts a thread with the default mode, the folder untrusted and Kettu’s MCP server', async () => {
     const { server, connection } = await connect()
-    const opened = await connection.newSession('/project', {
+    const project = path.resolve('/project')
+    const opened = await connection.newSession(project, {
       mcpServers: [
         {
           type: 'http',
@@ -373,12 +393,12 @@ describe('sessions', () => {
     })
     expect(opened.sessionId).toBe('thread-1')
     expect(server.sent('thread/start')[0]).toEqual({
-      cwd: '/project',
+      cwd: project,
       approvalPolicy: 'on-request',
       approvalsReviewer: 'auto_review',
       sandbox: 'workspace-write',
       config: {
-        projects: { '/project': { trust_level: 'untrusted' } },
+        projects: { [project]: { trust_level: 'untrusted' } },
         features: { default_mode_request_user_input: true, mcp_tool_list_changed: true },
         suppress_unstable_features_warning: true,
         thread_unload_delay_secs: 0,
@@ -1180,6 +1200,55 @@ describe('a turn', () => {
     ).toEqual(['started', 'ended', 'started', 'ended'])
   })
 
+  it('shows retry notices for the active turn without ending it or duplicating an attempt', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const t = threadTarget()
+    connection.register('thread-1', t.target)
+    const prompt = connection.prompt('thread-1', [{ type: 'text', text: 'go' }])
+    await until(() => server.sent('turn/start').length === 1)
+    const at = { threadId: 'thread-1', turnId: 'turn-1' }
+    server.notify('turn/started', { threadId: 'thread-1', turn: turn('turn-1') })
+
+    const capacity = {
+      ...at,
+      willRetry: true,
+      error: {
+        message: 'Reconnecting... 1/5',
+        codexErrorInfo: 'serverOverloaded',
+        additionalDetails:
+          'Selected model is at capacity. Retrying sampling request (1/5 in 341.9s).',
+      },
+    }
+    server.notify('error', { ...capacity, turnId: 'previous-turn' })
+    server.notify('error', capacity)
+    server.notify('error', capacity)
+    server.notify('error', {
+      ...at,
+      willRetry: true,
+      error: {
+        message: 'Too Many Requests',
+        codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } },
+        additionalDetails: 'Retry-After: 30\nAuthorization: Bearer example-secret-123',
+      },
+    })
+    await until(() => t.entries().filter((entry) => entry.kind === 'notice').length >= 2)
+    expect(t.entries().filter((entry) => entry.kind === 'notice')).toEqual([
+      expect.objectContaining({
+        severity: 'warning',
+        title: 'Reconnecting... 1/5',
+        description: capacity.error.additionalDetails,
+      }),
+      expect.objectContaining({
+        severity: 'warning',
+        title: 'Too Many Requests',
+        description: 'Retry-After: 30\nAuthorization: Bearer <redacted>\nHTTP 429',
+      }),
+    ])
+    server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-1', 'completed') })
+    await expect(prompt).resolves.toMatchObject({ stopReason: 'end_turn' })
+  })
+
   it('fails a turn Codex failed, with what it said, and asks for a sign-in on an expired one', async () => {
     const { server, connection } = await connect()
     await connection.newSession('/project')
@@ -1205,7 +1274,7 @@ describe('a turn', () => {
     })
     await expect(failed).rejects.toMatchObject({
       kind: 'agent_error',
-      message: 'Upgrade',
+      message: 'Quota exceeded\nUpgrade',
       data: { codexErrorInfo: 'usageLimitExceeded', message: 'Quota exceeded' },
     })
     const expired = connection.prompt('thread-1', [{ type: 'text', text: 'again' }])

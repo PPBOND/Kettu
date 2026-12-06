@@ -135,7 +135,8 @@ export const WORKFLOW_TOOLS: Tool[] = [
       'asked for a workflow to keep, the user sees a card that saves it to their library. A file ' +
       'with problems is refused with each problem and where it is; fix them and call again. ' +
       'Format: `format: 1`, `name`, `description`, optional `send_back_limit`, and `steps` in ' +
-      'order, the first being the start. A step has `id` (kebab-case), `name`, `prompt`, `by` ' +
+      'order. Optional `start` names one or more steps to start together; the default is the first. ' +
+      'A step has `id` (kebab-case), `name`, `prompt`, `by` ' +
       '(agent or you), `hand_in` (document, outcome or note), `outcomes` (each a `name` with `to` ' +
       'naming one step, several steps to run at once, or `end: done` / `end: dropped`), and ' +
       "optionally `you_review`, `hint`, `review_of`, `role` (a role of Kettu's, whose " +

@@ -558,11 +558,11 @@ async function readRaplDomains(
   const packages = new Map<string, RaplPackage>()
   await Promise.all(
     entries.map(async (entry) => {
-      const dir = path.join(root, entry)
+      const dir = path.posix.join(root, entry)
       const [nameText, energyText, maxText] = await Promise.all([
-        fs.readFile(path.join(dir, 'name'), 'utf8').catch(() => undefined),
-        fs.readFile(path.join(dir, 'energy_uj'), 'utf8').catch(() => undefined),
-        fs.readFile(path.join(dir, 'max_energy_range_uj'), 'utf8').catch(() => undefined),
+        fs.readFile(path.posix.join(dir, 'name'), 'utf8').catch(() => undefined),
+        fs.readFile(path.posix.join(dir, 'energy_uj'), 'utf8').catch(() => undefined),
+        fs.readFile(path.posix.join(dir, 'max_energy_range_uj'), 'utf8').catch(() => undefined),
       ])
       // Only include CPU package domains (exclude platform domains like `psys` to avoid double counting).
       const name = nameText?.trim()
@@ -947,6 +947,7 @@ export interface SystemReaderDeps {
   readMemory?: (platform: Platform) => Promise<MemoryReading>
   readSupplies?: () => Promise<PowerSupply[]>
   readRapl?: () => Promise<RaplSample | null>
+  readContainerLimits?: (platform: Platform) => Promise<ContainerLimits | null>
   readCommand?: (file: string, args: string[], timeoutMs?: number) => Promise<string>
   log(level: 'warn', message: string): void
 }
@@ -1039,7 +1040,9 @@ export class SystemReader {
   }
 
   private limits(): Promise<ContainerLimits | null> {
-    return (this.container ??= containerLimits(this.deps.platform))
+    return (this.container ??= (this.deps.readContainerLimits ?? containerLimits)(
+      this.deps.platform,
+    ))
   }
 
   /** A sample to measure the CPU from, the container's when it has a CPU limit. */

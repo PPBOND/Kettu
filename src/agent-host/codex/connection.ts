@@ -42,6 +42,7 @@ import {
 } from '../connection'
 import type { AgentTransport } from '../driver'
 import type { Env } from '../find-command'
+import { providerErrorMessage } from '../errors'
 import { t } from '../i18n'
 import { planMarkdown } from '../plan-revision'
 import {
@@ -507,6 +508,22 @@ interface Running {
   id: string
   usage: TokenUsageBreakdown | null
   error: TurnError | null
+  retryNotice?: string
+}
+
+function turnHttpStatus(info: TurnError['codexErrorInfo']): unknown {
+  return typeof info === 'object' && info !== null && !Array.isArray(info)
+    ? (Object.values(info)[0] as { httpStatusCode?: unknown } | undefined)?.httpStatusCode
+    : undefined
+}
+
+function retryNotice(error: TurnError | null | undefined) {
+  const status = turnHttpStatus(error?.codexErrorInfo ?? null)
+  const http = typeof status === 'number' ? `HTTP ${status}` : undefined
+  const message = providerErrorMessage(error?.message)
+  const details = providerErrorMessage(error?.additionalDetails)
+  const description = providerErrorMessage(details !== message ? details : undefined, http)
+  return message ? { message, description } : { message: description ?? t('codex.notice.retry') }
 }
 
 type ThreadEvent = 'turn' | 'active' | 'inactive'
@@ -828,10 +845,15 @@ export class CodexConnection implements AgentConnection {
     void this.refreshAccount()
   }
 
-  private async refreshAccount(): Promise<AgentAccount | null> {
+  async reloadSignIn(): Promise<void> {
+    // An external `codex login` replaces on-disk credentials. Ask app-server to reload them.
+    if (await this.refreshAccount(true)) this.modelsReadAt = null
+  }
+
+  private async refreshAccount(refreshToken = false): Promise<AgentAccount | null> {
     try {
       const account = mapAccount(
-        await this.call<GetAccountResponse>('account/read', { refreshToken: false }),
+        await this.call<GetAccountResponse>('account/read', { refreshToken }),
       )
       this.account = account
       this.hooks.account(account)
@@ -1946,12 +1968,20 @@ export class CodexConnection implements AgentConnection {
   }
 
   private turnError(params: Record<string, unknown>): void {
-    if (params.willRetry === true) return
     const threadId = typeof params.threadId === 'string' ? params.threadId : null
     const running = threadId ? this.threads.get(threadId)?.running : null
-    if (running && (!params.turnId || params.turnId === running.id)) {
-      running.error = params.error as TurnError
+    if (!threadId || !running || (params.turnId && params.turnId !== running.id)) return
+    const error = params.error as TurnError | null | undefined
+    if (params.willRetry === true) {
+      const notice = retryNotice(error)
+      const key = notice.message + '\n' + (notice.description ?? '')
+      if (running.retryNotice !== key) {
+        running.retryNotice = key
+        this.deliver(threadId, { method: 'warning', params: notice })
+      }
+      return
     }
+    running.error = error ?? null
   }
 
   private turnCompleted(threadId: string, turn: Turn): void {
@@ -2038,15 +2068,13 @@ export class CodexConnection implements AgentConnection {
 
   private turnFailure(error: TurnError | null): AgentRequestError {
     const info = error?.codexErrorInfo ?? null
-    const status =
-      typeof info === 'object' && info !== null && !Array.isArray(info)
-        ? (Object.values(info)[0] as { httpStatusCode?: unknown } | undefined)?.httpStatusCode
-        : undefined
-    const message = error?.message ?? t('codex.turnFailed')
+    const status = turnHttpStatus(info)
+    const message = providerErrorMessage(error?.message) ?? t('codex.turnFailed')
+    const detail = providerErrorMessage(error?.message, error?.additionalDetails) ?? message
     if (info === 'unauthorized' || status === 401) {
-      return new AgentRequestError('auth_required', message)
+      return new AgentRequestError('auth_required', detail)
     }
-    return new AgentRequestError('agent_error', error?.additionalDetails ?? message, null, {
+    return new AgentRequestError('agent_error', detail, null, {
       codexErrorInfo: info,
       ...(typeof status === 'number' ? { status } : {}),
       message,

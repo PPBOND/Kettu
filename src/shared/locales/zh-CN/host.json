@@ -543,6 +543,8 @@
       "terminal": "在终端里登录"
     },
     "sessionFolderMissing": "会话的文件夹 {{folder}} 不存在",
+    "retryIn": "{{delay}} 毫秒后重试",
+    "retryAttemptIn": "{{delay}} 毫秒后第 {{attempt}} 次重试，最多 {{total}} 次",
     "noSessionFlag": "这个智能体没有用来启动会话的参数"
   },
   "detect": {
@@ -1018,6 +1020,7 @@
     },
     "notice": {
       "rerouted": "Codex 从 {{from}} 换到了 {{to}}",
+      "retry": "模型响应中断，Codex 将自动重试。",
       "configWarning": "Codex 配置警告"
     },
     "command": {
@@ -1470,6 +1473,8 @@
     "toolGone": "现在在市场里找不到 {{name}}"
   },
   "tasks": {
+    "placementHostUnknown": "找不到工作流指定的电脑 {{host}}。",
+    "placementProjectRequired": "请在 {{host}} 上选择项目，或输入它的完整路径。",
     "notFound": "没有这个需求",
     "noStep": "这个需求里没有这一步",
     "cannotStep": "{{agent}} 不能做 工作流 的步骤",
@@ -1847,6 +1852,7 @@
     "sameTitle": "条目 {{id}} 已经用了这个标题。请更新那一条，不要再添加一条。"
   },
   "workflowFile": {
+    "invalidPlacement": "执行范围必须为分布式编排或单机。",
     "unknownField": "未知字段",
     "required": "必填",
     "mustBeText": "必须是文本",
@@ -1894,7 +1900,9 @@
     "backOne": "指回去的箭头只能指向一个步骤",
     "reviewSelf": "步骤不能审核自己",
     "reviewPerson": "“{{id}}”是由人完成的步骤",
-    "unreachable": "从第一个步骤出发永远到不了“{{id}}”",
+    "unreachable": "从任一起点出发都到不了“{{id}}”",
+    "startNeedsRoot": "起点“{{id}}”不能有指向它的前向连线",
+    "oneStart": "至少要指定一个起点",
     "noEnd": "没有任何结果会结束需求；请给一个结果写上 end: done 或 end: dropped",
     "noPathToEnd": "从“{{id}}”出发的任何路径都不会结束需求",
     "fileMapping": "文件必须是一个映射",

@@ -1,6 +1,7 @@
 // A comment on a passage goes as the passage in a Markdown blockquote with the comment after it.
 
 import { fileQuote } from '@renderer/features/files/file-quote'
+import type { DraftFileComment } from '../composer/drafts'
 import { QUOTE_LIMIT, quoteBlock } from './quote-block'
 
 export { QUOTE_LIMIT, quoteBlock }
@@ -8,12 +9,7 @@ export { QUOTE_LIMIT, quoteBlock }
 export interface QuotableComment {
   passage: string
   comment: string
-  file?: {
-    path: string
-    startLine: number
-    endLine: number
-    text: string
-  }
+  file?: Pick<DraftFileComment, 'path' | 'startLine' | 'endLine' | 'text' | 'prose' | 'context'>
 }
 
 /**
@@ -23,10 +19,13 @@ export interface QuotableComment {
 export function commentsMessage(comments: readonly QuotableComment[], text: string): string {
   if (comments.length === 0) return text
   const parts = comments.map((c) => {
-    const quoted = c.file
-      ? fileQuote(c.file.path, { lines: [c.file.startLine, c.file.endLine], text: c.file.text })
-      : quoteBlock(c.passage)
-    return `${quoted}\n\n${c.comment.trim()}`
+    if (!c.file) return `${quoteBlock(c.passage)}\n\n${c.comment.trim()}`
+    const { path, startLine, endLine, text, prose, context } = c.file
+    const lines: [number, number] | null =
+      startLine === null || endLine === null ? null : [startLine, endLine]
+    return [fileQuote(path, { lines, text, prose }), context, c.comment.trim()]
+      .filter(Boolean)
+      .join('\n\n')
   })
   if (text.trim()) parts.push(text.trim())
   return parts.join('\n\n')

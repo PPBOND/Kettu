@@ -149,6 +149,21 @@
       "inSync": "与 {{upstream}} 同步 · {{fetched}}"
     },
     "changes": {
+      "tree": "变更目录",
+      "backToList": "返回更改列表",
+      "turnPart": "第 {{index}} 处改动",
+      "context": {
+        "above": {
+          "expand": "展开上方代码",
+          "collapse": "折叠上方代码",
+          "more": "继续向上展开"
+        },
+        "below": {
+          "expand": "展开下方代码",
+          "collapse": "折叠下方代码",
+          "more": "继续向下展开"
+        }
+      },
       "emptyTitle": "没有更改",
       "emptyText": "你或智能体改动的文件会出现在这里，等待提交。",
       "conflicts": "冲突",
@@ -159,6 +174,7 @@
       "discardTicked": "放弃已勾选文件的更改",
       "openInFiles": "打开文件",
       "openDiffTab": "在标签页打开完整差异",
+      "previewMarkdown": "预览 {{name}}",
       "openFullDiff": "打开完整差异",
       "expandDiff": "展开 {{name}} 的差异",
       "collapseDiff": "收起 {{name}} 的差异",

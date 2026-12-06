@@ -605,23 +605,28 @@ export function sanitizeAnnotatedPayload(
     ariaHidden: typeof raw.ariaHidden === 'string' ? raw.ariaHidden : null,
   })
 
+  const selection =
+    !sensitive && typeof raw.selection === 'string'
+      ? raw.selection.trim().slice(0, BROWSER_ANNOTATION_LIMITS.selection)
+      : ''
   const attributes: BrowserElementAttributes = {}
   if (attrHref) attributes.href = attrHref
   if (attrAlt) attributes.alt = attrAlt
   if (attrPlaceholder) attributes.placeholder = attrPlaceholder
   if (attrTitle) attributes.title = attrTitle
   if (attrType) attributes.type = attrType
-  if (!sensitive && typeof rawAttrs.value === 'string') {
+  if (!sensitive && !selection && typeof rawAttrs.value === 'string') {
     const attrValue = truncateVisibleText(rawAttrs.value, BROWSER_ANNOTATION_LIMITS.value)
     if (attrValue) attributes.value = attrValue
   }
 
-  const text = sensitive
-    ? null
-    : truncateVisibleText(
-        typeof raw.text === 'string' ? raw.text : null,
-        BROWSER_ANNOTATION_LIMITS.text,
-      )
+  const text =
+    sensitive || selection
+      ? null
+      : truncateVisibleText(
+          typeof raw.text === 'string' ? raw.text : null,
+          BROWSER_ANNOTATION_LIMITS.text,
+        )
 
   const rawRect = isRecord(raw.rect) ? raw.rect : {}
   const rawViewport = isRecord(raw.viewport) ? raw.viewport : {}
@@ -636,6 +641,7 @@ export function sanitizeAnnotatedPayload(
     role,
     accessibleName,
     text,
+    ...(selection ? { selection } : {}),
     attributes,
     rect: {
       x: finiteInt(rawRect.x),
@@ -679,13 +685,41 @@ export function parseBindingMessage(
  * up completely when torn down or exited with Escape.
  */
 export function buildAnnotateInstallScript(token: string): string {
+  return buildAnnotationScript(token, null)
+}
+
+type ContextAnnotation =
+  | { kind: 'text'; selection: string }
+  | { kind: 'image'; x: number; y: number; src: string; length: number }
+
+/** Reads the native menu's current selection without installing annotation mode. */
+export function buildAnnotateSelectionScript(selection: string): string {
+  return buildAnnotationScript(null, {
+    kind: 'text',
+    selection: selection.trim().slice(0, BROWSER_ANNOTATION_LIMITS.selection),
+  })
+}
+
+/** Resolves the image under the native menu, including responsive and inline image sources. */
+export function buildAnnotateImageScript(x: number, y: number, src: string): string {
+  return buildAnnotationScript(null, {
+    kind: 'image',
+    x,
+    y,
+    src: src.slice(0, 2048),
+    length: src.length,
+  })
+}
+
+function buildAnnotationScript(token: string | null, target: ContextAnnotation | null): string {
   const tokenJson = JSON.stringify(token)
   const bindingJson = JSON.stringify(ANNOTATE_BINDING)
   const limitsJson = JSON.stringify(BROWSER_ANNOTATION_LIMITS)
   return `(() => {
   const GLOBAL = globalThis;
+  const CONTEXT_TARGET = ${JSON.stringify(target)};
   const CLEANUP_KEY = '__kettuAnnotateCleanup';
-  if (typeof GLOBAL[CLEANUP_KEY] === 'function') {
+  if (CONTEXT_TARGET === null && typeof GLOBAL[CLEANUP_KEY] === 'function') {
     try { GLOBAL[CLEANUP_KEY](); } catch {}
   }
 
@@ -705,6 +739,25 @@ export function buildAnnotateInstallScript(token: string): string {
 
   const rootEl = document.documentElement;
   if (!rootEl) return false;
+  if (CONTEXT_TARGET?.kind === 'text') {
+    const field = document.activeElement;
+    const picked = readSelection(field?.matches('input, textarea') ? field : null);
+    const normalize = (value) => value.replace(/\\s+/g, ' ').trim();
+    return picked && normalize(picked.excerpt) === normalize(CONTEXT_TARGET.selection)
+      ? extractElement(picked.el, picked.excerpt, picked.rect)
+      : null;
+  }
+  if (CONTEXT_TARGET?.kind === 'image') {
+    const { x, y, src, length } = CONTEXT_TARGET;
+    const matches = (image) => image && [image.currentSrc, image.src].some(
+      (value) => value?.length === length && value.startsWith(src)
+    );
+    const atPoint = elementAt(x, y)?.closest('img');
+    if (matches(atPoint)) return canSelectText(atPoint) ? extractElement(atPoint) : null;
+    const images = Array.from(document.images).filter(matches);
+    const image = images.length === 1 ? images[0] : null;
+    return canSelectText(image) ? extractElement(image) : null;
+  }
 
   const cursorStyle = document.createElement('style');
   cursorStyle.setAttribute(STYLE_ATTR, '1');
@@ -877,7 +930,8 @@ export function buildAnnotateInstallScript(token: string): string {
       isSensitiveHint(el.getAttribute('name')) ||
       isSensitiveHint(el.id || el.getAttribute('id')) ||
       isSensitiveHint(el.getAttribute('aria-label')) ||
-      isSensitiveHint(el.getAttribute('placeholder'))
+      isSensitiveHint(el.getAttribute('placeholder')) ||
+      isSensitiveHint(accessibleName(el))
     );
   }
 
@@ -962,7 +1016,7 @@ export function buildAnnotateInstallScript(token: string): string {
     return truncate(typeof el.innerText === 'string' ? el.innerText : el.textContent, LIMITS.text);
   }
 
-  function extractElement(el) {
+  function extractElement(el, selection = null, selectedRect = null) {
     const tag = el.tagName.toLowerCase();
     const domId = truncate(el.id || el.getAttribute('id'), LIMITS.domId);
     const role = truncate(el.getAttribute('role') || implicitRole(el), LIMITS.role);
@@ -986,7 +1040,7 @@ export function buildAnnotateInstallScript(token: string): string {
       const cleanType = truncate(String(rawType).toLowerCase(), LIMITS.tag);
       if (cleanType) attrs.type = cleanType;
     }
-    if (!sensitive && (tag === 'input' || tag === 'textarea' || tag === 'select')) {
+    if (!sensitive && !selection && (tag === 'input' || tag === 'textarea' || tag === 'select')) {
       let rawVal = '';
       if (tag === 'select' && el.selectedOptions && el.selectedOptions.length) {
         rawVal = Array.from(el.selectedOptions).map((o) => o.text || '').filter(Boolean).join(', ');
@@ -996,7 +1050,7 @@ export function buildAnnotateInstallScript(token: string): string {
       const cleanVal = truncate(rawVal, LIMITS.value);
       if (cleanVal) attrs.value = cleanVal;
     }
-    const r = el.getBoundingClientRect();
+    const r = selectedRect ?? el.getBoundingClientRect();
     return {
       url: location.href,
       pageTitle: truncate(document.title, LIMITS.pageTitle),
@@ -1005,7 +1059,8 @@ export function buildAnnotateInstallScript(token: string): string {
       domId,
       role,
       accessibleName: name,
-      text: sensitive ? null : extractVisibleText(el),
+      text: sensitive || selection ? null : extractVisibleText(el),
+      selection: sensitive ? null : selection,
       attributes: attrs,
       autocomplete: el.getAttribute('autocomplete') || undefined,
       inputName: el.getAttribute('name') || undefined,
@@ -1024,13 +1079,18 @@ export function buildAnnotateInstallScript(token: string): string {
     };
   }
 
-  function targetAt(x, y) {
+  function elementAt(x, y) {
     let el = document.elementFromPoint(x, y);
     while (el && el.shadowRoot && typeof el.shadowRoot.elementFromPoint === 'function') {
       const inner = el.shadowRoot.elementFromPoint(x, y);
       if (!inner || inner === el) break;
       el = inner;
     }
+    return el;
+  }
+
+  function targetAt(x, y) {
+    const el = elementAt(x, y);
     if (!el || el === host || el === rootEl || el === cursorStyle) return null;
     if (host.contains(el)) return null;
     return el;
@@ -1155,6 +1215,84 @@ export function buildAnnotateInstallScript(token: string): string {
     e.stopImmediatePropagation();
   }
 
+  let selectionStart = null;
+  let skipClick = false;
+
+  function onPointerButton(e) {
+    if (e.button !== 0) return;
+    if (e.type === 'pointerdown') skipClick = false;
+    // The compatibility mouse events drive Chromium's native text selection.
+    if (e.pointerType !== 'mouse') e.preventDefault();
+    e.stopImmediatePropagation();
+  }
+
+  function canSelectText(el) {
+    return el && !el.closest('[hidden], [aria-hidden="true"]') && !el.isContentEditable &&
+      !isSensitiveElement(el);
+  }
+
+  function onMouseDown(e) {
+    if (e.button !== 0) return;
+    selectionStart = null;
+    skipClick = false;
+    const el = targetAt(e.clientX, e.clientY);
+    const field = el && el.matches('input, textarea') ? el : null;
+    // A field wrapped in its label keeps text selection; the label's own text does not.
+    if (
+      !e.isTrusted ||
+      !canSelectText(el) ||
+      (!field && el.closest('button, select, label, summary'))
+    ) {
+      blockPointerAction(e);
+      return;
+    }
+    if (field && typeof field.selectionStart !== 'number') {
+      blockPointerAction(e);
+      return;
+    }
+    if (!field) window.getSelection()?.removeAllRanges();
+    selectionStart = { x: e.clientX, y: e.clientY, field };
+    e.stopImmediatePropagation();
+  }
+
+  function onMouseUp(e) {
+    if (e.button !== 0) return;
+    e.stopImmediatePropagation();
+    const start = selectionStart;
+    selectionStart = null;
+    if (!e.isTrusted || !start || Math.hypot(e.clientX - start.x, e.clientY - start.y) < 4) return;
+    const picked = readSelection(start.field);
+    if (!picked) return;
+    skipClick = true;
+    flashPicked(picked.el);
+    send({ token: TOKEN, type: 'pick', element: extractElement(picked.el, picked.excerpt, picked.rect) });
+  }
+
+  function readSelection(field) {
+    let el;
+    let text;
+    let rect = null;
+    if (field) {
+      if (!field.isConnected || typeof field.selectionStart !== 'number') return null;
+      el = field;
+      text = field.value.slice(field.selectionStart, field.selectionEnd);
+    } else {
+      const selection = window.getSelection();
+      if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
+      const range = selection.getRangeAt(0);
+      const { startContainer, endContainer, commonAncestorContainer } = range;
+      const elementOf = (node) => node.nodeType === 1 ? node : node.parentElement;
+      if (!canSelectText(elementOf(startContainer)) || !canSelectText(elementOf(endContainer))) {
+        return null;
+      }
+      el = elementOf(commonAncestorContainer);
+      text = selection.toString();
+      rect = range.getBoundingClientRect();
+    }
+    const excerpt = text.trim().slice(0, LIMITS.selection);
+    return excerpt && canSelectText(el) ? { el, excerpt, rect } : null;
+  }
+
   function onSubmit(e) {
     e.preventDefault();
     e.stopPropagation();
@@ -1166,7 +1304,10 @@ export function buildAnnotateInstallScript(token: string): string {
     e.preventDefault();
     e.stopPropagation();
     e.stopImmediatePropagation();
-    const el = targetAt(e.clientX, e.clientY) || hovered;
+    if (skipClick || !e.isTrusted) return;
+    const el = e.detail === 0 && e.target instanceof Element
+      ? e.target
+      : targetAt(e.clientX, e.clientY) || hovered;
     if (!el) return;
     flashPicked(el);
     send({ token: TOKEN, type: 'pick', element: extractElement(el) });
@@ -1182,10 +1323,11 @@ export function buildAnnotateInstallScript(token: string): string {
   }
 
   window.addEventListener('pointermove', onPointerMove, true);
-  window.addEventListener('pointerdown', blockPointerAction, true);
-  window.addEventListener('pointerup', blockPointerAction, true);
-  window.addEventListener('mousedown', blockPointerAction, true);
-  window.addEventListener('mouseup', blockPointerAction, true);
+  window.addEventListener('pointerdown', onPointerButton, true);
+  window.addEventListener('pointerup', onPointerButton, true);
+  window.addEventListener('mousedown', onMouseDown, true);
+  window.addEventListener('mouseup', onMouseUp, true);
+  window.addEventListener('dragstart', onSubmit, true);
   window.addEventListener('auxclick', blockPointerAction, true);
   window.addEventListener('click', onClick, true);
   window.addEventListener('submit', onSubmit, true);
@@ -1203,10 +1345,11 @@ export function buildAnnotateInstallScript(token: string): string {
     clearTimeout(flashTimer);
     clearTimeout(flashHideTimer);
     window.removeEventListener('pointermove', onPointerMove, true);
-    window.removeEventListener('pointerdown', blockPointerAction, true);
-    window.removeEventListener('pointerup', blockPointerAction, true);
-    window.removeEventListener('mousedown', blockPointerAction, true);
-    window.removeEventListener('mouseup', blockPointerAction, true);
+    window.removeEventListener('pointerdown', onPointerButton, true);
+    window.removeEventListener('pointerup', onPointerButton, true);
+    window.removeEventListener('mousedown', onMouseDown, true);
+    window.removeEventListener('mouseup', onMouseUp, true);
+    window.removeEventListener('dragstart', onSubmit, true);
     window.removeEventListener('auxclick', blockPointerAction, true);
     window.removeEventListener('click', onClick, true);
     window.removeEventListener('submit', onSubmit, true);

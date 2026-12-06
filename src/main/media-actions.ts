@@ -30,6 +30,7 @@ const MIME_TYPE = /^(?:image|audio|video)\/[\w.+-]{1,100}$/
 const NAME_MAX_CHARS = 255
 
 const EXTENSIONS: Record<MediaType, string> = {
+  'application/octet-stream': 'bin',
   'image/png': 'png',
   'image/jpeg': 'jpg',
   'image/gif': 'gif',

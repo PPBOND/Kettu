@@ -14,7 +14,7 @@ import {
 } from 'electron'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import { addressKey, parseDirectAddress } from '@shared/remote/address'
-import { DEVICE_ID } from '@shared/remote/device'
+import { DEVICE_ID, isDeviceProjectAccess } from '@shared/remote/device'
 import {
   accountComputers,
   attachClientKinds,
@@ -74,7 +74,7 @@ import type {
   ReportPrepareResult,
   UnsavedFile,
 } from '@shared/ipc'
-import type { ReleaseNotesRequestOptions } from '@shared/updates'
+import type { UpdateStatus } from '@shared/updates'
 import { parseReportRequest, type PreparedReport } from '@shared/report'
 import { isHarnessId, type HarnessId } from '@shared/thread'
 import { isTraySwitch, isTraySwitchAction, isTrayTarget, isTrayWidgetList } from '@shared/tray'
@@ -142,7 +142,6 @@ import { exportConversationFile } from './conversation-export'
 import { exportUsageFile } from './usage-export'
 import { exportBotFile } from './bot-export'
 import type { ThemeStore } from './themes'
-import type { Updater } from './updater'
 import { isComputerOverlay, isDevToolsContents, isOverlay, isPanel } from './window'
 
 const log = createLogger('ipc')
@@ -178,7 +177,6 @@ export interface IpcDeps {
   hostsStatus(): HostsStatus
   /** The computer's model, read once per run. */
   computerModel(): Promise<string>
-  updater: Updater
   quit: QuitFlow
   reports: Reports
   island: Pick<IslandBridge, 'state' | 'retry'>
@@ -291,18 +289,6 @@ function on<C extends keyof IpcSendContract>(
 function harnessId(value: unknown): HarnessId {
   if (!isHarnessId(value)) throw new Error(`Unknown harness "${String(value)}"`)
   return value
-}
-
-function releaseNotesOptions(value: unknown): ReleaseNotesRequestOptions | undefined {
-  if (value === undefined || value === null) return undefined
-  if (typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error('Release notes options must be an object')
-  }
-  const revalidate = (value as { revalidate?: unknown }).revalidate
-  if (revalidate !== undefined && typeof revalidate !== 'boolean') {
-    throw new Error('Release notes "revalidate" must be a boolean')
-  }
-  return revalidate ? { revalidate: true } : undefined
 }
 
 const SESSION_ID_MAX_CHARS = 256
@@ -659,7 +645,6 @@ export function registerIpcHandlers({
   remoteStatus,
   hostsStatus,
   computerModel,
-  updater,
   quit,
   reports,
   island,
@@ -940,23 +925,29 @@ export function registerIpcHandlers({
   handle('island:retry', 0, () => island.retry())
   registerNativePluginIpc(handle, nativePlugins)
 
-  handle('update:get-status', 0, () => updater.getStatus())
-  handle('update:check', 0, () => updater.check())
-  handle('update:download', 0, () => updater.download())
-  handle('update:cancel', 0, () => {
-    updater.cancel()
+  const updateStatus = (): UpdateStatus => ({
+    state: { kind: 'off', reason: 'unsupported' },
+    mode: 'install',
+    readOnly: false,
+    current: app.getVersion(),
+    updatedFrom: null,
+    dismissed: null,
+    restartWhenIdle: null,
   })
-  handle('update:restart', 0, () => {
-    updater.restart()
-  })
+  const updatesUnavailable = (): never => {
+    throw new Error(t('hostAdmin.noUpdates'))
+  }
+  handle('update:get-status', 0, updateStatus)
+  handle('update:check', 0, updateStatus)
+  handle('update:download', 0, updatesUnavailable)
+  handle('update:cancel', 0, updatesUnavailable)
+  handle('update:restart', 0, updatesUnavailable)
   handle('update:running-work', 0, () => quit.runningWork())
-  handle('update:restart-confirmed', 0, () => updater.restartConfirmed())
-  handle('update:restart-when-idle', 0, () => updater.restartWhenIdle())
-  handle('update:cancel-restart-when-idle', 0, () => updater.cancelRestartWhenIdle())
-  handle('update:dismiss', 0, () => updater.dismiss())
-  handle('update:release-notes', 2, (_, version, options) =>
-    updater.releaseNotes(version, releaseNotesOptions(options)),
-  )
+  handle('update:restart-confirmed', 0, updatesUnavailable)
+  handle('update:restart-when-idle', 0, updatesUnavailable)
+  handle('update:cancel-restart-when-idle', 0, updatesUnavailable)
+  handle('update:dismiss', 0, updatesUnavailable)
+  handle('update:release-notes', 2, updatesUnavailable)
 
   handle('agent-host:restart', 0, () => {
     agentHost.restart()
@@ -1116,10 +1107,12 @@ export function registerIpcHandlers({
     codeOwners.delete(owned)
     remoteHost.closePairing(owned)
   })
-  handle('remote:pair-answer', 3, ({ event }, codeId, add, name) => {
+  handle('remote:pair-answer', 4, ({ event }, codeId, add, name, access) => {
     if (typeof add !== 'boolean') throw new Error('"remote:pair-answer" takes whether to add')
+    if (access !== undefined && !isDeviceProjectAccess(access))
+      throw new Error('Invalid device access')
     const owned = ownCode(event.sender, codeId)
-    if (owned !== null) remoteHost.answerPairing(owned, add, add ? deviceName(name) : '')
+    if (owned !== null) remoteHost.answerPairing(owned, add, add ? deviceName(name) : '', access)
   })
   handle('remote:short-code-create', 2, async (_, value, expiresAt) => {
     if (!settings.get().cloud.enabled) return null
@@ -1172,6 +1165,10 @@ export function registerIpcHandlers({
   handle('remote:rename-device', 2, async (_, id, name) =>
     (await remoteHost.renameDevice(deviceIdArg(id), deviceName(name))) ? null : 'not_renamed',
   )
+  handle('remote:device-project-access', 2, async (_, id, access) => {
+    if (!isDeviceProjectAccess(access)) throw new Error('Invalid device access')
+    return (await remoteHost.setDeviceProjectAccess(deviceIdArg(id), access)) ? null : 'not_changed'
+  })
   handle('remote:remove-device', 1, async (_, id) =>
     (await remoteHost.removeDevice(deviceIdArg(id))) ? null : 'not_removed',
   )

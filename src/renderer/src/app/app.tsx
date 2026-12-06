@@ -33,8 +33,6 @@ import { useMobilePanelSwipe } from '@renderer/features/shell/use-mobile-swipe'
 import { QuitConfirm } from '@renderer/features/updates/quit-confirm'
 import { CommandConfirmDialog } from '@renderer/features/updates/command-confirm'
 import { useInstallWindow } from '@renderer/features/settings/harness-install'
-import { ReleaseNotesDialog } from '@renderer/features/updates/release-notes-dialog'
-import { UpdateDialog } from '@renderer/features/updates/update-dialog'
 import { useAccountShell } from '@renderer/features/account/account-row'
 import { SidebarList, SidebarNotices } from '@renderer/features/sidebar/app-sidebar'
 import { SidebarHeadActions } from '@renderer/features/sidebar/sidebar-head-actions'
@@ -64,6 +62,7 @@ import { usePathRequest } from '@renderer/web/host-path-request'
 import { useKeyboardShortcuts } from './shortcuts'
 import { useAttentionNotices } from './attention-notices'
 import { useActionLog, useAppCommands } from './commands'
+import { ScreenshotSelection } from './screenshot-selection'
 import { QuitHint } from './quit-hint'
 
 const SettingsPage = lazy(() => import('@renderer/features/settings/settings-page'))
@@ -95,7 +94,8 @@ export function App() {
   const [pathPicker, setPathPicker] = useState(false)
   if (pathAsked && !pathPicker) setPathPicker(true)
   useKeyboardShortcuts()
-  useAppCommands()
+  const [screenshotOpen, setScreenshotOpen] = useState(false)
+  useAppCommands(setScreenshotOpen)
   useAttentionNotices()
   useActionLog()
   useReportNotices()
@@ -141,8 +141,6 @@ export function App() {
         </AnimatePresence>
         <LaunchCover />
         <QuitConfirm />
-        <UpdateDialog />
-        <ReleaseNotesDialog />
         <CommandConfirmDialog />
         {installMounted && (
           <Suspense fallback={null}>
@@ -175,6 +173,9 @@ export function App() {
         <BoardDragOverlay />
         <FileDragOverlay />
         <Toaster />
+        {screenshotOpen && !isWeb && (
+          <ScreenshotSelection onClose={() => setScreenshotOpen(false)} />
+        )}
         <QuitHint />
       </div>
     </TooltipProvider>
