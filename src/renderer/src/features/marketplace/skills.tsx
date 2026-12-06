@@ -255,12 +255,11 @@ function SkillFilesPreview({ id, kind }: { id: string; kind: 'installed' | 'buil
 function BuiltinSkillListing({ name, back }: { name: string; back: () => void }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const disabledList = scope.useSettingsStore(
-    (s) => s.settings.marketplace.disabledBuiltinSkills ?? [],
+  const enabled = scope.useSettingsStore(
+    (s) => !s.settings.marketplace.disabledBuiltinSkills?.includes(name),
   )
   const builtIns = scope.useMarketplaceStore((s) => s.skills?.builtIn) ?? []
   const item = builtIns.find((s) => s.name === name) ?? null
-  const enabled = !disabledList.includes(name)
   const allAgents = useChoosableAgents()
 
   return (
