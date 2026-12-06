@@ -101,6 +101,31 @@ const CODEX_OPTIONS: AgentOptions = {
 }
 
 describe('workflow host-agents option conversion', () => {
+  it('round-trips explicit Fast, Standard, and named speed tiers without inheriting a stale tier', () => {
+    const base = { model: 'gpt-5-codex', reasoning_effort: 'high' }
+    const speeds: Record<string, string | boolean>[] = [
+      { 'fast-mode': true },
+      { 'fast-mode': false },
+      { 'service-tier': 'priority' },
+    ]
+    for (const speed of speeds) {
+      const values = { ...base, ...speed }
+      expect(optionsOfPick(null, pickOfOptions(null, 'codex', values))).toEqual(values)
+    }
+    expect(
+      mergeWorkflowOptions(null, 'codex', { ...base, 'fast-mode': true }, { model: 'other' }),
+    ).toEqual({ model: 'other' })
+  })
+
+  it('round-trips Claude Code Fast mode, whose option id is fast', () => {
+    for (const fast of [true, false]) {
+      const values = { model: 'opus', effort: 'high', fast }
+      const pick = pickOfOptions(null, 'claude-code', values)
+      expect(pick.speed).toEqual({ id: 'fast', value: fast })
+      expect(optionsOfPick(null, pick)).toEqual(values)
+    }
+  })
+
   it('preserves explicit model and effort even before agent options are cached', () => {
     expect(pickOfOptions(null, 'claude-code', { model: 'opus', effort: 'high' })).toEqual({
       agentId: 'claude-code',

@@ -378,7 +378,8 @@ describe('sessions', () => {
 
   it('starts a thread with the default mode, the folder untrusted and Kettu’s MCP server', async () => {
     const { server, connection } = await connect()
-    const opened = await connection.newSession('/project', {
+    const project = path.resolve('/project')
+    const opened = await connection.newSession(project, {
       mcpServers: [
         {
           type: 'http',
@@ -392,12 +393,12 @@ describe('sessions', () => {
     })
     expect(opened.sessionId).toBe('thread-1')
     expect(server.sent('thread/start')[0]).toEqual({
-      cwd: '/project',
+      cwd: project,
       approvalPolicy: 'on-request',
       approvalsReviewer: 'auto_review',
       sandbox: 'workspace-write',
       config: {
-        projects: { '/project': { trust_level: 'untrusted' } },
+        projects: { [project]: { trust_level: 'untrusted' } },
         features: { default_mode_request_user_input: true, mcp_tool_list_changed: true },
         suppress_unstable_features_warning: true,
         thread_unload_delay_secs: 0,
@@ -1226,22 +1227,22 @@ describe('a turn', () => {
       ...at,
       willRetry: true,
       error: {
-        message: 'Reconnecting... 2/5',
+        message: 'Too Many Requests',
         codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } },
-        additionalDetails: null,
+        additionalDetails: 'Retry-After: 30\nAuthorization: Bearer example-secret-123',
       },
     })
     await until(() => t.entries().filter((entry) => entry.kind === 'notice').length >= 2)
     expect(t.entries().filter((entry) => entry.kind === 'notice')).toEqual([
       expect.objectContaining({
         severity: 'warning',
-        title: 'The model is at capacity. Codex will retry automatically.',
-        description: 'Retry 1 of 5 in about 342 seconds',
+        title: 'Reconnecting... 1/5',
+        description: capacity.error.additionalDetails,
       }),
       expect.objectContaining({
         severity: 'warning',
-        title: 'The model request was rate limited (429). Codex will retry automatically.',
-        description: 'Retry 2 of 5',
+        title: 'Too Many Requests',
+        description: 'Retry-After: 30\nAuthorization: Bearer <redacted>\nHTTP 429',
       }),
     ])
     server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-1', 'completed') })
@@ -1273,7 +1274,7 @@ describe('a turn', () => {
     })
     await expect(failed).rejects.toMatchObject({
       kind: 'agent_error',
-      message: 'Upgrade',
+      message: 'Quota exceeded\nUpgrade',
       data: { codexErrorInfo: 'usageLimitExceeded', message: 'Quota exceeded' },
     })
     const expired = connection.prompt('thread-1', [{ type: 'text', text: 'again' }])

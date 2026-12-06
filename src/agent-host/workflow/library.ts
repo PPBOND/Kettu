@@ -516,6 +516,7 @@ export class WorkflowLibrary {
       delete record.changedHash
       delete record.changedAt
     }
+    if (params.pins && saved.workflow) this.data.pins[id] = structuredClone(params.pins)
     this.save()
     this.deps.changed?.()
     const entry = this.entryOf(saved, record.source)
@@ -642,18 +643,20 @@ export class WorkflowLibrary {
   async create(
     text: string,
     by: { sessionId: string; agentId: AgentId },
+    pins?: Record<string, StepPick>,
   ): Promise<WorkflowEntry | { problems: WorkflowProblem[] }> {
     const read = parseWorkflow(text)
     if (!read.workflow) return { problems: read.problems }
     const tools = toolProblems(read.workflow, this.deps.knownTools())
     if (tools.length > 0) return { problems: tools }
-    return this.write(text, 'agent', { kind: 'agent', ...by })
+    return this.write(text, 'agent', { kind: 'agent', ...by }, pins)
   }
 
   private async write(
     text: string,
     source: WorkflowSource,
     origin: WorkflowOrigin,
+    pins?: Record<string, StepPick>,
   ): Promise<WorkflowEntry> {
     if (Buffer.byteLength(text, 'utf8') > WORKFLOW_FILE_BYTES)
       throw invalidParams(t('workflow.tooLarge'))
@@ -669,6 +672,7 @@ export class WorkflowLibrary {
     await mkdir(this.deps.dir, { recursive: true })
     await writeFileAtomic(this.fileOf(id), text)
     this.data.entries[id] = { source, origin, addedAt: this.now(), approved: null }
+    if (pins) this.data.pins[id] = structuredClone(pins)
     this.save()
     this.deps.changed?.()
     return (await this.read(id)).entry

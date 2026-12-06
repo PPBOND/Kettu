@@ -11,21 +11,22 @@ import {
   Delete02Icon,
   FlowIcon,
   MinusSignIcon,
+  PinIcon,
   PlayIcon,
   Shield01Icon,
   SparklesIcon,
   Tick02Icon,
-  UndoIcon,
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useDefaultLayout } from 'react-resizable-panels'
-import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import {
-  DEFAULT_SEND_BACK_LIMIT,
-  WORKFLOW_FORMAT,
+  MAX_WORKFLOW_STEPS,
+  DEFAULT_WORKFLOW_PLACEMENT,
   isLocalHostAlias,
+  workflowStartIds,
   type HandIn,
+  type StepPick,
   type WireWorkflowEntry,
   type WorkflowProblem,
 } from '@shared/workflow'
@@ -33,6 +34,7 @@ import { startNewSession } from '@renderer/app/actions'
 import { canShow } from '@renderer/app/history'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Button } from '@renderer/components/ui/button'
+import { Dialog, DialogContent, DialogTitle } from '@renderer/components/ui/dialog'
 import {
   ResizableHandle,
   ResizablePanel,
@@ -41,222 +43,59 @@ import {
 import { Switch } from '@renderer/components/ui/switch'
 import { toast } from '@renderer/components/ui/toast'
 import { chooseWorkflowSelection } from '@renderer/features/session/new-session/workflow-choice'
+import { StepOverrideBar } from '@renderer/features/session/new-session/workflow-launch-card'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useNarrowWindow } from '@renderer/features/shell/narrow'
 import { SHEET, SHEET_PANEL } from '@renderer/features/shell/sheet'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
+import {
+  headOf,
+  intoJoin,
+  layoutFlow,
+  pathOf,
+  type FlowMetrics,
+} from '@renderer/features/tasks/flow-layout'
 import { errorMessage, hostAt } from '@renderer/lib/host'
+import { hostOfPath } from '@renderer/lib/host-paths'
 import { layoutStorage } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
-import { agentsOn, usableAgents, useAgentsStore } from '@renderer/stores/agents'
+import { agentName, agentsOn, usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import { useHostDefaultAgent } from '@renderer/stores/host-scope'
 import { useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
 import { activeProjects, useProjectsStore } from '@renderer/stores/projects'
 import { goBack, openNewSession, openWorkflowEditor } from '@renderer/stores/view'
 import { useWorkflowsStore } from '@renderer/stores/workflows'
+import {
+  appendEditorStep,
+  canMoveEditorStep,
+  defaultDraft,
+  done,
+  parallelHandoff,
+  parallelNeedsJoin,
+  parseYamlToDraft,
+  patchEditorStep,
+  removeEditorStep,
+  serializeDraftToYaml,
+  workflowForCanvas,
+  type EditorDraft,
+  type EditorStep,
+} from './workflow-editor-model'
+import { WorkflowOutcomes } from './workflow-outcomes'
+import { WorkflowPlacementFields, WorkflowTargetFields } from './workflow-placement'
 
-interface EditorStep {
-  id: string
-  name: string
-  prompt: string
-  by: 'agent' | 'you'
-  handIn: HandIn
-  youReview: boolean
-  hint: string
-  reviewOf: string[]
-  host: string
-  project: string
-  backTo: string | null
-  backLimit: number
-}
-
-interface EditorDraft {
-  name: string
-  description: string
-  sendBackLimit: number
-  steps: EditorStep[]
-}
-
-function defaultDraft(): EditorDraft {
-  return {
-    name: 'Feature Delivery Flow',
-    description: 'Plan the interface, implement and verify, then review before shipping.',
-    sendBackLimit: DEFAULT_SEND_BACK_LIMIT,
-    steps: [
-      {
-        id: 'plan',
-        name: 'Design & Contract',
-        prompt: 'Analyze the codebase and write a concise implementation plan document.',
-        by: 'agent',
-        handIn: 'document',
-        youReview: true,
-        hint: 'Architecture and scope decisions; prefer a strong reasoning model.',
-        reviewOf: [],
-        host: '',
-        project: '',
-        backTo: null,
-        backLimit: 3,
-      },
-      {
-        id: 'implement',
-        name: 'Implement & Test',
-        prompt: 'Implement the approved plan cleanly and run unit/type checks.',
-        by: 'agent',
-        handIn: 'note',
-        youReview: false,
-        hint: 'Standard implementation and verification; a balanced model works well.',
-        reviewOf: [],
-        host: '',
-        project: '',
-        backTo: null,
-        backLimit: 3,
-      },
-      {
-        id: 'review',
-        name: 'Cross Code Review',
-        prompt:
-          'Review the diff for regressions, edge cases and tests; send back if issues remain.',
-        by: 'agent',
-        handIn: 'outcome',
-        youReview: false,
-        hint: 'Cross-check with a different model or agent than the implementer.',
-        reviewOf: ['implement'],
-        host: '',
-        project: '',
-        backTo: 'implement',
-        backLimit: 3,
-      },
-    ],
-  }
-}
-
-function serializeDraftToYaml(draft: EditorDraft): string {
-  const steps = draft.steps.map((step, index) => {
-    const next = draft.steps[index + 1]
-    const outcomes: Record<string, unknown>[] = []
-    if (next) {
-      outcomes.push({ name: 'Done', to: next.id })
-    } else {
-      outcomes.push({ name: 'Done', end: 'done' })
-    }
-    if (step.backTo && draft.steps.some((s) => s.id === step.backTo)) {
-      outcomes.push({
-        name: 'Needs changes',
-        to: step.backTo,
-        ...(step.backLimit !== draft.sendBackLimit ? { limit: step.backLimit } : {}),
-      })
-    }
-    const obj: Record<string, unknown> = {
-      id: step.id,
-      name: step.name,
-      prompt: step.prompt,
-    }
-    if (step.by === 'you') obj.by = 'you'
-    if (step.handIn !== 'note') obj.hand_in = step.handIn
-    if (step.youReview && step.by !== 'you') obj.you_review = true
-    if (step.by !== 'you' && step.hint.trim()) obj.hint = step.hint.trim()
-    if (step.by !== 'you' && step.reviewOf.length > 0) obj.review_of = step.reviewOf
-    if (step.by !== 'you' && step.host.trim() && !isLocalHostAlias(step.host)) {
-      obj.host = step.host.trim()
-      if (step.project.trim()) obj.project = step.project.trim()
-    }
-    obj.outcomes = outcomes
-    return obj
-  })
-
-  const doc: Record<string, unknown> = {
-    format: WORKFLOW_FORMAT,
-    name: draft.name.trim() || 'Untitled Workflow',
-    ...(draft.description.trim() ? { description: draft.description.trim() } : {}),
-    ...(draft.sendBackLimit !== DEFAULT_SEND_BACK_LIMIT
-      ? { send_back_limit: draft.sendBackLimit }
-      : {}),
-    steps,
-  }
-  return stringifyYaml(doc, { lineWidth: 100 })
-}
-
-function parseYamlToDraft(raw: string): { draft: EditorDraft | null; error: string | null } {
-  try {
-    const parsed = parseYaml(raw) as Record<string, unknown> | null
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { draft: null, error: 'YAML root must be an object' }
-    }
-    const rawSteps = Array.isArray(parsed.steps) ? parsed.steps : []
-    const sendBackLimit =
-      typeof parsed.send_back_limit === 'number' && parsed.send_back_limit >= 1
-        ? parsed.send_back_limit
-        : DEFAULT_SEND_BACK_LIMIT
-    const stepIds = rawSteps
-      .map((item) =>
-        item && typeof item === 'object' && typeof (item as Record<string, unknown>).id === 'string'
-          ? String((item as Record<string, unknown>).id)
-          : '',
-      )
-      .filter(Boolean)
-
-    const steps: EditorStep[] = rawSteps.map((item, idx) => {
-      const obj = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
-      const id = typeof obj.id === 'string' ? obj.id : `step-${idx + 1}`
-      const outcomes = Array.isArray(obj.outcomes) ? obj.outcomes : []
-      let backTo: string | null = null
-      let backLimit = sendBackLimit
-      for (const out of outcomes) {
-        if (!out || typeof out !== 'object') continue
-        const o = out as Record<string, unknown>
-        const targets = Array.isArray(o.to)
-          ? o.to.filter((t): t is string => typeof t === 'string')
-          : typeof o.to === 'string'
-            ? [o.to]
-            : []
-        const backTarget = targets.find((t) => {
-          const targetIdx = stepIds.indexOf(t)
-          return targetIdx !== -1 && targetIdx <= idx
-        })
-        if (backTarget) {
-          backTo = backTarget
-          if (typeof o.limit === 'number' && o.limit >= 1) backLimit = o.limit
-          break
-        }
-      }
-      const rawHandIn = obj.hand_in
-      const handIn: HandIn =
-        rawHandIn === 'document' || rawHandIn === 'outcome' || rawHandIn === 'note'
-          ? rawHandIn
-          : 'note'
-      const rawReviewOf = Array.isArray(obj.review_of)
-        ? obj.review_of.filter((v): v is string => typeof v === 'string')
-        : typeof obj.review_of === 'string'
-          ? [obj.review_of]
-          : []
-      return {
-        id,
-        name: typeof obj.name === 'string' ? obj.name : id,
-        prompt: typeof obj.prompt === 'string' ? obj.prompt : '',
-        by: obj.by === 'you' ? 'you' : 'agent',
-        handIn,
-        youReview: obj.you_review === true,
-        hint: typeof obj.hint === 'string' ? obj.hint : '',
-        reviewOf: rawReviewOf,
-        host: typeof obj.host === 'string' && !isLocalHostAlias(obj.host) ? obj.host : '',
-        project: typeof obj.project === 'string' ? obj.project : '',
-        backTo,
-        backLimit,
-      }
-    })
-
-    return {
-      draft: {
-        name: typeof parsed.name === 'string' ? parsed.name : '',
-        description: typeof parsed.description === 'string' ? parsed.description : '',
-        sendBackLimit,
-        steps: steps.length > 0 ? steps : defaultDraft().steps,
-      },
-      error: null,
-    }
-  } catch (error) {
-    return { draft: null, error: errorMessage(error) }
-  }
+const EDITOR_FLOW: FlowMetrics = {
+  nodeW: 242,
+  nodeH: 138,
+  endSize: 26,
+  colGap: 22,
+  rowGap: 44,
+  laneStart: 22,
+  laneGap: 18,
+  labelRoom: 14,
+  slot: 8,
+  inset: 16,
+  bend: 14,
+  pad: 16,
 }
 
 /**
@@ -286,7 +125,9 @@ export default function WorkflowEditorPage({
   const [yamlError, setYamlError] = useState<string | null>(null)
   const [serverProblems, setServerProblems] = useState<WorkflowProblem[]>([])
   const [entry, setEntry] = useState<WireWorkflowEntry | null>(null)
+  const [pins, setPins] = useState<Record<string, StepPick>>({})
   const [selectedStepId, setSelectedStepId] = useState<string>('plan')
+  const [inspectorOpen, setInspectorOpen] = useState(false)
   const [dirty, setDirty] = useState(workflowId === null)
   const [saving, setSaving] = useState(false)
   const loadKey = workflowId ? `${hostId ?? ''}:${workflowId}` : null
@@ -306,13 +147,14 @@ export default function WorkflowEditorPage({
       .then((res) => {
         if (!active) return
         setEntry(res.entry)
+        setPins(res.entry.pins)
         setServerProblems(res.entry.problems)
         if (res.text) {
           setYamlText(res.text)
           const parsed = parseYamlToDraft(res.text)
           if (parsed.draft) {
             setDraft(parsed.draft)
-            setSelectedStepId(parsed.draft.steps[0]?.id ?? '')
+            setSelectedStepId(workflowStartIds(parsed.draft)[0] ?? '')
           }
           setYamlError(parsed.error)
         }
@@ -333,6 +175,15 @@ export default function WorkflowEditorPage({
     () => draft.steps.find((s) => s.id === selectedStepId) ?? draft.steps[0] ?? null,
     [draft.steps, selectedStepId],
   )
+  const startIds = workflowStartIds(draft)
+  const selectedHandoff = selectedStep ? parallelHandoff(draft, selectedStep.id) : undefined
+  const parallelCost = parallelNeedsJoin(selectedHandoff) ? 2 : 1
+  const canvas = useMemo(() => layoutFlow(workflowForCanvas(draft), EDITOR_FLOW), [draft])
+  const findRemoteHost = (reference: string) =>
+    otherHosts.find(
+      (host) => host.id === reference || host.name.toLowerCase() === reference.trim().toLowerCase(),
+    )
+  const placement = draft.placement ?? DEFAULT_WORKFLOW_PLACEMENT
 
   const localErrors = useMemo(() => {
     const errs: string[] = []
@@ -351,6 +202,11 @@ export default function WorkflowEditorPage({
   const totalErrors = localErrors.length + serverProblems.length
   const isPlugin = entry?.origin?.kind === 'plugin'
 
+  const selectStep = (id: string) => {
+    setSelectedStepId(id)
+    if (narrow) setInspectorOpen(true)
+  }
+
   const commitDraft = (updater: (prev: EditorDraft) => EditorDraft) => {
     setDraft((prev) => {
       const next = updater(prev)
@@ -365,11 +221,18 @@ export default function WorkflowEditorPage({
   const updateSelectedStep = (patch: Partial<EditorStep>) => {
     if (!selectedStep) return
     const targetId = selectedStep.id
-    commitDraft((prev) => ({
-      ...prev,
-      steps: prev.steps.map((s) => (s.id === targetId ? { ...s, ...patch } : s)),
-    }))
-    if (patch.id && patch.id !== targetId) setSelectedStepId(patch.id)
+    commitDraft((prev) => patchEditorStep(prev, targetId, patch))
+    if (patch.id !== undefined && patch.id !== targetId) {
+      const nextId = patch.id
+      setSelectedStepId(nextId)
+      setPins((current) => {
+        const pick = current[targetId]
+        if (!pick) return current
+        const next = { ...current, [nextId]: pick }
+        delete next[targetId]
+        return next
+      })
+    }
   }
 
   const onYamlEdit = (nextText: string) => {
@@ -381,16 +244,16 @@ export default function WorkflowEditorPage({
     if (parsed.draft) {
       setDraft(parsed.draft)
       if (!parsed.draft.steps.some((s) => s.id === selectedStepId)) {
-        setSelectedStepId(parsed.draft.steps[0]?.id ?? '')
+        setSelectedStepId(workflowStartIds(parsed.draft)[0] ?? '')
       }
     }
   }
 
   const moveStep = (stepId: string, dir: -1 | 1) => {
     commitDraft((prev) => {
+      if (!canMoveEditorStep(prev.steps, stepId, dir)) return prev
       const idx = prev.steps.findIndex((s) => s.id === stepId)
       const nextIdx = idx + dir
-      if (idx < 0 || nextIdx < 0 || nextIdx >= prev.steps.length) return prev
       const copy = [...prev.steps]
       const [item] = copy.splice(idx, 1)
       copy.splice(nextIdx, 0, item!)
@@ -403,16 +266,23 @@ export default function WorkflowEditorPage({
       toast(t('editor.minStepsToast'), undefined, { tone: 'warning' })
       return
     }
-    commitDraft((prev) => {
-      const next = prev.steps.filter((s) => s.id !== stepId)
-      if (selectedStepId === stepId) setSelectedStepId(next[0]?.id ?? '')
-      return { ...prev, steps: next }
+    if (selectedStepId === stepId)
+      setSelectedStepId(draft.steps.find((step) => step.id !== stepId)?.id ?? '')
+    commitDraft((prev) => removeEditorStep(prev, stepId))
+    setPins((prev) => {
+      if (!Object.hasOwn(prev, stepId)) return prev
+      const next = { ...prev }
+      delete next[stepId]
+      return next
     })
   }
 
-  const addStep = (by: 'agent' | 'you') => {
-    const n = draft.steps.length + 1
-    const id = `${by === 'you' ? 'decision' : 'step'}-${n}`
+  const addStep = (by: 'agent' | 'you', parallelTo?: string) => {
+    if (draft.steps.length + (parallelTo ? parallelCost : 1) > MAX_WORKFLOW_STEPS) return
+    let n = draft.steps.length + 1
+    const prefix = by === 'you' ? 'decision' : 'step'
+    while (draft.steps.some((step) => step.id === `${prefix}-${n}`)) n += 1
+    const id = `${prefix}-${n}`
     const newStep: EditorStep = {
       id,
       name: by === 'you' ? t('editor.addHuman') : `${t('editor.addStep')} ${n}`,
@@ -427,10 +297,15 @@ export default function WorkflowEditorPage({
       reviewOf: [],
       host: '',
       project: '',
-      backTo: null,
-      backLimit: draft.sendBackLimit,
+      outcomes:
+        by === 'you' ? [done(), { name: 'Stop', end: 'dropped', to: [], limit: null }] : [done()],
     }
-    commitDraft((prev) => ({ ...prev, steps: [...prev.steps, newStep] }))
+    commitDraft((prev) =>
+      appendEditorStep(prev, newStep, parallelTo, {
+        name: t('editor.joinStep'),
+        prompt: t('editor.joinPrompt'),
+      }),
+    )
     setSelectedStepId(id)
   }
 
@@ -446,8 +321,10 @@ export default function WorkflowEditorPage({
         ...(targetId ? { workflowId: targetId } : {}),
         text: yamlText,
         approve: true,
+        pins,
       })
       setEntry(res.entry)
+      setPins(res.entry.pins)
       setServerProblems(res.problems)
       setDirty(false)
       await useWorkflowsStore.getState().load(hostId)
@@ -474,7 +351,8 @@ export default function WorkflowEditorPage({
       target = await saveAndApprove()
     }
     if (!target) return
-    const project = activeProjects(projects).find((p) => !p.missing) ?? null
+    const project =
+      activeProjects(projects).find((p) => !p.missing && hostOfPath(p.path) === hostId) ?? null
     if (project) {
       chooseWorkflowSelection(project.path, { kind: 'library', workflowId: target.id })
     }
@@ -618,6 +496,16 @@ export default function WorkflowEditorPage({
         </span>
       </div>
 
+      {viewMode === 'visual' && (
+        <div className="border-b border-(--border-subtle) px-4 py-2">
+          <WorkflowPlacementFields
+            value={placement}
+            originHostId={hostId}
+            onChange={(next) => commitDraft((prev) => ({ ...prev, placement: next }))}
+          />
+        </div>
+      )}
+
       {isPlugin && (
         <div className="border-b border-(--border-subtle) bg-(--warning-tint) px-4 py-1.5 text-small text-warning">
           {t('editor.readOnlyPlugin')}
@@ -630,11 +518,80 @@ export default function WorkflowEditorPage({
           {t('editor.saving')}
         </div>
       ) : viewMode === 'visual' ? (
-        <div className="min-h-0 flex-1 overflow-y-auto bg-(--thread-card) px-6 py-6">
-          <div className="mx-auto flex max-w-[460px] flex-col items-center">
-            {draft.steps.map((step, index) => {
+        <div className="min-h-0 flex-1 overflow-auto bg-(--thread-card) px-4 py-4">
+          <div
+            className="relative mx-auto"
+            style={{ width: canvas.width, height: canvas.height }}
+            data-workflow-canvas=""
+          >
+            <svg
+              width={canvas.width}
+              height={canvas.height}
+              className="absolute inset-0"
+              aria-hidden
+            >
+              {canvas.edges.map((edge, index) => {
+                const { points, dot } = edge.join
+                  ? intoJoin(edge.points)
+                  : { points: edge.points, dot: null }
+                return (
+                  <g key={`${edge.id}:${index}`} data-workflow-edge="">
+                    <path
+                      d={pathOf(points, 8)}
+                      fill="none"
+                      stroke="var(--thread-line-strong)"
+                      strokeWidth={1.5}
+                      strokeDasharray={edge.back ? '4 4' : undefined}
+                    />
+                    {!edge.join && (
+                      <path
+                        d={headOf(points)}
+                        fill="none"
+                        stroke="var(--thread-line-strong)"
+                        strokeWidth={1.5}
+                      />
+                    )}
+                    {dot && (
+                      <circle cx={dot[0]} cy={dot[1]} r={3.5} fill="var(--thread-line-strong)" />
+                    )}
+                  </g>
+                )
+              })}
+            </svg>
+            {canvas.edges.map(
+              (edge, index) =>
+                edge.outcomes.length > 0 && (
+                  <span
+                    key={`${edge.id}:${index}`}
+                    className="pointer-events-none absolute max-w-36 truncate rounded bg-app px-1 text-caption text-secondary"
+                    style={{
+                      left: edge.label[0],
+                      top: edge.label[1],
+                      transform: `translate(${edge.align === 'center' ? '-50%' : edge.align === 'end' ? '-100%' : '0'}, -50%)`,
+                    }}
+                  >
+                    {edge.outcomes.join(t('or'))}
+                  </span>
+                ),
+            )}
+            {canvas.ends.map((end) => (
+              <span
+                key={end.end}
+                className="absolute -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded-full bg-surface px-2 py-1 text-small text-secondary shadow-(--thread-card-shadow)"
+                style={{ left: end.x, top: end.y }}
+              >
+                {t(`flow.end.${end.end}`)}
+              </span>
+            ))}
+            {canvas.nodes.map((node) => {
+              const index = draft.steps.findIndex((step) => step.id === node.id)
+              const step = draft.steps[index]!
               const selected = selectedStep?.id === step.id
-              const remoteHost = step.host && !isLocalHostAlias(step.host) ? step.host : null
+              const pin = pins[step.id]
+              const remoteHost =
+                placement.mode === 'single' || isLocalHostAlias(step.host)
+                  ? null
+                  : (findRemoteHost(step.host)?.name ?? step.host)
               const handLabel =
                 step.handIn === 'document'
                   ? 'document'
@@ -642,19 +599,30 @@ export default function WorkflowEditorPage({
                     ? 'outcome'
                     : 'note'
               return (
-                <div key={`${step.id}:${index}`} className="flex w-full flex-col items-center">
+                <div
+                  key={node.id}
+                  className="absolute"
+                  data-workflow-node={node.id}
+                  data-workflow-start={startIds.includes(node.id) || undefined}
+                  style={{
+                    left: node.x,
+                    top: node.y,
+                    width: EDITOR_FLOW.nodeW,
+                    height: node.length,
+                  }}
+                >
                   <div
                     role="button"
                     tabIndex={0}
-                    onClick={() => setSelectedStepId(step.id)}
+                    onClick={() => selectStep(step.id)}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
+                      if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
                         e.preventDefault()
-                        setSelectedStepId(step.id)
+                        selectStep(step.id)
                       }
                     }}
                     className={cn(
-                      'flex w-full cursor-pointer flex-col gap-1.5 rounded-xl bg-surface px-3.5 py-3 text-left shadow-(--thread-card-shadow) transition-shadow hover:shadow-(--thread-float-shadow)',
+                      'flex h-full min-w-0 cursor-pointer flex-col gap-1.5 overflow-hidden rounded-xl bg-surface px-3 py-2.5 text-left shadow-(--thread-card-shadow) transition-shadow hover:shadow-(--thread-float-shadow)',
                       selected &&
                         'ring-[1.5px] ring-(--control-on) shadow-[0_0_0_3.5px_var(--control-on-tint)]',
                     )}
@@ -687,16 +655,18 @@ export default function WorkflowEditorPage({
                           <button
                             type="button"
                             title={t('editor.moveUp')}
+                            disabled={!canMoveEditorStep(draft.steps, step.id, -1)}
                             onClick={() => moveStep(step.id, -1)}
-                            className="grid size-5 place-items-center rounded hover:bg-hover"
+                            className="grid size-5 place-items-center rounded hover:bg-hover disabled:opacity-40"
                           >
                             <Glyph icon={ArrowUp01Icon} size={12} />
                           </button>
                           <button
                             type="button"
                             title={t('editor.moveDown')}
+                            disabled={!canMoveEditorStep(draft.steps, step.id, 1)}
                             onClick={() => moveStep(step.id, 1)}
-                            className="grid size-5 place-items-center rounded hover:bg-hover"
+                            className="grid size-5 place-items-center rounded hover:bg-hover disabled:opacity-40"
                           >
                             <Glyph icon={ArrowDown01Icon} size={12} />
                           </button>
@@ -713,6 +683,11 @@ export default function WorkflowEditorPage({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5 pl-7 text-small">
+                      {startIds.length > 1 && startIds.includes(step.id) && (
+                        <span className="rounded bg-(--control-on-tint) px-1.5 py-0.5 text-(--control-on)">
+                          {t('editor.entryStep')}
+                        </span>
+                      )}
                       {step.by === 'you' ? (
                         <span className="inline-flex items-center gap-1 text-(--attention)">
                           <Glyph icon={UserIcon} size={11} />
@@ -720,8 +695,14 @@ export default function WorkflowEditorPage({
                         </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 text-(--agent-violet)">
-                          <Glyph icon={SparklesIcon} size={11} />
-                          <span>{t('editor.modelAutoPill')}</span>
+                          <Glyph icon={pin ? PinIcon : SparklesIcon} size={11} />
+                          <span>
+                            {pin
+                              ? [pin.model ?? agentName(pin.agentId, hostId), pin.effort]
+                                  .filter(Boolean)
+                                  .join(' · ')
+                              : t('editor.modelAutoPill')}
+                          </span>
                         </span>
                       )}
                       {remoteHost ? (
@@ -732,46 +713,57 @@ export default function WorkflowEditorPage({
                             {step.project ? ` · ${step.project}` : ''}
                           </span>
                         </span>
-                      ) : (
+                      ) : placement.mode === 'distributed' ? (
                         <span className="inline-flex items-center gap-1 rounded bg-subtle px-1.5 py-0.5 text-[10.5px] text-tertiary">
                           {localHostLabel}
                         </span>
-                      )}
+                      ) : null}
                       {step.reviewOf.length > 0 && (
                         <span className="rounded bg-[color-mix(in_srgb,var(--agent-violet)_11%,transparent)] px-1.5 py-0.5 text-[10px] text-(--agent-violet)">
                           review_of: {step.reviewOf.join(', ')}
-                        </span>
-                      )}
-                      {step.backTo && (
-                        <span className="inline-flex items-center gap-1 rounded bg-(--warning-tint) px-1.5 py-0.5 text-[10px] text-warning">
-                          <Glyph icon={UndoIcon} size={10} />
-                          <span>
-                            → {step.backTo} (≤{step.backLimit})
-                          </span>
                         </span>
                       )}
                     </div>
 
                     <p className="truncate pl-7 text-small text-tertiary">{step.prompt}</p>
                   </div>
-
-                  {index < draft.steps.length - 1 && (
-                    <div className="h-5 w-px bg-(--thread-line-strong)" aria-hidden />
-                  )}
                 </div>
               )
             })}
-
-            <div className="mt-4 flex items-center gap-2">
-              <Button size="sm" variant="outline" onClick={() => addStep('agent')}>
-                <Glyph icon={Add01Icon} size={12} />
-                <span>{t('editor.addStep')}</span>
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => addStep('you')}>
-                <Glyph icon={UserIcon} size={12} />
-                <span>{t('editor.addHuman')}</span>
-              </Button>
-            </div>
+          </div>
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={draft.steps.length >= MAX_WORKFLOW_STEPS}
+              onClick={() => addStep('agent')}
+            >
+              <Glyph icon={Add01Icon} size={12} />
+              <span>{t('editor.addStep')}</span>
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={draft.steps.length >= MAX_WORKFLOW_STEPS}
+              onClick={() => addStep('you')}
+            >
+              <Glyph icon={UserIcon} size={12} />
+              <span>{t('editor.addHuman')}</span>
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={
+                !selectedStep ||
+                !selectedHandoff ||
+                draft.steps.length + parallelCost > MAX_WORKFLOW_STEPS
+              }
+              title={t('editor.addParallelHint')}
+              onClick={() => selectedStep && addStep('agent', selectedStep.id)}
+            >
+              <Glyph icon={Add01Icon} size={12} />
+              <span>{t('editor.addParallel')}</span>
+            </Button>
           </div>
         </div>
       ) : (
@@ -884,6 +876,7 @@ export default function WorkflowEditorPage({
           <span className="text-small font-medium text-tertiary">{t('editor.handIn')}</span>
           <select
             value={selectedStep.handIn}
+            disabled={selectedStep.by === 'you'}
             onChange={(e) => updateSelectedStep({ handIn: e.target.value as HandIn })}
             className="h-8 rounded-lg bg-surface px-2 text-meta text-primary shadow-(--thread-card-shadow) outline-none focus:ring-[1.5px] focus:ring-(--focus)"
           >
@@ -901,7 +894,29 @@ export default function WorkflowEditorPage({
           <Switch
             size="sm"
             checked={selectedStep.by === 'you'}
-            onCheckedChange={(checked) => updateSelectedStep({ by: checked ? 'you' : 'agent' })}
+            onCheckedChange={(checked) =>
+              updateSelectedStep(
+                checked
+                  ? {
+                      by: 'you',
+                      handIn: 'outcome',
+                      ...(selectedStep.outcomes.length === 1
+                        ? {
+                            outcomes: [
+                              ...selectedStep.outcomes,
+                              {
+                                name: selectedStep.outcomes[0]?.name === 'Stop' ? 'End' : 'Stop',
+                                end: 'dropped',
+                                limit: null,
+                                to: [],
+                              },
+                            ],
+                          }
+                        : {}),
+                    }
+                  : { by: 'agent' },
+              )
+            }
           />
         </div>
 
@@ -915,18 +930,35 @@ export default function WorkflowEditorPage({
           />
         </label>
 
-        {/* Auto model strategy + hint synced to YAML */}
         {selectedStep.by !== 'you' && (
           <div className="flex flex-col gap-2 rounded-xl bg-surface p-3 shadow-(--thread-card-shadow)">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-small font-semibold text-primary">
-                {t('editor.modelCardTitle')}
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-full bg-[color-mix(in_srgb,var(--agent-violet)_12%,transparent)] px-2 py-0.5 text-[10px] font-medium text-(--agent-violet)">
-                <Glyph icon={SparklesIcon} size={10} />
-                {t('editor.modelAutoPill')}
-              </span>
-            </div>
+            <StepOverrideBar
+              key={JSON.stringify([
+                selectedStep.id,
+                selectedStep.host,
+                placement.mode === 'single' ? placement.host : null,
+              ])}
+              step={{
+                id: selectedStep.id,
+                host: selectedStep.host || undefined,
+                project: selectedStep.project || undefined,
+                hint: selectedStep.hint || null,
+              }}
+              stepTitle={selectedStep.name || selectedStep.id}
+              hostId={hostId}
+              placement={placement}
+              editTarget={false}
+              currentPin={pins[selectedStep.id] ?? null}
+              onChange={(pick) => {
+                setPins((current) => {
+                  const next = { ...current }
+                  if (pick) next[selectedStep.id] = pick
+                  else delete next[selectedStep.id]
+                  return next
+                })
+                setDirty(true)
+              }}
+            />
             <p className="text-small leading-snug text-secondary">{t('editor.modelCardDesc')}</p>
             <label className="flex flex-col gap-1">
               <span className="flex items-center justify-between text-small font-medium text-tertiary">
@@ -963,7 +995,7 @@ export default function WorkflowEditorPage({
         )}
 
         {/* Phase 2 cross-host host/project declarations */}
-        {selectedStep.by !== 'you' && (
+        {selectedStep.by !== 'you' && placement.mode === 'distributed' && (
           <div className="flex flex-col gap-2 rounded-xl bg-surface p-3 shadow-(--thread-card-shadow)">
             <div className="flex items-center justify-between gap-2">
               <span className="text-small font-semibold text-primary">
@@ -976,36 +1008,15 @@ export default function WorkflowEditorPage({
               )}
             </div>
             <div className="grid grid-cols-2 gap-2">
-              <label className="flex flex-col gap-1">
-                <span className="text-small text-tertiary">{t('editor.targetHost')}</span>
-                <select
-                  value={selectedStep.host}
-                  onChange={(e) => updateSelectedStep({ host: e.target.value })}
-                  className="h-8 rounded-lg bg-subtle px-2 text-small text-primary outline-none focus:ring-[1.5px] focus:ring-(--focus)"
-                >
-                  <option value="">{localHostLabel}</option>
-                  {otherHosts.map((h) => (
-                    <option key={h.id} value={h.name}>
-                      {h.name}
-                    </option>
-                  ))}
-                  {selectedStep.host &&
-                    !otherHosts.some(
-                      (h) => h.name === selectedStep.host || h.id === selectedStep.host,
-                    ) && <option value={selectedStep.host}>{selectedStep.host}</option>}
-                </select>
-              </label>
-              <label className="flex flex-col gap-1">
-                <span className="text-small text-tertiary">{t('editor.remoteProject')}</span>
-                <input
-                  type="text"
-                  value={selectedStep.project}
-                  disabled={!selectedStep.host}
-                  placeholder={t('editor.remoteProjectPlaceholder')}
-                  onChange={(e) => updateSelectedStep({ project: e.target.value })}
-                  className="h-8 rounded-lg bg-subtle px-2 font-mono text-small text-primary outline-none disabled:opacity-50 focus:ring-[1.5px] focus:ring-(--focus)"
-                />
-              </label>
+              <WorkflowTargetFields
+                host={selectedStep.host}
+                project={selectedStep.project}
+                originHostId={hostId}
+                remoteProjectOnly
+                onChange={(host, project) =>
+                  updateSelectedStep({ host: isLocalHostAlias(host) ? '' : host, project })
+                }
+              />
             </div>
           </div>
         )}
@@ -1063,44 +1074,33 @@ export default function WorkflowEditorPage({
           </>
         )}
 
-        <div className="grid grid-cols-2 gap-2">
-          <label className="flex flex-col gap-1">
-            <span className="text-small font-medium text-tertiary">{t('editor.backToLabel')}</span>
-            <select
-              value={selectedStep.backTo ?? ''}
-              onChange={(e) => updateSelectedStep({ backTo: e.target.value || null })}
-              className="h-8 rounded-lg bg-surface px-2 text-small text-primary shadow-(--thread-card-shadow) outline-none focus:ring-[1.5px] focus:ring-(--focus)"
-            >
-              <option value="">{t('editor.noBackTarget')}</option>
-              {otherSteps.map((other) => (
-                <option key={other.id} value={other.id}>
-                  → {other.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="text-small font-medium text-tertiary">
-              {t('editor.backLimitLabel')}
-            </span>
-            <select
-              value={selectedStep.backLimit}
-              onChange={(e) => updateSelectedStep({ backLimit: Number(e.target.value) })}
-              className="h-8 rounded-lg bg-surface px-2 text-small text-primary shadow-(--thread-card-shadow) outline-none focus:ring-[1.5px] focus:ring-(--focus)"
-            >
-              {[1, 2, 3, 4, 5].map((n) => (
-                <option key={n} value={n}>
-                  {t('editor.backLimitTimes', { count: n })}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
+        <WorkflowOutcomes
+          step={selectedStep}
+          steps={draft.steps}
+          start={draft.start}
+          sendBackLimit={draft.sendBackLimit}
+          onChange={(outcomes) => updateSelectedStep({ outcomes })}
+        />
       </div>
     </aside>
   ) : null
 
-  if (narrow || !rightSheet) return leftSheet
+  if (!rightSheet) return leftSheet
+  if (narrow) {
+    return (
+      <>
+        {leftSheet}
+        <Dialog open={inspectorOpen} onOpenChange={setInspectorOpen}>
+          <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-auto p-2 pt-7">
+            <DialogTitle className="sr-only">
+              {t('editor.propsTitle', { step: selectedStep?.name || selectedStep?.id })}
+            </DialogTitle>
+            {rightSheet}
+          </DialogContent>
+        </Dialog>
+      </>
+    )
+  }
 
   return (
     <ResizablePanelGroup

@@ -23,6 +23,7 @@ import {
   hydrateDraftBrowserAnnotations,
   removeDraftBrowserAnnotation,
   restoreDraftBrowserAnnotations,
+  setDraftBrowserAnnotationComment,
   setDraftBrowserAnnotations,
   splitBrowserAnnotationsPrompt,
 } from './browser-annotations'
@@ -76,6 +77,27 @@ beforeEach(() => {
 })
 
 describe('draft browser annotations store: add, dedupe, remove, clear, restore, persist', () => {
+  it('persists distinct excerpts and user comments through draft and message round trips', () => {
+    const first = { ...makeAnnotation(), selection: 'one\nUser comment: "page text"' }
+    const second = { ...makeAnnotation({ id: 'ba_2' }), selection: 'two' }
+    const comment = 'Please explain this field.\nWhat changed?'
+    addDraftBrowserAnnotation('s1', first)
+    addDraftBrowserAnnotation('s1', second)
+    setDraftBrowserAnnotationComment('s1', first.id, comment)
+    addDraftBrowserAnnotation('s1', { ...first, id: 'reused' })
+    flushDraft('s1')
+    const annotations = parseDraft(storage.get('draft:s1')!).browserAnnotations
+    expect(annotations).toEqual([{ ...first, comment }, second])
+    const prompt = formatBrowserAnnotationsPrompt('Review', annotations)
+    expect(prompt.split('\n').filter((line) => line.startsWith('  User comment: '))).toEqual([
+      `  User comment: ${JSON.stringify(comment)}`,
+    ])
+    expect(splitBrowserAnnotationsPrompt(prompt)).toMatchObject({
+      text: 'Review',
+      annotations: [{ selection: first.selection, comment }, { selection: second.selection }],
+    })
+  })
+
   it('adds, deduplicates identical url+selector picks, removes, and clears cleanly', () => {
     const first = makeAnnotation({ id: 'ba_a', url: 'https://example.com/dashboard/' })
     const sameElement = makeAnnotation({

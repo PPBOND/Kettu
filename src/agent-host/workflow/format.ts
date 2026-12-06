@@ -20,6 +20,8 @@ import {
   isLocalHostAlias,
   marketToolRef,
   stepIndex,
+  workflowStartIds,
+  isWorkflowPlacement,
   type HandIn,
   type Workflow,
   type WorkflowLocale,
@@ -441,12 +443,18 @@ function checkGraph(workflow: Workflow, p: Problems): void {
       p.add(join(join('steps', index), 'id'), 'workflowFile.stepTwice', { id: step.id })
     ids.add(step.id)
   })
+  const starts = new Set(workflowStartIds(workflow))
+  for (const id of starts) {
+    if (!ids.has(id)) p.add('start', 'workflowFile.noStep', { id })
+  }
   workflow.steps.forEach((step, index) => {
     const path = join('steps', index)
     step.outcomes.forEach((outcome, i) => {
       const at = join(join(path, 'outcomes'), i)
       for (const to of outcome.to) {
         if (!ids.has(to)) p.add(join(at, 'to'), 'workflowFile.noStep', { id: to })
+        else if (starts.has(to) && stepIndex(workflow, to) > index)
+          p.add(join(at, 'to'), 'workflowFile.startNeedsRoot', { id: to })
       }
       const back = outcome.to.some((to) => ids.has(to) && stepIndex(workflow, to) <= index)
       if (outcome.limit !== null && !back) {
@@ -465,8 +473,7 @@ function checkGraph(workflow: Workflow, p: Problems): void {
     }
   })
   if (p.list.length > 0) return
-  const start = workflow.steps[0]!.id
-  const fromStart = reachable(workflow, start)
+  const fromStart = new Set([...starts].flatMap((id) => [...reachable(workflow, id)]))
   workflow.steps.forEach((step, index) => {
     if (!fromStart.has(step.id)) {
       p.add(join('steps', index), 'workflowFile.unreachable', { id: step.id })
@@ -495,7 +502,17 @@ function readWorkflow(value: unknown, p: Problems): Workflow | null {
   knownKeys(
     value,
     '',
-    ['format', 'name', 'description', 'when', 'locales', 'send_back_limit', 'steps'],
+    [
+      'format',
+      'name',
+      'description',
+      'when',
+      'locales',
+      'send_back_limit',
+      'start',
+      'placement',
+      'steps',
+    ],
     p,
   )
   if (own(value, 'format') !== WORKFLOW_FORMAT)
@@ -506,6 +523,22 @@ function readWorkflow(value: unknown, p: Problems): Workflow | null {
   const locales = readLocales(own(value, 'locales'), p)
   const sendBackLimit =
     limit(own(value, 'send_back_limit'), 'send_back_limit', p) ?? DEFAULT_SEND_BACK_LIMIT
+  const startValue = own(value, 'start')
+  if (Array.isArray(startValue) && startValue.length > MAX_WORKFLOW_STEPS)
+    p.add('start', 'workflowFile.tooManySteps', { max: MAX_WORKFLOW_STEPS })
+  const start =
+    startValue === undefined
+      ? undefined
+      : names(
+          Array.isArray(startValue) ? startValue.slice(0, MAX_WORKFLOW_STEPS) : startValue,
+          'start',
+          p,
+        )
+  if (start?.length === 0) p.add('start', 'workflowFile.oneStart')
+  const placementValue = own(value, 'placement')
+  const placement = isWorkflowPlacement(placementValue) ? placementValue : undefined
+  if (placementValue !== undefined && !placement)
+    p.add('placement', 'workflowFile.invalidPlacement')
   const stepsValue = own(value, 'steps')
   if (!Array.isArray(stepsValue) || stepsValue.length === 0) {
     p.add('steps', 'workflowFile.oneStep')
@@ -522,6 +555,8 @@ function readWorkflow(value: unknown, p: Problems): Workflow | null {
     ...(when === null ? {} : { when }),
     locales,
     sendBackLimit,
+    ...(start ? { start } : {}),
+    ...(placement ? { placement } : {}),
     steps: steps as WorkflowStep[],
   }
   for (const [code, locale] of Object.entries(locales)) {

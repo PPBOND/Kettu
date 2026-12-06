@@ -539,11 +539,20 @@ describe('the workflow library', () => {
   it('creates, updates and approves user-authored workflows while blocking plugin overwrites', async () => {
     const { lib } = library()
     await lib.load()
-    const created = await lib.saveUserWorkflow({ text: TEXT, approve: true })
+    const pins = {
+      fix: {
+        agentId: 'codex' as const,
+        model: 'gpt',
+        effort: 'high',
+        speed: { id: 'fast-mode' as const, value: true },
+      },
+    }
+    const created = await lib.saveUserWorkflow({ text: TEXT, approve: true, pins })
     expect(created.entry).toMatchObject({
       id: 'quick-fix',
       source: 'user',
       approval: 'approved',
+      pins,
     })
     expect(created.problems).toEqual([])
     expect(usableWorkflow(created.entry)).toBe(true)
@@ -563,6 +572,7 @@ describe('the workflow library', () => {
     })
     expect(approved.entry.approval).toBe('approved')
     expect(approved.entry.hash).toBe(workflowHash(updatedText))
+    expect(approved.entry.pins).toEqual(pins)
 
     const pluginId = await lib.installPlugin(TEXT, {
       kind: 'plugin',

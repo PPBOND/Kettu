@@ -291,6 +291,7 @@ describe('a workflow card', () => {
     const { view, done } = await h.suggestions.start(card.id, {
       agentId: 'claude-code',
       options: { model: 'opus' },
+      placement: { mode: 'single', host: 'local', project: '/other' },
       language: 'zh-CN',
     })
     expect(view.answer.kind).toBe('starting')
@@ -322,6 +323,7 @@ describe('a workflow card', () => {
           text: SUGGEST.task,
           agentId: 'claude-code',
           options: { model: 'opus' },
+          placement: { mode: 'single', host: 'local', project: '/other' },
         }),
         from: { sessionId: 'chat' },
         resolved: expect.objectContaining({ hash: workflowHash(TEXT) }),
@@ -435,10 +437,18 @@ describe('a workflow card', () => {
     if (!('id' in card)) throw new Error('The workflow did not read')
     expect(card).toMatchObject({ purpose: 'save', answer: { kind: 'waiting' } })
     expect(await h.library.list()).toEqual([])
-    const saved = await h.suggestions.save(card.id)
+    const pins = {
+      reproduce: {
+        agentId: 'codex' as const,
+        model: 'gpt-5',
+        effort: 'high',
+        speed: { id: 'fast-mode' as const, value: true },
+      },
+    }
+    const saved = await h.suggestions.save(card.id, undefined, pins)
     expect(saved.answer).toMatchObject({ kind: 'saved', workflowId: 'fix-a-bug' })
     expect(await h.library.list()).toMatchObject([
-      { id: 'fix-a-bug', source: 'agent', approval: 'approved', hash: workflowHash(TEXT) },
+      { id: 'fix-a-bug', source: 'agent', approval: 'approved', hash: workflowHash(TEXT), pins },
     ])
     await expect(h.suggestions.notSave(card.id)).rejects.toMatchObject({ code: 'conflict' })
   })
@@ -544,12 +554,21 @@ describe('a workflow card', () => {
 
     // Cross-agent start asks the host for options compatible with the target agent.
     const card3 = await h.suggestions.suggest('chat', { ...SUGGEST, workflowId: draft.draftId })
+    const pins = {
+      fix: {
+        agentId: 'codex' as const,
+        model: 'gpt-5-codex',
+        effort: 'high',
+        speed: { id: 'service-tier' as const, value: 'priority' },
+      },
+    }
     await (
-      await h.suggestions.start(card3.id, { agentId: 'codex' })
+      await h.suggestions.start(card3.id, { agentId: 'codex', pins })
     ).done
     expect(h.started[2]!.params).toMatchObject({
       agentId: 'codex',
       options: { model: 'gpt-5-codex' },
+      pins,
     })
   })
 })

@@ -1251,7 +1251,8 @@
       "stepFixedOption": "手动固定",
       "stepAutoWithHint": "选模型提示（hint）：{{hint}}",
       "stepAutoNoHint": "运行时由交棒 Agent 结合你的需求复杂度与套餐余量自动选模型。",
-      "stepFixedAgentLabel": "固定 Agent 与模型："
+      "stepFixedAgentLabel": "固定 Agent 与模型：",
+      "chooseFixedModel": "选择智能体和模型"
     }
   },
   "signIn": {
@@ -1813,6 +1814,8 @@
     "card": {
       "label": "{{agent}} 的建议",
       "labelWaiting": "{{agent}} 的建议 · 等你处理",
+      "runOptions": "智能体、模型和速度",
+      "runStep": "工作流步骤",
       "labelSave": "{{agent}} 写的工作流 · 等你处理",
       "title": "我打算这样做",
       "saveTitle": "存一个新工作流「{{name}}」",

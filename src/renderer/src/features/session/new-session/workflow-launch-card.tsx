@@ -18,7 +18,16 @@ import { useTranslation } from 'react-i18next'
 import type { CommunityWorkflow } from '@shared/market-community'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import type { AgentOptions } from '@shared/agent-host'
-import { isLocalHostAlias, type StepPick, type Workflow, type WorkflowStep } from '@shared/workflow'
+import {
+  isLocalHostAlias,
+  DEFAULT_WORKFLOW_PLACEMENT,
+  workflowStartIds,
+  workflowSpeed,
+  type StepPick,
+  type Workflow,
+  type WorkflowPlacement,
+  type WorkflowStep,
+} from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
@@ -30,6 +39,11 @@ import { outcomeTitle } from '@renderer/features/tasks/model'
 import { Phrase } from '@renderer/features/tasks/phrase'
 import { SidewaysFlow } from '@renderer/features/tasks/sideways-flow'
 import { wrappedLines } from '@renderer/features/tasks/wrapped-lines'
+import {
+  WorkflowPlacementFields,
+  WorkflowTargetFields,
+} from '@renderer/features/workflows/workflow-placement'
+import { placementHostId } from '@renderer/lib/host-paths'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import {
@@ -40,7 +54,7 @@ import {
 } from '@renderer/stores/agent-options'
 import { agentName } from '@renderer/stores/agents'
 import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
-import { useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
+import { useOtherHosts } from '@renderer/stores/hosts'
 import { communityScopeKey } from '@renderer/stores/marketplace'
 import { openMarketplace, openWorkflowEditor } from '@renderer/stores/view'
 import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
@@ -49,6 +63,7 @@ import { startValues } from './start-options'
 import {
   chooseWorkflowSelection,
   resolveWorkflowSelection,
+  setDraftPlacement,
   setDraftStepPin,
   toggleWorkflowAiPref,
   useWorkflowChoice,
@@ -97,6 +112,7 @@ function pickFromOptions(
   agentId: AgentId,
   values: OptionValues,
   hostSpec: string | null,
+  projectSpec: string,
 ): StepPick {
   const model = modelOption(entry)
   const chosen = model ? values[model.id] : undefined
@@ -104,12 +120,15 @@ function pickFromOptions(
     typeof chosen === 'string' ? chosen : typeof model?.value === 'string' ? model.value : null
   const level = levelOption(entry, modelValue)
   const effort = level ? values[level.id] : undefined
+  const speed = workflowSpeed(values)
   return {
     agentId,
     model: modelValue,
     effort:
       typeof effort === 'string' ? effort : typeof level?.value === 'string' ? level.value : null,
+    ...(speed ? { speed } : {}),
     ...(hostSpec ? { host: hostSpec } : {}),
+    ...(hostSpec ? { project: projectSpec.trim() || null } : {}),
   }
 }
 
@@ -119,6 +138,7 @@ function valuesFromPick(entry: AgentOptions | undefined, pick: StepPick): Option
   if (model && pick.model !== null) values[model.id] = pick.model
   const level = levelOption(entry, pick.model)
   if (level && pick.effort !== null) values[level.id] = pick.effort
+  if (pick.speed) values[pick.speed.id] = pick.speed.value
   return values
 }
 
@@ -143,7 +163,8 @@ export function WorkflowLaunchCard({
   const workflows = useHostWorkflows(hostId)
   const storedSelection = useWorkflowChoice((s) => s.selections[projectPath])
   const modelPolicy = useWorkflowChoice((s) => s.modelPolicy)
-  const stepPins = useWorkflowChoice((s) => s.stepPins)
+  const stepPins = useWorkflowChoice((s) => s.stepPins[projectPath])
+  const placementOverride = useWorkflowChoice((s) => s.placement[projectPath] ?? null)
   const aiPrefs = useWorkflowChoice((s) => s.aiPrefs)
   const selection = useMemo(
     () => resolveWorkflowSelection(storedSelection, workflows.entries),
@@ -204,6 +225,7 @@ export function WorkflowLaunchCard({
       : selection.kind === 'market'
         ? (marketWorkflow?.workflow ?? null)
         : null
+  const placement = placementOverride ?? activeWorkflow?.placement ?? DEFAULT_WORKFLOW_PLACEMENT
 
   const effectivePins = useMemo(
     () => ({ ...(libraryEntry?.pins ?? {}), ...stepPins }),
@@ -631,6 +653,12 @@ export function WorkflowLaunchCard({
           </div>
         ) : activeWorkflow ? (
           <>
+            <WorkflowPlacementFields
+              value={placement}
+              originHostId={hostId}
+              defaultProjectPath={projectPath}
+              onChange={(next) => setDraftPlacement(projectPath, next)}
+            />
             <div className="flex justify-center overflow-x-auto py-1">
               <SidewaysFlow
                 workflow={activeWorkflow}
@@ -640,16 +668,20 @@ export function WorkflowLaunchCard({
                 labelClassName="text-[10px]"
                 step={(step, index) => {
                   const pin = effectivePins[step.id] ?? null
-                  const remoteHost = hostLabelFor(pin?.host ?? step.host)
+                  const remoteHost =
+                    placement.mode === 'single' ? null : hostLabelFor(pin?.host ?? step.host)
                   const selected = selectedStepId === step.id
                   const name = localStepName(activeWorkflow, step.id)
                   const isFirstManual =
-                    index === 0 && modelPolicy === 'manual' && !pin && firstAgentId !== null
-                  const pinHostId =
-                    pin?.host && !isLocalHostAlias(pin.host)
-                      ? (otherHosts.find((h) => h.id === pin.host || h.name === pin.host)?.id ??
-                        hostId)
-                      : hostId
+                    workflowStartIds(activeWorkflow).includes(step.id) &&
+                    modelPolicy === 'manual' &&
+                    !pin &&
+                    firstAgentId !== null
+                  const pinHostId = placementHostId(
+                    placement.mode === 'single' ? placement.host : (pin?.host ?? step.host),
+                    hostId,
+                    otherHosts,
+                  )
                   const pinModelLabel = pin
                     ? (pickNames(
                         optionsOn(useAgentOptionsStore.getState(), pinHostId)[pin.agentId],
@@ -757,10 +789,16 @@ export function WorkflowLaunchCard({
             {/* Inline per-step model & host override bar when a node is clicked */}
             {selectedStep && selectedStep.by === 'agent' ? (
               <StepOverrideBar
+                key={JSON.stringify([
+                  selectedStep.id,
+                  placement.mode === 'single' ? placement.host : null,
+                ])}
                 step={selectedStep}
                 stepTitle={localStepName(activeWorkflow, selectedStep.id)}
                 hostId={hostId}
+                placement={placement}
                 currentPin={effectivePins[selectedStep.id] ?? null}
+                onChange={(pick) => setDraftStepPin(projectPath, selectedStep.id, pick)}
                 onClose={() => setSelectedStepId(null)}
               />
             ) : (
@@ -792,36 +830,34 @@ export function WorkflowLaunchCard({
   )
 }
 
-function StepOverrideBar({
+export function StepOverrideBar({
   step,
   stepTitle,
   hostId,
+  placement,
+  editTarget = true,
   currentPin,
+  onChange,
   onClose,
 }: {
-  step: WorkflowStep
+  step: Pick<WorkflowStep, 'id' | 'host' | 'project' | 'hint'>
   stepTitle: string
   hostId: string | null
+  placement?: WorkflowPlacement
+  editTarget?: boolean
   currentPin: StepPick | null
-  onClose: () => void
+  onChange: (pick: StepPick | null) => void
+  onClose?: () => void
 }) {
   const { t } = useTranslation(['session', 'tasks', 'common'])
   const otherHosts = useOtherHosts()
-  const localHostLabel = useLocalHostLabel(t('tasks:pin.thisComputer'))
-  const initialHostSpec = currentPin?.host ?? step.host ?? null
-  const matchedInitialHost =
-    initialHostSpec && !isLocalHostAlias(initialHostSpec)
-      ? (otherHosts.find(
-          (h) =>
-            h.id === initialHostSpec ||
-            h.name.toLowerCase() === initialHostSpec.trim().toLowerCase(),
-        )?.id ?? initialHostSpec)
-      : ''
-
+  const single = placement?.mode === 'single' ? placement : null
   const [mode, setMode] = useState<'auto' | 'fixed'>(currentPin ? 'fixed' : 'auto')
-  const [targetHost, setTargetHost] = useState(matchedInitialHost)
-  const effectiveHostId =
-    targetHost === '' ? hostId : otherHosts.some((h) => h.id === targetHost) ? targetHost : hostId
+  const [target, setTarget] = useState({
+    host: currentPin?.host ?? step.host ?? 'local',
+    project: currentPin?.project ?? step.project ?? '',
+  })
+  const effectiveHostId = placementHostId(single?.host ?? target.host, hostId, otherHosts)
   const [agentId, setAgentId] = useState<AgentId | null>(currentPin?.agentId ?? null)
   const [values, setValues] = useState<OptionValues>(() =>
     currentPin
@@ -832,18 +868,24 @@ function StepOverrideBar({
       : {},
   )
 
-  const showHostPicker =
-    hostId === null && (otherHosts.length > 0 || Boolean(step.host && !isLocalHostAlias(step.host)))
+  const showTarget = !single && editTarget && mode === 'fixed'
 
-  const applyPin = (nextAgentId: AgentId | null, nextValues: OptionValues, nextHost: string) => {
+  const applyPin = (nextAgentId: AgentId | null, nextValues: OptionValues, nextTarget = target) => {
     if (!nextAgentId) {
-      setDraftStepPin(step.id, null)
+      onChange(null)
       return
     }
-    const entry = optionsOn(useAgentOptionsStore.getState(), effectiveHostId)[nextAgentId]
-    const hostSpec =
-      nextHost !== '' ? nextHost : step.host && !isLocalHostAlias(step.host) ? 'local' : null
-    setDraftStepPin(step.id, pickFromOptions(entry, nextAgentId, nextValues, hostSpec))
+    const nextHost = placementHostId(single?.host ?? nextTarget.host, hostId, otherHosts)
+    const entry = optionsOn(useAgentOptionsStore.getState(), nextHost)[nextAgentId]
+    onChange(
+      pickFromOptions(
+        entry,
+        nextAgentId,
+        nextValues,
+        !single && editTarget ? nextTarget.host : single ? null : (currentPin?.host ?? null),
+        !single && editTarget ? nextTarget.project : single ? '' : (currentPin?.project ?? ''),
+      ),
+    )
   }
 
   return (
@@ -857,7 +899,7 @@ function StepOverrideBar({
             type="button"
             onClick={() => {
               setMode('auto')
-              setDraftStepPin(step.id, null)
+              onChange(null)
             }}
             className={cn(
               'inline-flex h-6 items-center gap-1 rounded-md px-2 text-small transition-colors',
@@ -884,41 +926,32 @@ function StepOverrideBar({
           </button>
         </div>
 
-        {showHostPicker && (
-          <div className="ml-auto flex items-center gap-1.5">
-            <span className="text-small text-tertiary">{t('tasks:pin.host')}</span>
-            <select
-              aria-label={t('tasks:pin.host')}
-              value={targetHost}
-              onChange={(e) => {
-                const nextHost = e.target.value
-                setTargetHost(nextHost)
-                if (mode === 'fixed' && agentId) applyPin(agentId, values, nextHost)
-              }}
-              className="h-6.5 max-w-40 truncate rounded-md bg-subtle px-2 text-small text-primary outline-none focus-visible:ring-[1.5px] focus-visible:ring-(--focus)"
-            >
-              <option value="">{localHostLabel}</option>
-              {otherHosts.map((other) => (
-                <option key={other.id} value={other.id}>
-                  {other.name}
-                </option>
-              ))}
-            </select>
-          </div>
+        {onClose && (
+          <button
+            type="button"
+            aria-label={t('common:actions.close')}
+            onClick={onClose}
+            className="ml-auto grid size-6 place-items-center rounded-md text-tertiary hover:bg-hover hover:text-primary"
+          >
+            <Glyph icon={Cancel01Icon} size={12} />
+          </button>
         )}
-
-        <button
-          type="button"
-          aria-label={t('common:actions.close')}
-          onClick={onClose}
-          className={cn(
-            'grid size-6 place-items-center rounded-md text-tertiary hover:bg-hover hover:text-primary',
-            !showHostPicker && 'ml-auto',
-          )}
-        >
-          <Glyph icon={Cancel01Icon} size={12} />
-        </button>
       </div>
+
+      {showTarget && (
+        <div className="grid grid-cols-2 gap-2">
+          <WorkflowTargetFields
+            {...target}
+            originHostId={hostId}
+            remoteProjectOnly
+            onChange={(host, project) => {
+              const next = { host, project }
+              setTarget(next)
+              applyPin(agentId, values, next)
+            }}
+          />
+        </div>
+      )}
 
       {mode === 'auto' ? (
         <div className="flex items-center gap-1.5 text-small text-secondary">
@@ -934,6 +967,8 @@ function StepOverrideBar({
           <span className="text-tertiary">{t('newSession.workflow.stepFixedAgentLabel')}</span>
           <span className="inline-flex items-center rounded-lg bg-subtle">
             <AgentMenu
+              folderless
+              emptyLabel={t('newSession.workflow.chooseFixedModel')}
               only={runsSteps}
               agentId={agentId}
               values={values}
@@ -951,12 +986,12 @@ function StepOverrideBar({
                 }
                 const settled = entry ? startValues(entry, next) : next
                 setValues(settled)
-                applyPin(id, settled, targetHost)
+                applyPin(id, settled)
               }}
               onValues={(optionId, value) => {
                 const next = { ...values, [optionId]: value }
                 setValues(next)
-                applyPin(agentId, next, targetHost)
+                applyPin(agentId, next)
               }}
             />
           </span>

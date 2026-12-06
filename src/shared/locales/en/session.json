@@ -1316,7 +1316,8 @@
       "stepFixedOption": "Pin model",
       "stepAutoWithHint": "Model selection hint: {{hint}}",
       "stepAutoNoHint": "The handing-off agent selects the best model from your prompt complexity and remaining limits.",
-      "stepFixedAgentLabel": "Pinned agent & model:"
+      "stepFixedAgentLabel": "Pinned agent & model:",
+      "chooseFixedModel": "Choose an agent and model"
     }
   },
   "signIn": {
@@ -1905,6 +1906,8 @@
     "card": {
       "label": "Suggested by {{agent}}",
       "labelWaiting": "Suggested by {{agent}} · Waiting for you",
+      "runOptions": "Agent, model, and speed",
+      "runStep": "Workflow step",
       "labelSave": "Written by {{agent}} · Waiting for you",
       "title": "I plan to do it like this",
       "saveTitle": "Save a new workflow “{{name}}”",

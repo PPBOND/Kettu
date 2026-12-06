@@ -19,3 +19,28 @@ export function hostOfPath(path: string): string | null {
 export function hostPath(path: string): string {
   return path.startsWith(PREFIX) ? (QUALIFIED.exec(path)?.[2] ?? path) : path
 }
+import { isLocalHostAlias } from '@shared/workflow'
+
+/** Resolves workflow host references against the host that owns the workflow. */
+export function placementHostId(
+  reference: string | null | undefined,
+  origin: string | null,
+  hosts: ReadonlyArray<{ id: string; name: string }>,
+): string | null {
+  if (!reference || isLocalHostAlias(reference)) return origin
+  return (
+    hosts.find(
+      (host) => host.id === reference || host.name.toLowerCase() === reference.trim().toLowerCase(),
+    )?.id ?? reference
+  )
+}
+
+/** The name to show for a workflow host reference, an id or a name; null for this computer. */
+export function workflowHostName(
+  reference: string | null | undefined,
+  hosts: ReadonlyArray<{ id: string; name: string }>,
+): string | null {
+  if (!reference || isLocalHostAlias(reference)) return null
+  const id = placementHostId(reference, null, hosts)
+  return hosts.find((host) => host.id === id)?.name ?? reference
+}

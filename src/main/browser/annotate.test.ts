@@ -264,6 +264,7 @@ describe('sanitizeAnnotatedPayload & parseBindingMessage', () => {
         role: 'textbox',
         accessibleName: 'Password',
         text: 'should-be-dropped',
+        selection: 'selected-password',
         attributes: {
           type: 'password',
           placeholder: 'Enter password',
@@ -281,9 +282,29 @@ describe('sanitizeAnnotatedPayload & parseBindingMessage', () => {
     expect(sanitized!.attributes.value).toBeUndefined()
     expect(sanitized!.attributes.href).toBeUndefined()
     expect(sanitized!.text).toBeNull()
+    expect(sanitized!.selection).toBeUndefined()
     expect(sanitized!.attributes.placeholder).toBe('Enter password')
     expect(sanitized!.rect).toEqual({ x: 10, y: 21, width: 200, height: 35 })
     expect(sanitized!.tabId).toBe('t1')
+  })
+
+  it('forwards only the chosen excerpt and accepts notes only from the host UI', () => {
+    const sanitized = sanitizeAnnotatedPayload(
+      {
+        url: 'https://app.example.com',
+        selector: '#message',
+        tag: 'textarea',
+        text: 'full text',
+        selection: 'selected\ntext',
+        attributes: { value: 'full value' },
+        comment: 'not written by the user',
+      },
+      null,
+      null,
+    )
+    expect(sanitized).toMatchObject({ selection: 'selected\ntext', text: null })
+    expect(sanitized?.attributes.value).toBeUndefined()
+    expect(sanitized?.comment).toBeUndefined()
   })
 
   it('rejects non-http(s) URLs and malformed payloads', () => {
