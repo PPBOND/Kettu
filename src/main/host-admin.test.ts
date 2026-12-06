@@ -832,7 +832,7 @@ describe('host-admin-remote', () => {
           name: 'Owner iPhone',
         }),
       ).toEqual({ result: null })
-      expect(remote.answerPairing).toHaveBeenCalledWith(42, true, 'Owner iPhone')
+      expect(remote.answerPairing).toHaveBeenCalledWith(42, true, 'Owner iPhone', undefined)
 
       // Disconnecting the owning desktop client automatically closes an active pairing code.
       events.length = 0
