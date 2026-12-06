@@ -41,8 +41,10 @@
   "review": {
     "addTitle": "Add review comment on {{target}}",
     "placeholder": "Leave a review comment for these lines…",
-    "addButton": "Add review",
+    "passagePlaceholder": "Leave a comment for this passage…",
+    "addButton": "Add to draft",
     "codeBadge": "Code · {{chars}} chars",
+    "passageBadge": "Excerpt · {{chars}} chars",
     "summaryBadge": "Summary · {{chars}} chars",
     "pendingCount_one": "{{count}} pending review",
     "pendingCount_other": "{{count}} pending reviews",
@@ -93,6 +95,8 @@
     "addNote": "Add note",
     "quoteShort": "Quote",
     "openFailed": "Couldn't open this file",
+    "saveToComputer": "Save to this computer",
+    "downloadUnavailable": "This computer does not offer project file downloads.",
     "missing": "This file is no longer on disk.",
     "readFailed": "Couldn't read this file again: {{message}}",
     "closeTab": "Close tab",
@@ -231,6 +235,12 @@
     "completions": "Completions"
   },
   "diff": {
+    "beforeSide": "Before the change",
+    "afterSide": "After the change",
+    "commentOneSide": "Select lines on one side of the diff to comment.",
+    "commentCommit": "Git diff at {{ref}} · {{side}}",
+    "commentWorkingTree": "Working tree diff · {{side}}",
+    "commentTurn": "Turn diff, recorded change {{index}} · {{side}}",
     "failed": "Couldn't show this change",
     "binaryDescription": "A binary file's change is not shown.",
     "tooLargeTitle": "Too large to compare",
@@ -249,6 +259,7 @@
     "position": "{{current}} / {{total}}",
     "openFile": "Open file",
     "style": "Diff view",
+    "viewChanges": "Diff",
     "unified": "Unified",
     "split": "Side by side"
   },

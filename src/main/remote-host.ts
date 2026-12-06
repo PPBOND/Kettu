@@ -35,6 +35,7 @@ import {
   parsePortDevice,
   type NewDevice,
   type PairedDevice,
+  type DeviceProjectAccess,
   type PortDevice,
 } from '@shared/remote/device'
 import {
@@ -591,6 +592,21 @@ export class RemoteHost {
     )
   }
 
+  setDeviceProjectAccess(id: string, access: DeviceProjectAccess): Promise<boolean> {
+    return this.withDevices(
+      async () => {
+        const answer = await this.request((requestId) => ({
+          type: 'remote-host:device-project-access',
+          requestId,
+          id,
+          access,
+        }))
+        return answer?.type === 'remote-host:device-project-access-saved' && answer.changed
+      },
+      (stored) => stored.setProjectAccess(id, access),
+    )
+  }
+
   /** Tells the owner's devices something of the host: every one, or only `deviceId`. */
   adminEvent(event: HostAdminEvent, deviceId: string | null, except?: string): void {
     this.toServer({
@@ -740,9 +756,14 @@ export class RemoteHost {
   }
 
   /** The answer to the device the code's listener was asked about. */
-  answerPairing(codeId: number, add: boolean, name: string): void {
+  answerPairing(
+    codeId: number,
+    add: boolean,
+    name: string,
+    projectAccess?: DeviceProjectAccess,
+  ): void {
     if (!this.askers.has(codeId)) return
-    this.host?.post({ type: 'remote-host:pair-answer', codeId, add, name })
+    this.host?.post({ type: 'remote-host:pair-answer', codeId, add, name, projectAccess })
   }
 
   /**
@@ -922,7 +943,7 @@ export class RemoteHost {
    * otherwise; in turn with starting and stopping, which hand the files over.
    */
   private withDevices(
-    served: () => boolean,
+    served: () => boolean | Promise<boolean>,
     stored: (devices: StoredDevices) => Promise<boolean>,
   ): Promise<boolean> {
     const run = this.changes.then(async () => {
@@ -1433,6 +1454,7 @@ export class RemoteHost {
       case 'remote-host:discovery-answer':
       case 'remote-host:reverse-host':
       case 'remote-host:events-flushed':
+      case 'remote-host:device-project-access-saved':
       case 'remote-host:relay-measured':
       case 'remote-host:reset':
       case 'remote-host:stop-serving':

@@ -4,7 +4,6 @@ import { isActivelyRunning, isWaitingBackground, type SessionSummary } from '@sh
 import { modelHasNoLevels } from '@shared/effort'
 import {
   canRunWorkflowSteps,
-  isLocalHostAlias,
   outcomeName,
   stepIndex,
   stepName,
@@ -23,7 +22,7 @@ import {
 import type { AgentId } from '@shared/thread'
 import { joinBackground, type RowStatus } from '@renderer/features/sidebar/row-status'
 import { learnSessionHosts } from '@renderer/lib/host'
-import { hostPath, onHost } from '@renderer/lib/host-paths'
+import { hostPath, onHost, workflowHostName } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { agentName } from '@renderer/stores/agents'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
@@ -227,11 +226,15 @@ function stepsBefore(view: Pick<TaskView, 'workflow'>, stepId: string) {
  * person's step, which picks nothing, the agent's step before that; at a join, the last branch to
  * finish; nobody for the first step, which the tray chose.
  */
-export function whoPicksText(view: Pick<TaskView, 'workflow' | 'pins'>, stepId: string): string {
+export function whoPicksText(
+  view: Pick<TaskView, 'workflow' | 'pins' | 'workflowPins'>,
+  stepId: string,
+): string {
   const step = view.workflow.steps.find((s) => s.id === stepId)
   if (!step) return ''
   if (step.by === 'you') return t('picked.person')
   if (view.pins[stepId]) return t('picked.taskPin')
+  if (view.workflowPins?.[stepId]) return t('picked.workflowPin')
   let from = stepsBefore(view, stepId)
   const seen = new Set<string>()
   while (from.length === 1 && from[0]!.by === 'you' && !seen.has(from[0]!.id)) {
@@ -297,14 +300,23 @@ export function blockedText(
 }
 
 /** 步骤关联的远端主机显示名称；若在本机运行则返回 null。 */
-export function stepHostLabel(view: TaskView, stepId: string): string | null {
+export function stepHostLabel(
+  view: TaskView,
+  stepId: string,
+  hosts: ReadonlyArray<{ id: string; name: string }>,
+): string | null {
   const round = latestRound(view, stepId)
   if (round?.hostName) return round.hostName
-  const pinHost = view.pins[stepId]?.host
-  if (pinHost && !isLocalHostAlias(pinHost)) return pinHost
-  const stepHost = view.workflow.steps.find((s) => s.id === stepId)?.host
-  if (stepHost && !isLocalHostAlias(stepHost)) return stepHost
-  return null
+  // Until a step runs, name the computer the host will send it to, in stepTargetSpecs' order: a
+  // single-computer task's own, then the task's pin, even one back to this computer, then the step's.
+  if (view.placement?.mode === 'single') return workflowHostName(view.placement.host, hosts)
+  const pin = view.pins[stepId]
+  const workflowHost = view.workflowPins?.[stepId]?.host
+  const step = view.workflow.steps.find((s) => s.id === stepId)
+  return workflowHostName(
+    pin?.host !== undefined ? pin.host : workflowHost !== undefined ? workflowHost : step?.host,
+    hosts,
+  )
 }
 
 /** 打开任务步骤对应的会话；跨主机步骤先注册会话所在主机再以限定路径打开。 */

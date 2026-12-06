@@ -161,6 +161,7 @@ export interface SettingsFile {
   thread: {
     outlineSummaries: boolean // a small model titles the outline's messages
     promptCacheDropNotice: boolean // warn after a turn when measured prompt cache hits drop sharply
+    promptCacheExpiryNotice: boolean // warn before sending when the prompt cache may have expired
     guidedQuestions: boolean // single-select advances questions and multi-question cards open a review step
     autoExpandTools: AutoExpandTools // which tool steps and runs open by default
     autoExpandDepth: AutoExpandDepth // how far auto-expanded steps open
@@ -535,6 +536,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   thread: {
     outlineSummaries: true,
     promptCacheDropNotice: false,
+    promptCacheExpiryNotice: false,
     guidedQuestions: false,
     autoExpandTools: 'none',
     autoExpandDepth: 'details',

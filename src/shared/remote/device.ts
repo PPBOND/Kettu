@@ -7,6 +7,22 @@ import { currentPrimitives } from './primitives'
 /** A device's id: the first 16 bytes of its X25519 public key's SHA-256, in hex. */
 export const DEVICE_ID = /^[0-9a-f]{32}$/
 
+export type DeviceProjectAccess = 'all' | 'isolated' | 'hidden'
+
+export function isDeviceProjectAccess(value: unknown): value is DeviceProjectAccess {
+  return value === 'all' || value === 'isolated' || value === 'hidden'
+}
+
+export function hidesProjectList(access: unknown): access is 'hidden' | 'isolated' {
+  return access === 'isolated' || access === 'hidden'
+}
+
+export function hasHiddenProjects<T extends { projectAccess?: DeviceProjectAccess }>(
+  device: T | null | undefined,
+): device is T & { projectAccess: 'hidden' | 'isolated' } {
+  return hidesProjectList(device?.projectAccess)
+}
+
 /** The longest name a device may have. */
 export const DEVICE_NAME_CHARS = 64
 
@@ -16,6 +32,7 @@ export const MAX_DEVICE_FIELD = 64
 /** A device that may connect to the host. */
 export interface PairedDevice {
   id: string
+  projectAccess?: DeviceProjectAccess
   /** Its X25519 public key, in base64. */
   publicKey: string
   name: string
@@ -40,7 +57,7 @@ export interface PairedDevice {
 
 /** What pairing learns of a device; the host derives its id and the times. */
 export type NewDevice = Pick<PairedDevice, 'publicKey' | 'name' | 'kind' | 'platform' | 'model'> &
-  Partial<Pick<PairedDevice, 'account'>>
+  Partial<Pick<PairedDevice, 'account' | 'projectAccess'>>
 
 /** Whether a device belongs to another account than the host's: both set, and not the same. */
 export function otherAccount(device: Pick<PairedDevice, 'account'>, host: string | null): boolean {
@@ -83,12 +100,13 @@ export function isDesktopPairingDevice(device: Pick<PairedDevice, 'kind'> | unde
 }
 
 /** Main could not rename or remove a device, as when the device files could not be read. */
-export type DeviceChangeFailure = 'not_renamed' | 'not_removed'
+export type DeviceChangeFailure = 'not_renamed' | 'not_removed' | 'not_changed'
 
 /** The device a port to the agent host serves. */
 export interface PortDevice {
   id: string
   name: string
+  projectAccess?: DeviceProjectAccess
   /** The device is a desktop app, whose main runs the browser calls of the turns it sends. */
   browser?: true
   /** The device reads stored images by their hash (`IMAGE_REFS_FEATURE`). */
@@ -137,11 +155,10 @@ export function normalizeDeviceName(value: unknown): string | null {
 /** The device a port names, or null when the value does not name one. */
 export function parsePortDevice(value: unknown): PortDevice | null {
   if (typeof value !== 'object' || value === null) return null
-  const { id, name, browser, imageRefs, toolDigests, toolOutputAppend } = value as Record<
-    string,
-    unknown
-  >
+  const { id, name, browser, imageRefs, toolDigests, toolOutputAppend, projectAccess } =
+    value as Record<string, unknown>
   if (typeof id !== 'string' || !DEVICE_ID.test(id) || !isDeviceName(name)) return null
+  if (projectAccess !== undefined && !isDeviceProjectAccess(projectAccess)) return null
   return {
     id,
     name,
@@ -149,6 +166,7 @@ export function parsePortDevice(value: unknown): PortDevice | null {
     ...(imageRefs === true ? { imageRefs } : {}),
     ...(toolDigests === true ? { toolDigests } : {}),
     ...(toolOutputAppend === true ? { toolOutputAppend } : {}),
+    ...(hidesProjectList(projectAccess) ? { projectAccess } : {}),
   }
 }
 

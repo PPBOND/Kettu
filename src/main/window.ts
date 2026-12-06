@@ -375,7 +375,9 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
     openIfExternal(url)
   })
 
-  attachContextMenu(window.webContents)
+  attachContextMenu(window.webContents, undefined, () => {
+    if (!window.isDestroyed()) window.webContents.send('app:command', { kind: 'capture-selection' })
+  })
 
   void loadRenderer(window).catch((error: unknown) =>
     log.error('Could not load the renderer', error),

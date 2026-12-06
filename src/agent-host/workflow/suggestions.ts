@@ -17,10 +17,12 @@ import {
   isPace,
   keptTool,
   stepName,
+  workflowStartIds,
   usableWorkflow,
   type Pace,
   type StartItem,
   type StartProgress,
+  type StepPick,
   type SuggestedSource,
   type SuggestedTool,
   type SuggestionAnswer,
@@ -28,6 +30,7 @@ import {
   type TaskStart,
   type TaskView,
   type Workflow,
+  type WorkflowPlacement,
   type WorkflowEntry,
   type WorkflowProblem,
   type WorkflowSuggestion,
@@ -55,6 +58,8 @@ type Device = { id: string; name: string }
 type First = {
   agentId?: AgentId
   options?: Record<string, string | boolean>
+  pins?: Record<string, StepPick>
+  placement?: WorkflowPlacement
   permissionMode?: WorkflowPermissionMode | 'inherit'
   language?: string
 }
@@ -884,7 +889,11 @@ export class WorkflowSuggestions {
   }
 
   /** Save: the workflow goes into the library, approved as the card drew it. */
-  async save(id: string, device?: Device): Promise<WorkflowSuggestion> {
+  async save(
+    id: string,
+    device?: Device,
+    pins?: Record<string, StepPick>,
+  ): Promise<WorkflowSuggestion> {
     const record = this.record(id)
     if (record.purpose !== 'save' || record.answer.kind !== 'waiting') {
       throw new HostError('conflict', t('workflow.cardAnswered'))
@@ -894,10 +903,11 @@ export class WorkflowSuggestions {
     try {
       const text = await this.text(record.hash)
       if (text === null) throw notFound(t('workflow.cardNotFound'))
-      const saved = await this.deps.library.create(text, {
-        sessionId: record.sessionId,
-        agentId: record.agentId,
-      })
+      const saved = await this.deps.library.create(
+        text,
+        { sessionId: record.sessionId, agentId: record.agentId },
+        pins,
+      )
       if (!('id' in saved)) throw invalidParams(problemLines(saved.problems, problemText))
       await this.deps.library.approve(saved.id, record.hash)
       record.answer = { kind: 'saved', workflowId: saved.id }
@@ -995,7 +1005,12 @@ export class WorkflowSuggestions {
       if (own?.on) continue
       items.push({ kind: 'install', ref: tool.ref, tool: tool.kind, title: tool.title })
     }
-    items.push({ kind: 'start', step: stepName(workflow, workflow.steps[0]!.id) })
+    items.push({
+      kind: 'start',
+      step: workflowStartIds(workflow)
+        .map((id) => stepName(workflow, id))
+        .join(' / '),
+    })
     return items
   }
 
@@ -1067,6 +1082,8 @@ export class WorkflowSuggestions {
       ...(record.paceReason ? { paceReason: record.paceReason } : {}),
       agentId,
       options,
+      ...(first.pins ? { pins: first.pins } : {}),
+      ...(first.placement ? { placement: first.placement } : {}),
       ...(first.permissionMode ? { permissionMode: first.permissionMode } : {}),
       ...(first.language ? { language: first.language } : {}),
     }

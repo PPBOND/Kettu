@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useState } from 'react'
 import { MultiFileDiff, WorkerPoolContext } from '@pierre/diffs/react'
+import { DIFF_COMMENT_CSS } from '@renderer/features/files/diff-comment'
 import { useDark } from '@renderer/hooks/use-dark'
 import { cn } from '@renderer/lib/utils'
 import { useDiffStyle, type DiffStyle } from '@renderer/stores/diff-style'
@@ -29,12 +30,17 @@ function DiffImpl({
   newText,
   overflow = 'wrap',
   layout = 'auto',
+  expandUnchanged,
   className,
+  selected,
+  onSelect,
+  comments,
 }: DiffProps) {
   const dark = useDark()
   const theme = useCodeThemes()
   const chosen = useDiffStyle((s) => s.style)
   const [box, setBox] = useState<HTMLDivElement | null>(null)
+  const enableGutterUtility = Boolean(comments?.renderGutterUtility)
   const wideEnough = useWideEnough(box, layout !== 'unified' && chosen === 'split')
   const diffStyle: DiffStyle = wideEnough ? 'split' : 'unified'
   const files = useMemo(
@@ -52,11 +58,15 @@ function DiffImpl({
       overflow,
       diffIndicators: 'bars' as const,
       hunkSeparators: 'line-info-basic' as const,
+      expandUnchanged,
       lineDiffType: 'word' as const,
       disableFileHeader: true,
       preferredHighlighter: 'shiki-js' as const,
+      enableGutterUtility,
+      unsafeCSS: enableGutterUtility ? DIFF_COMMENT_CSS : undefined,
+      ...(onSelect && { enableLineSelection: true, onLineSelected: onSelect }),
     }),
-    [dark, theme, diffStyle, overflow],
+    [dark, theme, diffStyle, overflow, onSelect, enableGutterUtility, expandUnchanged],
   )
   const pool = useMemo(() => getDiffsPool(), [])
   return (
@@ -67,6 +77,10 @@ function DiffImpl({
             ? { oldFile: files.oldFile, newFile: files.newFile }
             : { oldFile: null, newFile: files.newFile })}
           options={options}
+          selectedLines={selected}
+          lineAnnotations={comments?.lineAnnotations}
+          renderAnnotation={comments?.renderAnnotation}
+          renderGutterUtility={comments?.renderGutterUtility}
           className={cn('diff', className)}
         />
       </div>

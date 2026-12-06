@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  addParallelSibling,
   addParallelSplit,
   addWorkflowStep,
   connectWorkflowSteps,
@@ -10,6 +11,45 @@ import {
   patchWorkflowStep,
   removeWorkflowStep,
 } from './workflow-ast'
+
+it('round-trips the fork execution scope and parallel starts through the lossless editor', () => {
+  const raw = `# Keep this workflow comment
+format: 1
+name: Inspect
+placement:
+  mode: single # Keep the execution mode comment
+  host: local
+  project: C:/work
+steps:
+  - id: inspect
+    name: Inspect
+    prompt: Inspect the project.
+    outcomes:
+      - name: Done
+        end: done
+`
+  const sibling = addParallelSibling(raw, 'inspect', {
+    branch: 'Check',
+    join: 'Summarize',
+    joinPrompt: 'Summarize both reports.',
+  })
+  const renamed = patchWorkflowStep(sibling.yaml, sibling.stepId, { id: 'second' })
+  const scope = { mode: 'single' as const, host: 'geek', project: 'D:/work' }
+  const saved = patchWorkflowMeta(renamed, { placement: scope })
+  expect(saved).toContain('# Keep this workflow comment')
+  expect(saved).toContain('# Keep the execution mode comment')
+  const parsed = inspectWorkflowYaml(saved)
+  expect(parsed.view?.problems).toEqual([])
+  expect(parsed.view?.workflow).toMatchObject({
+    placement: scope,
+    start: ['inspect', 'second'],
+    steps: [
+      { id: 'inspect', outcomes: [{ to: ['join-1'], end: null }] },
+      { id: 'second', outcomes: [{ to: ['join-1'], end: null }] },
+      { id: 'join-1', outcomes: [{ end: 'done' }] },
+    ],
+  })
+})
 
 const COMPLEX_PARALLEL_YAML = `# Leading workflow comment
 format: 1

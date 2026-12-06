@@ -6,6 +6,8 @@ const ABSOLUTE = /^(?:[\\/]|[a-z]:[\\/])/i
 const DRIVE = /^[a-z]:/i
 const TILDE = /^~(?:$|[\\/])/
 
+export const isMarkdownFile = (path: string): boolean => /\.(md|markdown|mdx)$/i.test(path)
+
 export interface ResolvedFilePath {
   /** Absolute path as the project's host writes it, or null when unexpanded or escaping root. */
   absolutePath: string | null

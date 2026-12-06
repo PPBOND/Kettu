@@ -149,6 +149,7 @@ const LOADING: Record<MediaKind, string> = {
   video: 'block w-full',
   audio: 'block h-13.5 w-full max-w-[420px]',
   document: 'block w-full',
+  download: 'block w-full',
 }
 
 /** A file that is missing or unreadable, as a file card that can ask again. */

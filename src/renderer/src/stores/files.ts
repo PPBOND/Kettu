@@ -609,7 +609,7 @@ export const diffId = (target: Pick<DiffTarget, 'path' | 'ref' | 'repoPath'>): s
 
 /** Forgets what a closed tab read, unless another panel of the project still has the tab. */
 function release(panel: string, projectPath: string, tab: DocTab): void {
-  if (tab.kind === 'artifact' || tab.kind === 'plugin') return
+  if (tab.kind !== 'file' && tab.kind !== 'diff') return
   if (heldElsewhere(projectPath, docKey(tab), panel)) return
   if (tab.kind === 'file') {
     dropBuffer(projectPath, tab.id)
@@ -661,6 +661,9 @@ export function openFile(
   const { agent, root, ...place } = options
   const externalRoot = root && root !== projectPath ? root : undefined
   const id = externalRoot ? rootFileTabId(projectPath, externalRoot, path) : path
+  const view = useViewStore.getState()
+  const pane = view.sidePane[panel]
+  const alreadyShown = (pane === 'file' || pane === 'files') && shownFileTab(view, panel)?.id === id
   const replaced = openFileTab(
     panel,
     {
@@ -672,7 +675,8 @@ export function openFile(
     place,
   )
   if (replaced) release(panel, projectPath, replaced)
-  if (findFile(projectPath, id)) {
+  const file = findFile(projectPath, id)
+  if (file) {
     update(projectPath, id, (file) => ({ line, jump: line === null ? file.jump : file.jump + 1 }))
   } else {
     setFiles(projectPath, [
@@ -684,7 +688,8 @@ export function openFile(
       },
     ])
   }
-  void readOpenFile(projectPath, id)
+  // The newly selected tab refreshes its cached contents as it mounts.
+  if (!file?.content || alreadyShown) void readOpenFile(projectPath, id)
 }
 
 /** Reads the file a tab shows, as when the tab is selected or comes back after a restart. */
@@ -810,10 +815,10 @@ function update(
   const index = files.findIndex((file) => file.path === path)
   if (index < 0) return
   const now = files[index]!
-  setFiles(
-    projectPath,
-    files.with(index, { ...now, ...(typeof change === 'function' ? change(now) : change) }),
-  )
+  const patch = typeof change === 'function' ? change(now) : change
+  const fields = Object.keys(patch) as (keyof OpenFile)[]
+  if (fields.every((field) => Object.is(now[field], patch[field]))) return
+  setFiles(projectPath, files.with(index, { ...now, ...patch }))
 }
 
 /** The editor's word on whether its text differs from the file it started from. */
@@ -869,6 +874,16 @@ async function readOpenFile(projectPath: string, path: string, renew = false): P
       if (!renew && sameMedia(now.content, content)) return { error: null }
       // An SVG's picture has no text to set the edits against; they wait for its source.
       if (!now.dirty || !buffer || content.kind === 'media') {
+        if (
+          content.kind === 'text' &&
+          content.version &&
+          now.content?.kind === 'text' &&
+          now.content.version === content.version &&
+          now.content.editable === content.editable &&
+          now.content.path === content.path
+        ) {
+          return { error: null }
+        }
         return { content, error: null }
       }
       // Back from the picture, the source shows, and the bar says if it changed.
@@ -1042,25 +1057,41 @@ export function refreshFiles(projectPath: string): void {
   }
 }
 
+/** A re-read with the same contents can keep the snapshot used by the renderer's caches. */
+export function reuseFileDiff(previous: FileDiff | null | undefined, next: FileDiff): FileDiff {
+  return previous &&
+    previous.path === next.path &&
+    previous.oldText === next.oldText &&
+    previous.newText === next.newText &&
+    previous.binary === next.binary &&
+    previous.tooLarge === next.tooLarge
+    ? previous
+    : next
+}
+
 async function readDiff(projectPath: string, target: DiffTarget): Promise<void> {
   const key = diffKey(projectPath, diffId(target))
-  const settle = (change: Partial<DiffView>): void =>
-    useFilesStore.setState((s) =>
-      s.diffs[key] ? { diffs: { ...s.diffs, [key]: { ...s.diffs[key], ...change } } } : {},
-    )
+  const settle = (error: string | null, result?: FileDiff): void =>
+    useFilesStore.setState((s) => {
+      const shown = s.diffs[key]
+      if (!shown) return s
+      const content = result ? reuseFileDiff(shown.result, result) : shown.result
+      if (content === shown.result && error === shown.error) return s
+      return { diffs: { ...s.diffs, [key]: { result: content, error } } }
+    })
   try {
     const { path, oldPath, ref, repoPath } = target
-    settle({
-      result: await host('git.fileDiff', {
+    settle(
+      null,
+      await host('git.fileDiff', {
         projectPath: repoPath ?? projectPath,
         path,
         oldPath,
         ref,
       }),
-      error: null,
-    })
+    )
   } catch (error) {
-    settle({ error: errorMessage(error) })
+    settle(errorMessage(error))
   }
 }
 

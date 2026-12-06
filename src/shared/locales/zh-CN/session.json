@@ -832,6 +832,7 @@
     "alreadyUndone": "这一轮的文件改动已撤销",
     "undoBusy": "会话运行中，结束后可撤销",
     "review": "查看",
+    "reviewTurn": "本轮会话改动",
     "reviewRepo": "查看 {{repo}} 的改动",
     "commit": "提交并创建 PR",
     "commitShort": "提交",
@@ -983,34 +984,13 @@
       "named": "{{hello}}，{{name}}",
       "first": "你好，我是 Kettu",
       "lines": {
-        "morning": [
-          "今天从哪儿开始？",
-          "先做哪件事？"
-        ],
-        "afternoon": [
-          "接着做点什么？",
-          "适合啃块硬骨头"
-        ],
-        "evening": [
-          "还有要收尾的吗？",
-          "今天辛苦了"
-        ],
-        "late": [
-          "慢慢来",
-          "做完这件就休息"
-        ],
-        "monday": [
-          "新的一周，先做什么？",
-          "周一，慢慢进入状态"
-        ],
-        "friday": [
-          "周五了，收个尾",
-          "这周辛苦了"
-        ],
-        "weekend": [
-          "周末也在忙？",
-          "周末，做点轻松的"
-        ]
+        "morning": ["今天从哪儿开始？", "先做哪件事？"],
+        "afternoon": ["接着做点什么？", "适合啃块硬骨头"],
+        "evening": ["还有要收尾的吗？", "今天辛苦了"],
+        "late": ["慢慢来", "做完这件就休息"],
+        "monday": ["新的一周，先做什么？", "周一，慢慢进入状态"],
+        "friday": ["周五了，收个尾", "这周辛苦了"],
+        "weekend": ["周末也在忙？", "周末，做点轻松的"]
       }
     },
     "branchHint": "会话从这个分支开始",
@@ -1260,6 +1240,7 @@
       "pickerFooter": "选中后直接在主屏预览完整 Schema 流程图",
       "browseMarketplace": "全部市场 →",
       "editSchema": "编排",
+      "newSchema": "新建",
       "reviewBadge": "审阅",
       "crossReviewBadge": "换人",
       "byYouNode": "由你拍板",
@@ -1274,7 +1255,8 @@
       "stepFixedOption": "手动固定",
       "stepAutoWithHint": "选模型提示（hint）：{{hint}}",
       "stepAutoNoHint": "运行时由交棒 Agent 结合你的需求复杂度与套餐余量自动选模型。",
-      "stepFixedAgentLabel": "固定 Agent 与模型："
+      "stepFixedAgentLabel": "固定 Agent 与模型：",
+      "chooseFixedModel": "选择智能体和模型"
     }
   },
   "signIn": {
@@ -1624,7 +1606,7 @@
     "quote": "引用的文字",
     "side": "侧聊",
     "add": "加入",
-    "addKeys": "{{add}} 加入 · {{send}} 加入并立即发送"
+    "addKeys": "{{add}} 暂存批注"
   },
   "planCard": {
     "label": "计划",
@@ -1809,6 +1791,9 @@
       "inheritBadge": "继承 · {{mode}}",
       "inheritHintNamed": "沿用当前会话的权限模式（{{mode}}）",
       "inheritHintDefault": "沿用各步骤智能体的默认权限模式",
+      "saved": "工作流默认",
+      "noDefault": "运行时继承",
+      "noDefaultHint": "继承发起会话的权限或各步骤默认",
       "modes": {
         "ask": {
           "name": "每次询问",
@@ -1836,6 +1821,9 @@
     "card": {
       "label": "{{agent}} 的建议",
       "labelWaiting": "{{agent}} 的建议 · 等你处理",
+      "runOptions": "智能体、模型和速度",
+      "pinnedModels_other": "{{count}} 步已固定模型",
+      "runStep": "工作流步骤",
       "labelSave": "{{agent}} 写的工作流 · 等你处理",
       "title": "我打算这样做",
       "saveTitle": "存一个新工作流「{{name}}」",

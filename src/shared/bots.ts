@@ -1197,6 +1197,8 @@ export interface Bot {
 /** Full Bot view sent to clients, combining bot.json, ROLE.md and live aggregate counts. */
 export interface BotView extends Bot {
   roleMarkdown: string
+  /** This device has its own main conversation and does not list the host's Bot chats. */
+  guestMainOnly?: true
   /** Computers and projects derived from `grants` for clients that still read the host list. */
   authorizedHosts: BotAuthorizedHost[]
   /** Always 'ask': a missing grant shows a card. */

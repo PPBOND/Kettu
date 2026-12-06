@@ -2,21 +2,35 @@
 
 import { useMemo, type RefObject } from 'react'
 import { DIFFS_TAG_NAME, parseDiffFromFile, type FileDiffMetadata } from '@pierre/diffs'
+import type { FileDiff } from '@shared/git'
 
-/** A file's change, parsed once for the diff to draw and the footer to count its hunks. */
+const MAX_PARSED_DIFFS = 4
+const parsedDiffs = new Map<FileDiff, FileDiffMetadata>()
+
+/** Reuses parsed working-tree or commit snapshots when their tabs are switched. */
 export function useParsedDiff(
-  path: string,
+  snapshot: FileDiff,
   oldText: string | null,
   newText: string,
 ): FileDiffMetadata {
-  return useMemo(
-    () =>
-      parseDiffFromFile(oldText === null ? null : { name: path, contents: oldText }, {
-        name: path,
+  return useMemo(() => {
+    const cacheable = oldText === snapshot.oldText && newText === (snapshot.newText ?? '')
+    const parsed =
+      (cacheable && parsedDiffs.get(snapshot)) ||
+      parseDiffFromFile(oldText === null ? null : { name: snapshot.path, contents: oldText }, {
+        name: snapshot.path,
         contents: newText,
-      }),
-    [path, oldText, newText],
-  )
+      })
+    if (cacheable) {
+      parsedDiffs.delete(snapshot)
+      parsedDiffs.set(snapshot, parsed)
+      if (parsedDiffs.size > MAX_PARSED_DIFFS) {
+        const oldest = parsedDiffs.keys().next().value
+        if (oldest) parsedDiffs.delete(oldest)
+      }
+    }
+    return parsed
+  }, [snapshot, oldText, newText])
 }
 
 /**

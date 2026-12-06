@@ -159,6 +159,11 @@
       "description": "A small model writes the outline when you open it.",
       "keywords": "outline titles summary model credits"
     },
+    "promptCacheExpiryNotice": {
+      "name": "Prompt cache expiry notice",
+      "description": "Show a warning while composing a message when the prompt cache may have expired.",
+      "keywords": "prompt cache expired expiry full price reread tokens warning"
+    },
     "promptCacheDropNotice": {
       "name": "Prompt cache drop notice",
       "description": "Show a notice after a turn when measured prompt cache hits drop sharply.",
@@ -1937,7 +1942,7 @@
     "git": "The top bar’s branch and changes, pull requests and their checks all come from these two tools.",
     "advanced": "Network proxy, diagnostics and the data Kettu keeps on this computer.",
     "advanced_web": "Network proxy, diagnostics and the data Kettu keeps on {{host}}.",
-    "about": "Kettu’s version, updates and how to reach us.",
+    "about": "Kettu’s version and how to reach us.",
     "archived": "Off the sidebar but kept. Restore a project or session to put it back where it was.",
     "artifacts": "Pages ask before they read project files or ask your agent. Pages that only keep their own data don’t ask.",
     "sharing": "Publish artifacts to links, on Kettu or through your own Cloudflare account; choose who can open a page on Kettu.",
@@ -2634,6 +2639,15 @@
     }
   },
   "remote": {
+    "projectAccess": {
+      "label": "Projects and sessions",
+      "all": "All visible",
+      "allHint": "This device can use this computer’s existing projects and sessions.",
+      "isolated": "Existing files isolated",
+      "hidden": "All existing projects hidden",
+      "hiddenHint": "Hide this computer's existing projects and sessions from the list. Agents can still access files according to their host permissions.",
+      "isolatedHint": "This device gets its own projects, sessions and Bot conversations. Agents run in conversation mode."
+    },
     "keywords": "remote access phone iphone ipad android tablet device devices pair pairing qr code scan connect",
     "switch": "Remote access",
     "state": {
@@ -2872,7 +2886,8 @@
       "gone": "This device is no longer paired.",
       "failed": {
         "not_renamed": "The device could not be renamed. Try again.",
-        "not_removed": "The device could not be removed. Try again."
+        "not_removed": "The device could not be removed. Try again.",
+        "not_changed": "Project access could not be changed. Try again."
       },
       "events": {
         "paired": "Added to this computer from a scanned code",

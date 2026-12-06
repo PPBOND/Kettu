@@ -88,11 +88,15 @@ export interface SavedAttachment {
 
 /** File location metadata when a composer comment comes from the Files pane's inline review. */
 export interface DraftFileComment {
-  projectPath: string
+  /** Null when the excerpt belongs to a diff snapshot. */
+  projectPath: string | null
   path: string
-  startLine: number
-  endLine: number
+  startLine: number | null
+  endLine: number | null
   text: string
+  openPath?: string
+  prose?: boolean
+  context?: string
 }
 
 /**
@@ -177,11 +181,14 @@ function isSaved(value: unknown): value is SavedAttachment {
 function isFileComment(value: unknown): value is DraftFileComment {
   return (
     isRecord(value) &&
-    typeof value.projectPath === 'string' &&
+    (value.projectPath === null || typeof value.projectPath === 'string') &&
     typeof value.path === 'string' &&
-    typeof value.startLine === 'number' &&
-    typeof value.endLine === 'number' &&
-    typeof value.text === 'string'
+    ((value.startLine === null && value.endLine === null) ||
+      (typeof value.startLine === 'number' && typeof value.endLine === 'number')) &&
+    typeof value.text === 'string' &&
+    (value.openPath === undefined || typeof value.openPath === 'string') &&
+    (value.prose === undefined || typeof value.prose === 'boolean') &&
+    (value.context === undefined || typeof value.context === 'string')
   )
 }
 

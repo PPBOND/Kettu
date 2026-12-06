@@ -427,6 +427,24 @@ describe('the Claude Agent SDK driver', () => {
     await connection.newSession('/repo', { hidden: 'sample', memory })
     expect(sdk.last.options.systemPrompt).toEqual({ type: 'preset', preset: 'claude_code' })
 
+    await connection.newSession('/repo', {
+      isolatedRemote: true,
+      mcpServers: [kettu],
+      memory,
+      role: 'Public Bot description',
+      additionalDirectories: ['/owner'],
+    })
+    expect(sdk.last.options).toMatchObject({
+      settingSources: [],
+      tools: [],
+      strictMcpConfig: true,
+      allowDangerouslySkipPermissions: false,
+      env: expect.objectContaining({ CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' }),
+      systemPrompt: { append: 'Public Bot description' },
+    })
+    expect(sdk.last.options.additionalDirectories).toBeUndefined()
+    expect(sdk.last.options.mcpServers).toBeUndefined()
+
     await connection.newSession('/repo', { mcpServers: [kettu] })
     expect(sdk.last.options.systemPrompt).toEqual({
       type: 'preset',

@@ -1,6 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  ArrowDown01Icon,
   ArrowRight01Icon,
   BookOpen01Icon,
   CancelCircleIcon,
@@ -16,31 +15,14 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
-import { isFullAccessMode } from '@shared/agents'
-import {
-  effectiveModeOf,
-  isWorkflowPermissionMode,
-  WORKFLOW_PERMISSION_MODES,
-  type WorkflowPermissionMode,
-} from '@shared/permission-modes'
 import { keptTool, type StartItem, type StartProgress, type SuggestedTool } from '@shared/workflow'
-import type { Workflow, WorkflowStep, WorkflowSuggestion } from '@shared/workflow'
-import type { AgentId, ConfigOption, ToolEntry } from '@shared/thread'
+import type { StepPick, Workflow, WorkflowStep, WorkflowSuggestion } from '@shared/workflow'
+import type { ToolEntry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ApprovalCard } from '@renderer/components/affect/approval-card'
 import { Button } from '@renderer/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/components/ui/dialog'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@renderer/components/ui/dropdown-menu'
 import { ConnectButton } from '@renderer/features/marketplace/connect'
 import { useConnection } from '@renderer/features/marketplace/hooks'
 import { InstallButton } from '@renderer/features/marketplace/install'
@@ -56,9 +38,16 @@ import { HostScopeContext, hostScope, LOCAL_SCOPE, useHostScope } from '@rendere
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useSuggestion, useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
-import { MODE_GLYPH, modeLook } from '../composer/modes'
+import { useHostWorkflows } from '@renderer/stores/workflows'
 import { openTask, openWorkflowMarketplace } from '../new-session/open-task'
 import { listOf, localStepName, WORKFLOW_ICON } from '../new-session/workflow-picks'
+import { StepOverrideBar } from '../new-session/workflow-launch-card'
+import {
+  WorkflowPermissionField,
+  type WorkflowPermissionChoice,
+} from '@renderer/features/workflows/workflow-permission'
+import { WorkflowPlacementFields } from '@renderer/features/workflows/workflow-placement'
+import { DEFAULT_WORKFLOW_PLACEMENT, type WorkflowPlacement } from '@shared/workflow'
 import { useSessionView } from '../use-thread'
 import { revealWaiting } from './helpers'
 import { canEditSuggestion, cardIdOf, suggestionFallbackName } from './workflow-tools'
@@ -202,9 +191,18 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
   const [error, setError] = useState<string | null>(null)
   const [file, setFile] = useState(false)
   const [blocked, setBlocked] = useState<string[]>([])
-  const [permissionMode, setPermissionMode] = useState<WorkflowPermissionMode | 'inherit'>(
-    'inherit',
+  const [pins, setPins] = useState<Record<string, StepPick>>({})
+  const [placementOverride, setPlacementOverride] = useState<WorkflowPlacement | null>(null)
+  const placement = placementOverride ?? card.workflow.placement ?? DEFAULT_WORKFLOW_PLACEMENT
+  const [stepId, setStepId] = useState('')
+  // Null leaves the run to the library workflow's saved default, or to inheriting without one.
+  const [permission, setPermission] = useState<WorkflowPermissionChoice | null>(null)
+  const library = useHostWorkflows(scope.hostId).entries.find(
+    (each) => card.source.kind === 'library' && each.id === card.source.workflowId,
   )
+  const savedPermission = library?.permission ?? null
+  // The steps the library workflow pins run so unless this run picks otherwise.
+  const shownPins = useMemo(() => ({ ...library?.pins, ...pins }), [library?.pins, pins])
   const answer = card.answer
   const save = card.purpose === 'save'
   const starting = answer.kind === 'starting'
@@ -218,6 +216,8 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
     worktreeState: summary?.worktree?.state,
   })
   const name = nameOf(card.workflow, i18n.language)
+  const agentSteps = card.workflow.steps.filter((step) => step.by === 'agent')
+  const runStep = agentSteps.find((step) => step.id === stepId) ?? agentSteps[0]
 
   const edit = () => {
     useSuggestionsStore.getState().startEditing(card.sessionId, card.id)
@@ -253,7 +253,9 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
         id: card.id,
         answer: kind,
         ...(options ? { options } : {}),
-        ...(kind === 'start' ? { permissionMode } : {}),
+        ...((kind === 'start' || kind === 'save') && Object.keys(pins).length > 0 ? { pins } : {}),
+        ...(kind === 'start' && permission ? { permissionMode: permission } : {}),
+        ...(kind === 'start' && placementOverride ? { placement: placementOverride } : {}),
         ...(language ? { language } : {}),
       })
       useSuggestionsStore.getState().receive(view)
@@ -313,7 +315,66 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
         onDeny={() => void answerWith(save ? 'not_save' : 'decline').catch(() => undefined)}
         preview={
           <div className="flex min-w-0 flex-col gap-3">
-            <Chart card={card} agent={agent} />
+            <Chart card={card} agent={agent} placement={placement} pins={shownPins} />
+            {!save && !starting && !away && !archived && (
+              <WorkflowPlacementFields
+                value={placement}
+                originHostId={scope.hostId}
+                defaultProjectPath={summary?.projectPath}
+                onChange={setPlacementOverride}
+              >
+                <WorkflowPermissionField
+                  value={permission ?? savedPermission ?? 'inherit'}
+                  saved={savedPermission}
+                  inheritFrom={
+                    config ? { agentId: summary?.agentId ?? card.agentId, config } : null
+                  }
+                  onChange={setPermission}
+                />
+              </WorkflowPlacementFields>
+            )}
+            {runStep && !starting && !away && !archived && (
+              <details className="min-w-0 rounded-lg bg-subtle px-2.5 py-1.5">
+                <summary className="cursor-pointer text-meta font-medium">
+                  {t('workflow.card.runOptions')}
+                </summary>
+                <div className="mt-2 flex min-w-0 flex-col gap-2">
+                  {agentSteps.length > 1 && (
+                    <select
+                      aria-label={t('workflow.card.runStep')}
+                      value={runStep.id}
+                      onChange={(event) => setStepId(event.target.value)}
+                      className="min-w-0 rounded-md bg-surface px-2 py-1 text-meta"
+                    >
+                      {agentSteps.map((step) => (
+                        <option key={step.id} value={step.id}>
+                          {localStepName(card.workflow, step.id)}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <StepOverrideBar
+                    key={JSON.stringify([
+                      runStep.id,
+                      placement.mode === 'single' ? placement.host : null,
+                    ])}
+                    step={runStep}
+                    stepTitle={localStepName(card.workflow, runStep.id)}
+                    hostId={scope.hostId}
+                    placement={placement}
+                    currentPin={shownPins[runStep.id] ?? null}
+                    onChange={(pick) => {
+                      setPins((current) => {
+                        const next = { ...current }
+                        if (pick) next[runStep.id] = pick
+                        else delete next[runStep.id]
+                        return next
+                      })
+                    }}
+                  />
+                </div>
+              </details>
+            )}
             {save ? (
               <SaveFacts card={card} />
             ) : (
@@ -321,24 +382,11 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
               !starting && (
                 <Facts
                   card={card}
-                  sourceAgentId={summary?.agentId ?? card.agentId}
-                  sourceConfig={config}
-                  permissionMode={permissionMode}
-                  onPermissionModeChange={setPermissionMode}
-                  disabled={away}
+                  pinned={
+                    card.workflow.steps.filter((s) => s.by === 'agent' && shownPins[s.id]).length
+                  }
                 />
               )
-            )}
-            {failed && !save && (
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-meta text-secondary">
-                <PermissionPicker
-                  sourceAgentId={summary?.agentId ?? card.agentId}
-                  sourceConfig={config}
-                  value={permissionMode}
-                  onChange={setPermissionMode}
-                  disabled={away}
-                />
-              </div>
             )}
             {waiting && card.tools.length > 0 && !save && (
               <Tools tools={card.tools} onBlocked={setBlocked} />
@@ -405,7 +453,17 @@ function Summary({ card }: { card: WorkflowSuggestion }) {
 
 // The flowchart.
 
-function Chart({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
+function Chart({
+  card,
+  agent,
+  placement,
+  pins,
+}: {
+  card: WorkflowSuggestion
+  agent: string
+  placement: WorkflowPlacement
+  pins: Record<string, StepPick>
+}) {
   const scope = useHostScope()
   return (
     <WorkflowChart
@@ -414,6 +472,8 @@ function Chart({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
       agentName={agent}
       hostId={scope.hostId}
       tools={card.tools}
+      placement={placement}
+      pins={pins}
       chartRef={(el) => chartShown(card.id, el)}
     />
   )
@@ -437,21 +497,7 @@ function rough(ms: number): string {
   return runningFor(Math.max(step, Math.round(minutes / step) * step) * 60_000)
 }
 
-function Facts({
-  card,
-  sourceAgentId,
-  sourceConfig,
-  permissionMode,
-  onPermissionModeChange,
-  disabled,
-}: {
-  card: WorkflowSuggestion
-  sourceAgentId: AgentId
-  sourceConfig: readonly ConfigOption[] | undefined
-  permissionMode: WorkflowPermissionMode | 'inherit'
-  onPermissionModeChange: (next: WorkflowPermissionMode | 'inherit') => void
-  disabled: boolean
-}) {
+function Facts({ card, pinned }: { card: WorkflowSuggestion; pinned: number }) {
   const { t } = useTranslation('session')
   const steps = card.workflow.steps
   const agents = steps.filter((s) => s.by === 'agent').length
@@ -464,7 +510,11 @@ function Facts({
           ? t('workflow.card.firstRun')
           : t('workflow.card.about', { time: rough(pastMs) })}
       </Fact>
-      <Fact icon={SparklesIcon}>{t('workflow.card.autoModel')}</Fact>
+      <Fact icon={SparklesIcon}>
+        {pinned > 0
+          ? t('workflow.card.pinnedModels', { count: pinned })
+          : t('workflow.card.autoModel')}
+      </Fact>
       <Fact icon={DashboardSpeed01Icon}>
         {agents > 6 || branches ? t('workflow.card.usesMuchMore') : t('workflow.card.usesMore')}
       </Fact>
@@ -473,132 +523,7 @@ function Facts({
           {worktree ? t('workflow.card.worktree') : t('workflow.card.projectFolder')}
         </Fact>
       )}
-      <PermissionPicker
-        sourceAgentId={sourceAgentId}
-        sourceConfig={sourceConfig}
-        value={permissionMode}
-        onChange={onPermissionModeChange}
-        disabled={disabled}
-      />
     </div>
-  )
-}
-
-function PermissionPicker({
-  sourceAgentId,
-  sourceConfig,
-  value,
-  onChange,
-  disabled,
-}: {
-  sourceAgentId: AgentId
-  sourceConfig: readonly ConfigOption[] | undefined
-  value: WorkflowPermissionMode | 'inherit'
-  onChange: (next: WorkflowPermissionMode | 'inherit') => void
-  disabled: boolean
-}) {
-  const { t } = useTranslation('session')
-  const effective = sourceConfig ? effectiveModeOf(sourceAgentId, sourceConfig) : null
-  const inheritedName = effective
-    ? effective.planning
-      ? t('workflow.permission.modes.ask.name')
-      : (sourceConfig
-          ?.find((o) => o.id === effective.optionId)
-          ?.choices?.find((c) => c.value === effective.value)?.name ?? effective.value)
-    : null
-  const inheritedLook = effective
-    ? modeLook(effective.planning ? 'default' : effective.value)
-    : 'asks'
-  const activeLook = value === 'inherit' ? inheritedLook : modeLook(value)
-  const isFull =
-    value === 'full-access' ||
-    (value === 'inherit' &&
-      effective !== null &&
-      !effective.planning &&
-      isFullAccessMode(effective.value))
-  const triggerLabel =
-    value === 'inherit'
-      ? inheritedName
-        ? t('workflow.permission.inheritBadge', { mode: inheritedName })
-        : t('workflow.permission.inherit')
-      : t(`workflow.permission.modes.${value}.name`)
-  const inheritHint = inheritedName
-    ? t('workflow.permission.inheritHintNamed', { mode: inheritedName })
-    : t('workflow.permission.inheritHintDefault')
-
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <button
-            type="button"
-            disabled={disabled}
-            aria-label={t('workflow.permission.label')}
-            className={cn(
-              'inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-md border border-(--thread-line) bg-card px-2 py-0.5 text-meta transition-colors hover:text-primary disabled:opacity-50',
-              isFull ? 'text-danger hover:text-danger' : 'text-secondary',
-            )}
-          />
-        }
-      >
-        <Glyph
-          icon={MODE_GLYPH[activeLook]}
-          size={13}
-          className={cn('shrink-0', isFull ? 'text-danger' : 'text-tertiary')}
-        />
-        <span className="min-w-0 truncate">{triggerLabel}</span>
-        <Glyph icon={ArrowDown01Icon} size={11} className="shrink-0 text-tertiary" />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent side="top" align="start" sideOffset={6} className="w-76">
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>{t('workflow.permission.label')}</DropdownMenuLabel>
-          <DropdownMenuRadioGroup
-            value={value}
-            onValueChange={(next) => {
-              const str = String(next)
-              if (str === 'inherit' || isWorkflowPermissionMode(str)) onChange(str)
-            }}
-          >
-            <DropdownMenuRadioItem value="inherit" closeOnClick className="py-1.5">
-              <Glyph
-                icon={MODE_GLYPH[inheritedLook]}
-                size={14}
-                className="mt-0.5 shrink-0 self-start text-icon"
-              />
-              <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate font-medium">{t('workflow.permission.inherit')}</span>
-                <span className="truncate text-meta text-tertiary">{inheritHint}</span>
-              </span>
-            </DropdownMenuRadioItem>
-            <DropdownMenuSeparator />
-            {WORKFLOW_PERMISSION_MODES.map((level) => {
-              const look = modeLook(level)
-              const danger = look === 'full'
-              return (
-                <DropdownMenuRadioItem key={level} value={level} closeOnClick className="py-1.5">
-                  <Glyph
-                    icon={MODE_GLYPH[look]}
-                    size={14}
-                    className={cn(
-                      'mt-0.5 shrink-0 self-start',
-                      danger ? 'text-danger' : 'text-icon',
-                    )}
-                  />
-                  <span className="flex min-w-0 flex-1 flex-col">
-                    <span className={cn('truncate font-medium', danger && 'text-danger')}>
-                      {t(`workflow.permission.modes.${level}.name`)}
-                    </span>
-                    <span className="truncate text-meta text-tertiary">
-                      {t(`workflow.permission.modes.${level}.description`)}
-                    </span>
-                  </span>
-                </DropdownMenuRadioItem>
-              )
-            })}
-          </DropdownMenuRadioGroup>
-        </DropdownMenuGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
   )
 }
 

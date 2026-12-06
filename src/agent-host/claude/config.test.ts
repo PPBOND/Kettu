@@ -81,8 +81,11 @@ describe('the model choices of a Claude Code session', () => {
 describe('root bypass permission detection', () => {
   it('allows bypass for non-root users regardless of IS_SANDBOX', () => {
     expect(allowsBypassPermissions({}, 1000)).toBe(true)
-    expect(allowsBypassPermissions({}, undefined)).toBe(true)
     expect(allowsBypassPermissions({ IS_SANDBOX: '0' }, 501)).toBe(true)
+  })
+
+  it('uses the process uid when no uid is given', () => {
+    expect(allowsBypassPermissions({})).toBe(process.getuid?.() !== 0)
   })
 
   it('allows bypass for root only when IS_SANDBOX is strictly "1"', () => {

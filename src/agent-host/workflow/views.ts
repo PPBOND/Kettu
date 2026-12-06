@@ -6,6 +6,7 @@ import {
   type ArrowView,
   type RoundState,
   type RoundView,
+  type StepPick,
   type StepState,
   type TaskDeliverable,
   type TaskNeed,
@@ -288,7 +289,11 @@ export function deliverablesOf(
   return out
 }
 
-export function viewOf(task: TaskRecord, pullRequests: readonly string[] = []): TaskView {
+export function viewOf(
+  task: TaskRecord,
+  pullRequests: readonly string[] = [],
+  workflowPins: Record<string, StepPick> = {},
+): TaskView {
   return {
     ...summaryOf(task),
     text: task.text,
@@ -296,7 +301,11 @@ export function viewOf(task: TaskRecord, pullRequests: readonly string[] = []): 
     paceReason: task.paceReason,
     workflow: structuredClone(task.workflow),
     workflowHash: task.workflowHash,
+    ...(task.placement ? { placement: { ...task.placement } } : {}),
     pins: structuredClone(task.pins),
+    ...(Object.keys(workflowPins).length > 0
+      ? { workflowPins: structuredClone(workflowPins) }
+      : {}),
     notes: task.notes.map((note) => ({ ...note })),
     rounds: task.rounds.map((round) => roundView(task, round)),
     waiting: waitingView(task),

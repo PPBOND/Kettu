@@ -49,6 +49,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useOtherHosts, type OtherHost } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useChartMorph, type ChartRect } from './chart-morph'
 import {
@@ -122,7 +123,7 @@ interface StepFacts {
   state: TaskView['steps'][number]['state']
 }
 
-function factsOf(view: TaskView, stepId: string): StepFacts {
+function factsOf(view: TaskView, stepId: string, hosts: readonly OtherHost[]): StepFacts {
   const step = view.workflow.steps.find((s) => s.id === stepId)!
   const summary = view.steps.find((s) => s.id === stepId)!
   const round = latestRound(view, stepId)
@@ -136,8 +137,14 @@ function factsOf(view: TaskView, stepId: string): StepFacts {
     youReview: step.youReview,
     round,
     waiting,
-    pick: live?.by ?? waiting?.pick?.by ?? view.pins[stepId] ?? round?.by ?? null,
-    remoteHost: stepHostLabel(view, stepId),
+    pick:
+      live?.by ??
+      waiting?.pick?.by ??
+      view.pins[stepId] ??
+      round?.by ??
+      view.workflowPins?.[stepId] ??
+      null,
+    remoteHost: stepHostLabel(view, stepId, hosts),
     stepHostId: round?.hostId ?? null,
     word: stepWord(summary, view),
     state: summary.state,
@@ -266,6 +273,7 @@ function Canvas({
 }) {
   const { t } = useTranslation(['tasks', 'session'])
   const hostId = hostOfPath(view.projectPath)
+  const hosts = useOtherHosts()
   // A step the user sees says so on its node, so its send-back is not drawn as a loop.
   const drawn = useMemo(
     () => ({
@@ -277,7 +285,7 @@ function Canvas({
   const who = useAgentOptionsStore(
     useShallow((s) =>
       view.workflow.steps.map((step) => {
-        const facts = factsOf(view, step.id)
+        const facts = factsOf(view, step.id, hosts)
         const effectiveHost = facts.stepHostId ?? hostId
         return whoLine(facts, hostId, modelTextOf(s, effectiveHost, facts.pick), t)
       }),
@@ -565,6 +573,7 @@ const EndNode = memo(function EndNode({ data }: NodeProps) {
 
 const StepNode = memo(function StepNode({ data }: NodeProps) {
   const { view, stepId, index, who, selected, onSelect } = data as StepNodeData
+  const hosts = useOtherHosts()
   return (
     <>
       <Handle type="target" position={Position.Top} isConnectable={false} className="invisible!" />
@@ -576,7 +585,7 @@ const StepNode = memo(function StepNode({ data }: NodeProps) {
       />
       <StepCard
         view={view}
-        facts={factsOf(view, stepId)}
+        facts={factsOf(view, stepId, hosts)}
         index={index}
         who={who}
         selected={selected}
@@ -658,7 +667,7 @@ function StepCard({
   const action = canOpenSession
     ? t('asking.open')
     : canPin
-      ? view.pins[facts.id]
+      ? view.pins[facts.id] || view.workflowPins?.[facts.id]
         ? t('pin.change')
         : t('pin.open')
       : null

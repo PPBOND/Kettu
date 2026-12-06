@@ -149,6 +149,21 @@
       "inSync": "In sync with {{upstream}} · {{fetched}}"
     },
     "changes": {
+      "tree": "Changed files",
+      "backToList": "Back to changes",
+      "turnPart": "Change {{index}}",
+      "context": {
+        "above": {
+          "expand": "Expand code above",
+          "collapse": "Collapse code above",
+          "more": "Show more above"
+        },
+        "below": {
+          "expand": "Expand code below",
+          "collapse": "Collapse code below",
+          "more": "Show more below"
+        }
+      },
       "emptyTitle": "No changes",
       "emptyText": "Files you or the agent change show up here, ready to commit.",
       "conflicts": "Conflicts",
@@ -159,6 +174,7 @@
       "discardTicked": "Discard the changes of the ticked files",
       "openInFiles": "Open file",
       "openDiffTab": "Open full diff in tab",
+      "previewMarkdown": "Preview {{name}}",
       "openFullDiff": "Open full diff",
       "expandDiff": "Expand diff for {{name}}",
       "collapseDiff": "Collapse diff for {{name}}",

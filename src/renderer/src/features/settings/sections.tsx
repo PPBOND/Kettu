@@ -699,9 +699,14 @@ export function OutlineSummaries({ label }: { label: string }) {
   )
 }
 
-export function PromptCacheDropNotice({ label }: { label: string }) {
-  const checked =
-    useSettings().thread.promptCacheDropNotice ?? DEFAULT_SETTINGS.thread.promptCacheDropNotice
+export function PromptCacheNotice({
+  field,
+  label,
+}: {
+  field: 'promptCacheDropNotice' | 'promptCacheExpiryNotice'
+  label: string
+}) {
+  const checked = useSettings().thread[field] ?? DEFAULT_SETTINGS.thread[field]
   const [apply, error] = useApply()
   return (
     <>
@@ -709,7 +714,7 @@ export function PromptCacheDropNotice({ label }: { label: string }) {
       <SettingSwitch
         label={label}
         checked={checked}
-        onChange={(v) => apply({ thread: { promptCacheDropNotice: v } })}
+        onChange={(v) => apply({ thread: { [field]: v } })}
       />
     </>
   )

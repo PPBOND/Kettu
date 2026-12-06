@@ -69,7 +69,7 @@ import {
 import { errorMessage, host } from '@renderer/lib/host'
 import { formatShortcut, isWeb } from '@renderer/lib/platform'
 import { layoutStorage } from '@renderer/lib/storage'
-import { useFileReviews } from '@renderer/stores/file-reviews'
+import { useFileReviewMarkers } from '@renderer/stores/file-reviews'
 import {
   openDiff,
   openFile,
@@ -210,7 +210,7 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
   const fileTabs = useViewStore(useShallow((s) => fileDocsOf(s, panel)))
   const activeTab = useViewStore((s) => shownFileTab(s, panel))
   const openPath = activeTab?.id
-  const reviews = useFileReviews(panel)
+  const reviews = useFileReviewMarkers(panel)
   const changes = useFileChanges(projectPath)
   const agentTurnPaths = useAgentTurnPaths(sessionId, projectPath)
   const isRepo = useGitStore((s) => !!s.status[projectPath]?.repo)
@@ -218,7 +218,7 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
 
   const reviewCounts = useMemo(() => {
     const counts = new Map<string, number>()
-    for (const item of reviews) counts.set(item.path, (counts.get(item.path) ?? 0) + 1)
+    for (const { item } of reviews) counts.set(item.path, (counts.get(item.path) ?? 0) + 1)
     return counts
   }, [reviews])
 
@@ -384,7 +384,7 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
           </PaneEmpty>
         )}
       </div>
-      <FileReviewDock panel={panel} projectPath={projectPath} />
+      {!sessionId && <FileReviewDock panel={panel} projectPath={projectPath} />}
     </div>
   )
 

@@ -1,6 +1,11 @@
 import { create } from 'zustand'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
-import { usableWorkflow, type StepPick, type WireWorkflowEntry } from '@shared/workflow'
+import {
+  usableWorkflow,
+  type StepPick,
+  type WireWorkflowEntry,
+  type WorkflowPlacement,
+} from '@shared/workflow'
 import { readJson, writeJson } from '@renderer/lib/storage'
 
 // New session's launch mode (Chat vs Workflow), remembered workflow selection per project,
@@ -62,10 +67,15 @@ interface WorkflowChoiceStore {
   selections: Record<string, WorkflowSelection>
   /** Model scheduling policy in Workflow mode: Auto lets agents pick models from the prompt. */
   modelPolicy: WorkflowModelPolicy
-  /** One-off permission mode override for the task being composed; null uses the default mode. */
-  permissionMode: WorkflowPermissionMode | null
-  /** One-off step picks set on the New session flowchart before starting a task. */
-  stepPins: Record<string, StepPick>
+  /**
+   * The permission the task being composed runs with: a level, 'inherit' to skip the workflow's
+   * saved default, or null for that default (or inheriting when it has none).
+   */
+  permissionMode: WorkflowPermissionMode | 'inherit' | null
+  /** One-off step picks set on the New session flowchart before starting a task, per project. */
+  stepPins: Record<string, Record<string, StepPick>>
+  /** One-off computer and project for the task being composed, per project. */
+  placement: Record<string, WorkflowPlacement>
   /** Lightweight preferences when asking an agent to generate a workflow. */
   aiPrefs: WorkflowAiPrefs
 }
@@ -84,8 +94,21 @@ export const useWorkflowChoice = create<WorkflowChoiceStore>(() => ({
   modelPolicy: 'manual',
   permissionMode: null,
   stepPins: {},
+  placement: {},
   aiPrefs: { ...DEFAULT_AI_PREFS },
 }))
+
+/** Drops the one-off step picks, placement and permission composed in `projectPath`. */
+function withoutDraft(
+  s: Pick<WorkflowChoiceStore, 'stepPins' | 'placement'>,
+  projectPath: string,
+): Pick<WorkflowChoiceStore, 'stepPins' | 'placement' | 'permissionMode'> {
+  const stepPins = { ...s.stepPins }
+  const placement = { ...s.placement }
+  delete stepPins[projectPath]
+  delete placement[projectPath]
+  return { stepPins, placement, permissionMode: null }
+}
 
 /** Switches New session between Chat and Workflow mode for `projectPath`. */
 export function chooseNewSessionMode(projectPath: string, mode: NewSessionMode): void {
@@ -109,7 +132,7 @@ export function chooseWorkflow(projectPath: string, workflowId: string | null): 
       selections[projectPath] = { kind: 'library', workflowId }
       modes[projectPath] = 'workflow'
     }
-    return { chosen, selections, modes, stepPins: {} }
+    return { chosen, selections, modes, ...withoutDraft(s, projectPath) }
   })
   writeJson(KEY, useWorkflowChoice.getState().chosen)
   writeJson(MODE_KEY, useWorkflowChoice.getState().modes)
@@ -124,7 +147,7 @@ export function chooseWorkflowSelection(projectPath: string, selection: Workflow
       chosen,
       modes: { ...s.modes, [projectPath]: 'workflow' },
       selections: { ...s.selections, [projectPath]: selection },
-      stepPins: {},
+      ...withoutDraft(s, projectPath),
     }
   })
   writeJson(KEY, useWorkflowChoice.getState().chosen)
@@ -135,18 +158,25 @@ export function chooseWorkflowModelPolicy(modelPolicy: WorkflowModelPolicy): voi
   useWorkflowChoice.setState({ modelPolicy })
 }
 
-export function chooseWorkflowPermissionMode(permissionMode: WorkflowPermissionMode | null): void {
+export function chooseWorkflowPermissionMode(
+  permissionMode: WorkflowPermissionMode | 'inherit' | null,
+): void {
   useWorkflowChoice.setState({ permissionMode })
 }
 
-/** Sets or clears a one-off step override for the workflow task being composed. */
-export function setDraftStepPin(stepId: string, pick: StepPick | null): void {
+/** Sets or clears a one-off step override for the workflow task being composed in `projectPath`. */
+export function setDraftStepPin(projectPath: string, stepId: string, pick: StepPick | null): void {
   useWorkflowChoice.setState((s) => {
-    const stepPins = { ...s.stepPins }
-    if (pick === null) delete stepPins[stepId]
-    else stepPins[stepId] = pick
-    return { stepPins }
+    const pins = { ...s.stepPins[projectPath] }
+    if (pick === null) delete pins[stepId]
+    else pins[stepId] = pick
+    return { stepPins: { ...s.stepPins, [projectPath]: pins } }
   })
+}
+
+/** Sets the one-off computer and project for the workflow task being composed in `projectPath`. */
+export function setDraftPlacement(projectPath: string, placement: WorkflowPlacement): void {
+  useWorkflowChoice.setState((s) => ({ placement: { ...s.placement, [projectPath]: placement } }))
 }
 
 export function toggleWorkflowAiPref(key: keyof WorkflowAiPrefs): void {
@@ -155,9 +185,9 @@ export function toggleWorkflowAiPref(key: keyof WorkflowAiPrefs): void {
   }))
 }
 
-/** Resets one-off overrides after a workflow task starts. */
-export function taskStarted(): void {
-  useWorkflowChoice.setState({ permissionMode: null, stepPins: {} })
+/** Resets one-off overrides after a workflow task starts in `projectPath`. */
+export function taskStarted(projectPath: string): void {
+  useWorkflowChoice.setState((s) => withoutDraft(s, projectPath))
 }
 
 /**

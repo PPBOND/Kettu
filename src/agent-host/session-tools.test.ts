@@ -33,6 +33,7 @@ import {
   type ToolStopResult,
 } from './session-tools'
 import type { ModeRank, StartedScope } from './started-mode'
+import { mockNonRootUser } from './testing/non-root'
 
 const caller: Caller = { sessionId: 'starter', project: '/repo' }
 
@@ -841,6 +842,7 @@ describe('start_session mode', () => {
   })
 
   it('explains lowering when a lower-mode same-scope parent requests Full access', async () => {
+    mockNonRootUser()
     const { tools: t } = starting({
       agent: { id: 'claude-code', name: 'Claude Code' },
       starterRank: 2,
@@ -942,6 +944,7 @@ describe('start_session mode', () => {
   })
 
   it('caps cross-scope callers by Settings > Agents startMode / defaultMode and allows same-scope unranked owner callers up to Full access', async () => {
+    mockNonRootUser()
     const withSetting = starting({
       agent: { id: 'codex', name: 'Codex' },
       starterRank: null,

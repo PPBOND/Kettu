@@ -126,15 +126,6 @@
     "newTab": "New tab",
     "closeTab": "Close {{name}}"
   },
-  "annotate": {
-    "start": "Annotate",
-    "startHint": "Annotate page element",
-    "exit": "Exit annotation mode",
-    "done": "Done",
-    "activeHint": "Click an element on the page to reference it in the composer",
-    "disabledNoPage": "Annotate · Open a web page first",
-    "disabledAgent": "Annotate · Take over the page from {{agent}} first"
-  },
   "find": {
     "toggle": "Find in page",
     "label": "Find in page",

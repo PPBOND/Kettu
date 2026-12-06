@@ -6,18 +6,21 @@ import { memo, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'reac
 import { SparklesIcon, Tick02Icon, UserIcon } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
-import {
-  isLocalHostAlias,
-  type SuggestedTool,
-  type Workflow,
-  type WorkflowStep,
+import type {
+  StepPick,
+  SuggestedTool,
+  Workflow,
+  WorkflowPlacement,
+  WorkflowStep,
 } from '@shared/workflow'
 import type { AgentId } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { listOf, localStepName } from '@renderer/features/session/new-session/workflow-picks'
+import { workflowHostName } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
+import { useOtherHosts } from '@renderer/stores/hosts'
 import { layoutFlow, sideways, type FlowEdge, type FlowMetrics } from './flow-layout'
 import { outcomeTitle, whoPicksText } from './model'
 import { SidewaysFlow } from './sideways-flow'
@@ -53,6 +56,33 @@ const NAME_MAX_W = 112
 
 const nameLines = (name: string, width: number) => wrappedLines(name, NAME.size, NAME.weight, width)
 
+const NO_PINS: Readonly<Record<string, StepPick>> = {}
+
+/** Another computer a step runs on, by the name to show, with its project when one is set. */
+interface StepTarget {
+  host: string
+  project: string | null
+}
+
+/**
+ * The other computer each step runs on, as the host picks it when the task starts: none in a
+ * single-computer workflow, whose one computer the card shows; else a pin's, then the step's own.
+ */
+function stepTargets(
+  workflow: Workflow,
+  placement: WorkflowPlacement | undefined,
+  pins: Readonly<Record<string, StepPick>>,
+  hosts: ReadonlyArray<{ id: string; name: string }>,
+): (StepTarget | null)[] {
+  if ((placement ?? workflow.placement)?.mode === 'single') return workflow.steps.map(() => null)
+  return workflow.steps.map((step) => {
+    const pin = pins[step.id]
+    const host = workflowHostName(pin?.host !== undefined ? pin.host : step.host, hosts)
+    const project = pin?.project !== undefined ? pin.project : step.project
+    return host ? { host, project: project ?? null } : null
+  })
+}
+
 /** The narrowest text width, up to the cap, at which a name takes at most `lines` lines. */
 function widthFor(name: string, lines: number): number {
   let low = 0
@@ -77,6 +107,10 @@ export interface WorkflowChartProps {
   hostId: string | null
   /** The tools the workflow names, for their titles. */
   tools?: readonly SuggestedTool[]
+  /** Where the task is to run, as the card has it set; the workflow's own placement otherwise. */
+  placement?: WorkflowPlacement
+  /** Picks the card made for steps, whose computers take the place of the steps' own. */
+  pins?: Readonly<Record<string, StepPick>>
   className?: string
   chartRef?: Ref<HTMLDivElement>
 }
@@ -87,10 +121,17 @@ export const WorkflowChart = memo(function WorkflowChart({
   agentName = '',
   hostId,
   tools = [],
+  placement,
+  pins = NO_PINS,
   className,
   chartRef,
 }: WorkflowChartProps) {
   const { t } = useTranslation(['session', 'tasks'])
+  const hosts = useOtherHosts()
+  const targets = useMemo(
+    () => stepTargets(workflow, placement, pins, hosts),
+    [workflow, placement, pins, hosts],
+  )
   const box = useRef<HTMLDivElement>(null)
   const [room, setRoom] = useState(0)
   useLayoutEffect(() => {
@@ -130,7 +171,7 @@ export const WorkflowChart = memo(function WorkflowChart({
     const oneLine = Math.max(
       0,
       ...workflow.steps
-        .map((step, index) => stepLine(tools, step, index, t)?.text ?? '')
+        .map((step, index) => stepLine(tools, step, index, t, targets[index] ?? null)?.text ?? '')
         .map((text) => Math.ceil(textWidth(text, UNDER.size, UNDER.weight)) + 1)
         .filter((width) => width <= NAME_MAX_W),
     )
@@ -142,7 +183,7 @@ export const WorkflowChart = memo(function WorkflowChart({
     const tallest = Math.max(
       ...workflow.steps.map((step, index) => {
         const name = Math.min(NAME.lines, nameLines(names[index]!, width))
-        const under = stepLine(tools, step, index, t)
+        const under = stepLine(tools, step, index, t, targets[index] ?? null)
         const lines = under
           ? Math.min(UNDER.lines, wrappedLines(under.text, UNDER.size, UNDER.weight, width))
           : 0
@@ -150,7 +191,7 @@ export const WorkflowChart = memo(function WorkflowChart({
       }),
     )
     return { ...base, nodeH: TILE_X + width, nodeW: Math.max(base.nodeW, tallest) }
-  }, [drawn, workflow, tools, room, t])
+  }, [drawn, workflow, tools, targets, room, t])
   // Only the lanes are named, where there is room; a forward arrow's gap is too short.
   const label = (edge: FlowEdge): string | null =>
     (edge.back || (edge.to === 'end:dropped' && edge.points.length > 4)) && edge.outcomes.length > 0
@@ -178,6 +219,7 @@ export const WorkflowChart = memo(function WorkflowChart({
                 tools={tools}
                 step={workflow.steps[index]!}
                 index={index}
+                target={targets[index] ?? null}
                 agentId={agentId}
                 agentName={agentName}
                 hostId={hostId}
@@ -210,6 +252,7 @@ function stepLine(
   step: WorkflowStep,
   index: number,
   t: TFunction<['session', 'tasks']>,
+  target: StepTarget | null,
 ): { text: string; you: boolean } | null {
   if (step.by === 'you') return { text: t('workflow.card.node.yours'), you: true }
   if (step.youReview) {
@@ -219,9 +262,7 @@ function stepLine(
     }
   }
   if (step.reviewOf.length > 0) return { text: t('workflow.card.node.other'), you: false }
-  if (step.host && !isLocalHostAlias(step.host)) {
-    return { text: t('tasks:flow.onHost', { host: step.host }), you: false }
-  }
+  if (target) return { text: t('tasks:flow.onHost', { host: target.host }), you: false }
   const titles = toolTitles(tools, step)
   if (titles.length > 0)
     return { text: t('workflow.card.node.uses', { tools: listOf(titles) }), you: false }
@@ -243,6 +284,7 @@ function StepTile({
   tools,
   step,
   index,
+  target,
   agentId,
   agentName,
   hostId,
@@ -251,13 +293,14 @@ function StepTile({
   tools: readonly SuggestedTool[]
   step: WorkflowStep
   index: number
+  target: StepTarget | null
   agentId: AgentId | null
   agentName: string
   hostId: string | null
 }) {
   const { t } = useTranslation(['session', 'tasks'])
   const name = localStepName(workflow, step.id)
-  const line = stepLine(tools, step, index, t)
+  const line = stepLine(tools, step, index, t, target)
   const titles = toolTitles(tools, step)
   const who =
     step.by === 'you'
@@ -303,10 +346,10 @@ function StepTile({
           {step.youReview && step.by === 'agent' && (
             <span className="text-secondary">{t('workflow.card.tip.see')}</span>
           )}
-          {step.host && !isLocalHostAlias(step.host) && (
+          {target && (
             <span className="text-secondary">
-              {t('tasks:flow.onHost', { host: step.host })}
-              {step.project ? ` · ${step.project}` : ''}
+              {t('tasks:flow.onHost', { host: target.host })}
+              {target.project ? ` · ${target.project}` : ''}
             </span>
           )}
           {titles.length > 0 && (

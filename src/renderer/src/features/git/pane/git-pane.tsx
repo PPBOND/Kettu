@@ -508,7 +508,10 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                 </div>
               )}
               <SyncStrip status={status} pr={pr} gh={gh} files={files} onHandOff={handOff} />
-              <TabsContent value="changes" className={PAGE}>
+              <TabsContent
+                value="changes"
+                className="flex min-h-0 flex-1 flex-col overflow-hidden pt-1"
+              >
                 <ChangesPage
                   panel={panel}
                   panelProjectPath={projectPath}

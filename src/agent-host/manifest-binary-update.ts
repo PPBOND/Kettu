@@ -156,10 +156,6 @@ export function manifestUpdateCommand(manifestUrl: string, targetPath: string): 
   return `${manifestUrl} -> ${targetPath}`
 }
 
-function platformPath(platform: Platform): typeof path.posix {
-  return platform === 'win32' ? path.win32 : path.posix
-}
-
 function downloadName(url: string): string {
   try {
     return decodeURIComponent(new URL(url).pathname.split('/').pop() ?? url) || url
@@ -266,18 +262,13 @@ export async function fetchManifestRelease(options: {
 }
 
 /** Locates the extracted binary inside `dir`, matching `entryName` at top level or one level down. */
-async function findExtractedBinary(
-  dir: string,
-  entryName: string,
-  platform: Platform,
-): Promise<string | null> {
-  const p = platformPath(platform)
-  const direct = p.join(dir, entryName)
+async function findExtractedBinary(dir: string, entryName: string): Promise<string | null> {
+  const direct = path.join(dir, entryName)
   if ((await stat(direct).catch(() => null))?.isFile()) return direct
   const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
   for (const entry of entries) {
     if (!entry.isDirectory()) continue
-    const nested = p.join(dir, entry.name, entryName)
+    const nested = path.join(dir, entry.name, entryName)
     if ((await stat(nested).catch(() => null))?.isFile()) return nested
   }
   return null
@@ -307,14 +298,13 @@ export async function installManifestBinary(
 
   // Follow symlinks when updating an existing file so the real binary is replaced cleanly.
   const dest = await realpath(options.targetPath).catch(() => options.targetPath)
-  const p = platformPath(platform)
-  const dir = p.dirname(dest)
+  const dir = path.dirname(dest)
   await mkdir(dir, { recursive: true })
 
   const token = randomBytes(6).toString('hex')
-  const downloadFile = p.join(dir, `.kettu-update-${token}.download`)
-  const extractDir = p.join(dir, `.kettu-update-${token}.extract`)
-  const stagedFile = p.join(dir, `.kettu-update-${token}.staged`)
+  const downloadFile = path.join(dir, `.kettu-update-${token}.download`)
+  const extractDir = path.join(dir, `.kettu-update-${token}.extract`)
+  const stagedFile = path.join(dir, `.kettu-update-${token}.staged`)
   const timeout = AbortSignal.timeout(options.timeoutMs)
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
 
@@ -372,7 +362,7 @@ export async function installManifestBinary(
       await mkdir(extractDir, { recursive: true })
       const decompress = await loadDecompress()
       await decompress(downloadFile, extractDir)
-      const extracted = await findExtractedBinary(extractDir, spec.archiveEntry, platform)
+      const extracted = await findExtractedBinary(extractDir, spec.archiveEntry)
       if (!extracted) {
         throw new Error(t('agent.binaryInstall.programMissing', { command: spec.archiveEntry }))
       }

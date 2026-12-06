@@ -116,12 +116,6 @@ import { cancelPendingSummary, enqueueSessionSummary } from '@renderer/stores/fr
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { initSettings, useSettingsStore } from '@renderer/stores/settings'
 import { hostScopeEvent, hostScopeOpened } from '@renderer/stores/host-scope'
-import {
-  fleetHostClosed,
-  fleetHostEvent,
-  fleetHostOpened,
-  initFleetUpdates,
-} from '@renderer/stores/fleet-updates'
 import { initHosts, loadHosts, otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { initRemote } from '@renderer/stores/remote'
 import { initSharing } from '@renderer/stores/sharing'
@@ -139,7 +133,6 @@ import {
   receiveSessionBrowserTabs,
 } from '@renderer/stores/session-browser-tabs'
 import { forgetViewers, receiveViewers } from '@renderer/stores/viewers'
-import { initUpdates } from '@renderer/stores/updates'
 import { initDebug } from '@renderer/stores/debug'
 import {
   followUsageHosts,
@@ -355,7 +348,6 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     return
   }
   if (hostId !== null) {
-    fleetHostEvent(hostId, event)
     return hostScopeEvent(hostId, event)
   }
   switch (event.type) {
@@ -714,15 +706,11 @@ export function bootstrap(): Promise<unknown> {
   void initRemote()
   // A host without them, as the daemon, is never asked.
   whenHostHas('sharing', () => void initSharing())
-  whenHostHas('updates', () => {
-    initUpdates().catch((error: unknown) => console.error('Could not read the updates', error))
-  })
   // What the desktop app's main does for its windows; the web client has none of it.
   if (!isWeb) {
     initDebug().catch((error: unknown) => console.error('Could not read debug mode', error))
     initHosts()
     followBotHosts((id) => otherHosts(useHostsStore.getState()).some((h) => h.id === id))
-    initFleetUpdates()
     void loadHosts()
     initHostSessions({
       event: (hostId, event) => onHostEvent(event, hostId),
@@ -734,7 +722,6 @@ export function bootstrap(): Promise<unknown> {
         tasksHostOpened(hostId)
         suggestionsHostOpened(hostId)
         hostScopeOpened(hostId)
-        fleetHostOpened(hostId)
         hostRequestsOpened(hostId)
         hostRestarted(hostId)
         hostLoadOpened(hostId)
@@ -755,7 +742,6 @@ export function bootstrap(): Promise<unknown> {
         botsHostClosed(hostId)
         tasksHostClosed(hostId)
         hostLoadClosed(hostId)
-        fleetHostClosed(hostId)
         gitHostClosed(hostId)
         autoFixHostClosed(hostId)
       },
