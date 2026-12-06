@@ -11,6 +11,7 @@ import type {
   UserContent,
 } from '@shared/thread'
 import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
+import { providerErrorMessage } from '../errors'
 import { t } from '../i18n'
 import { isSleepToolName } from '../interruptible-wait'
 import {
@@ -1093,10 +1094,38 @@ export class ClaudeMapper {
   private system(message: SystemMessage): Delivery[] | null {
     const parent = this.sessionId
     switch (message.subtype) {
-      case 'api_retry':
+      case 'api_retry': {
         // The request goes out again, so its first token is timed from the retry.
         this.lastSentAt = Date.now()
-        return []
+        const { attempt, max_retries, retry_delay_ms, error_status } = message
+        const http = typeof error_status === 'number' ? `HTTP ${error_status}` : undefined
+        const reason = providerErrorMessage(message.message, message.error)
+        const title = reason ?? http
+        if (!title) return []
+        const retry =
+          typeof attempt === 'number' &&
+          typeof max_retries === 'number' &&
+          typeof retry_delay_ms === 'number'
+            ? t('agent.retryAttemptIn', { attempt, total: max_retries, delay: retry_delay_ms })
+            : undefined
+        const description = providerErrorMessage(reason ? http : undefined, retry)
+        return [
+          {
+            sessionId: parent,
+            map: (ctx) => {
+              const out = output()
+              addEntry(ctx, out, {
+                kind: 'notice',
+                id: ctx.nextId(),
+                severity: 'warning',
+                title,
+                ...(description ? { description } : {}),
+              })
+              return out
+            },
+          },
+        ]
+      }
       case 'init':
       case 'session_state_changed':
       case 'hook_started':

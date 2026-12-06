@@ -6,6 +6,7 @@ import {
   canRunWorkflowSteps,
   stepName,
   usableWorkflow,
+  workflowStartIds,
   type Workflow,
   type WireWorkflowEntry,
   type WorkflowStep,
@@ -21,6 +22,11 @@ export const WORKFLOW_ICON = FlowIcon
 /** Every harness Kettu supports can run a workflow's steps. */
 export function runsSteps(status: { id?: AgentId; harnessId: string }): boolean {
   return canRunWorkflowSteps((status.id ?? status.harnessId) as AgentId)
+}
+
+export function startsWithAgent(workflow: Workflow): boolean {
+  const starts = workflowStartIds(workflow)
+  return workflow.steps.some((step) => step.by === 'agent' && starts.includes(step.id))
 }
 
 const isSelect = (option: ConfigOption | undefined): option is ConfigOption =>

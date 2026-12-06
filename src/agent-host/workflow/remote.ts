@@ -25,10 +25,13 @@ export function remoteSessionKey(hostId: string, sessionId: string): string {
  * 本次任务 Pin > Workflow 级 Pin > YAML 节点声明。
  */
 export function stepTargetSpecs(
-  task: TaskRecord,
+  task: Pick<TaskRecord, 'pins' | 'placement'>,
   step: WorkflowStep,
   workflowPins: Record<string, StepPick>,
 ): { host: string | null; project: string | null } {
+  if (task.placement?.mode === 'single') {
+    return { host: task.placement.host, project: task.placement.project ?? null }
+  }
   const taskPin = task.pins[step.id]
   const wfPin = workflowPins[step.id]
   const host =
@@ -122,6 +125,23 @@ export function resolveRemoteProject(
   return null
 }
 
+/** Resolves a chosen project without falling back to another directory. */
+export function explicitRemoteProject(
+  projects: HostBridgeTarget['projects'],
+  spec: string,
+): string | null {
+  spec = spec.trim()
+  const exact = projects.find((project) => project.path === spec)
+  if (exact) return exact.path
+  if (looksLikeAbsolutePath(spec)) return spec
+  const norm = spec.trim().toLowerCase()
+  const named = projects.filter(
+    (project) =>
+      project.name.trim().toLowerCase() === norm || basenameOf(project.path).toLowerCase() === norm,
+  )
+  return named.length === 1 ? named[0]!.path : null
+}
+
 /**
  * 为远端步骤选择目标主机上的执行 Agent：
  * - 若有固定或指定 Agent，校验其存在性、Harness 兼容性与就绪状态。
@@ -183,6 +203,7 @@ export function remoteSessionOptions(
   if (pick.effort !== null && fallback.level !== null) {
     options[fallback.level] = pick.effort
   }
+  if (pick.speed) options[pick.speed.id] = pick.speed.value
 
   const resolvedPermission = resolveWorkflowStepPermission({
     policy,

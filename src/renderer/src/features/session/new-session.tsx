@@ -170,7 +170,7 @@ import { TaskWorktreeNote, TaskWorktreeTag } from './new-session/workflow-menu'
 import { WorkflowLaunchCard } from './new-session/workflow-launch-card'
 import { WorkflowModelPicker } from './new-session/workflow-model-picker'
 import { ModeSwitch } from './new-session/mode-switch'
-import { runsSteps, workflowName } from './new-session/workflow-picks'
+import { runsSteps, startsWithAgent, workflowName } from './new-session/workflow-picks'
 import { WorktreeTrayTag } from './worktree/worktree-tag'
 import {
   currentBase,
@@ -507,7 +507,7 @@ function DraftComposer({
   const sessionMode = useWorkflowChoice((s) => (taskPath ? (s.modes[taskPath] ?? 'chat') : 'chat'))
   const storedSelection = useWorkflowChoice((s) => (taskPath ? s.selections[taskPath] : undefined))
   const modelPolicy = useWorkflowChoice((s) => s.modelPolicy)
-  const draftStepPins = useWorkflowChoice((s) => s.stepPins)
+  const draftStepPins = useWorkflowChoice((s) => (taskPath ? s.stepPins[taskPath] : undefined))
   const aiPrefs = useWorkflowChoice((s) => s.aiPrefs)
   const workflowMode = !!taskPath && sessionMode === 'workflow'
   const selection = useMemo(
@@ -534,7 +534,7 @@ function DraftComposer({
   const firstOff =
     startingTask &&
     modelPolicy === 'manual' &&
-    (!workflow || workflow.workflow.steps[0]?.by === 'agent') &&
+    (!workflow || startsWithAgent(workflow.workflow)) &&
     !!status &&
     !runsSteps(status)
   const libraryPendingApproval =
@@ -655,7 +655,8 @@ function DraftComposer({
     if (!startAgentId || !taskPath) return
     const taken = box.take()
     const base = gitStatus ? currentBase(gitStatus) : null
-    const pins = Object.keys(draftStepPins).length > 0 ? draftStepPins : undefined
+    const pins = draftStepPins && Object.keys(draftStepPins).length > 0 ? draftStepPins : undefined
+    const placement = useWorkflowChoice.getState().placement[taskPath]
     try {
       const view = await useTasksStore.getState().start(
         {
@@ -666,12 +667,13 @@ function DraftComposer({
           autoAgent: modelPolicy === 'auto',
           options: modelPolicy === 'auto' ? {} : options,
           ...(pins ? { pins } : {}),
+          ...(placement ? { placement } : {}),
           ...(permissionMode ? { permissionMode } : {}),
           ...(base ? { worktree: { base } } : {}),
         },
         hostId,
       )
-      taskStarted()
+      taskStarted(taskPath)
       openTask(view.id)
     } catch (error) {
       box.restore(taken)(error)
@@ -874,10 +876,13 @@ function DraftComposer({
     if (agentId) setOption(hostId, agentId, optionId, value)
     return Promise.resolve(true)
   }
-  const rawMode = config?.find((o): o is SelectOption => o.category === 'mode' && isSelect(o))
-  const mode: SelectOption | undefined = useMemo(() => {
-    if (!agentId) return undefined
-    if (!startingTask) return rawMode
+  const { rawMode, mode } = useMemo<{
+    rawMode: SelectOption | undefined
+    mode: SelectOption | undefined
+  }>(() => {
+    const rawMode = config?.find((o): o is SelectOption => o.category === 'mode' && isSelect(o))
+    if (!agentId) return { rawMode, mode: undefined }
+    if (!startingTask) return { rawMode, mode: rawMode }
     if (rawMode) {
       const choices = rawMode.choices.filter((c) => c.value !== 'plan')
       if (choices.length > 0) {
@@ -885,7 +890,7 @@ function DraftComposer({
           const value = choices.some((c) => c.value === rawMode.value)
             ? rawMode.value
             : choices[0]!.value
-          return { ...rawMode, value, choices }
+          return { rawMode, mode: { ...rawMode, value, choices } }
         }
         const planning = effectiveModeOf(agentId, config ?? [rawMode])?.planning === true
         const mapped =
@@ -903,22 +908,25 @@ function DraftComposer({
                 }).mode?.value
               : rawMode.value
         const value = mapped && choices.some((c) => c.value === mapped) ? mapped : choices[0]!.value
-        return { ...rawMode, value, choices }
+        return { rawMode, mode: { ...rawMode, value, choices } }
       }
     }
     return {
-      id: 'workflow_permission',
-      name: t('workflow.permission.label'),
-      category: 'mode',
-      type: 'select',
-      value: workflowPermissionMode ?? 'ask',
-      choices: WORKFLOW_PERMISSION_MODES.map((level) => ({
-        value: level,
-        name: t(`workflow.permission.modes.${level}.name`),
-        description: t(`workflow.permission.modes.${level}.description`),
-      })),
+      rawMode,
+      mode: {
+        id: 'workflow_permission',
+        name: t('workflow.permission.label'),
+        category: 'mode',
+        type: 'select',
+        value: workflowPermissionMode ?? 'ask',
+        choices: WORKFLOW_PERMISSION_MODES.map((level) => ({
+          value: level,
+          name: t(`workflow.permission.modes.${level}.name`),
+          description: t(`workflow.permission.modes.${level}.description`),
+        })),
+      },
     }
-  }, [agentId, startingTask, rawMode, config, workflowPermissionMode, t])
+  }, [agentId, startingTask, config, workflowPermissionMode, t])
   const pickMode = (optionId: string, value: string | boolean) => {
     if (startingTask && agentId && typeof value === 'string') {
       if (rawMode && !isRankedHarness(harnessOf(agentId))) {

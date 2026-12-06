@@ -7,7 +7,7 @@ import { harnessOf } from '@shared/agents'
 import { carriedLevel } from '@shared/effort'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import { limitsForModel, modelOptionForValue } from '@shared/plan-limits'
-import type { StepPick } from '@shared/workflow'
+import { isWorkflowSpeedId, workflowSpeed, type StepPick } from '@shared/workflow'
 import { isConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
 import { modelNoteOf, type AgentDefinition } from '../catalog'
 import type { WorkflowAgent, WorkflowModel } from './picks'
@@ -152,8 +152,8 @@ function configuredFallbackOptions(options: AgentOptions | null): Record<string,
 export function optionsOfPick(
   options: AgentOptions | null,
   pick: StepPick,
-): Record<string, string> {
-  const out: Record<string, string> = {}
+): Record<string, string | boolean> {
+  const out: Record<string, string | boolean> = {}
   const model = modelOption(options)
   const fallback = fallbackOptionIds(pick.agentId)
   if (pick.model !== null) {
@@ -162,8 +162,8 @@ export function optionsOfPick(
     Object.assign(out, configuredFallbackOptions(options))
   }
   if (pick.effort !== null) {
-    const targetModel =
-      pick.model ?? (model && typeof out[model.id] === 'string' ? out[model.id]! : null)
+    const rememberedModel = model ? out[model.id] : null
+    const targetModel = pick.model ?? (typeof rememberedModel === 'string' ? rememberedModel : null)
     const ownLevel = ownLevelOption(options, targetModel)
     if (ownLevel && ownLevel.choices && ownLevel.choices.length > 0) {
       const carried = carriedLevel(ownLevel, pick.effort)
@@ -173,6 +173,7 @@ export function optionsOfPick(
       if (levelId !== null) out[levelId] = pick.effort
     }
   }
+  if (pick.speed) out[pick.speed.id] = pick.speed.value
   return out
 }
 
@@ -191,6 +192,7 @@ export function pickOfOptions(
   const ownLevel = ownLevelOption(options, modelValue)
   const levelId = levelOptionId(options, agentId, modelValue)
   const effort = levelId ? values[levelId] : undefined
+  const speed = workflowSpeed(values)
   return {
     agentId,
     model: modelValue,
@@ -200,6 +202,7 @@ export function pickOfOptions(
         : typeof ownLevel?.value === 'string'
           ? ownLevel.value
           : null,
+    ...(speed ? { speed } : {}),
   }
 }
 
@@ -231,8 +234,10 @@ export function mergeWorkflowOptions(
     typeof inheritedModel === 'string' &&
     explicitModel !== inheritedModel
   const out: Record<string, string | boolean> = {}
+  const speedOverridden = workflowSpeed(explicit) !== undefined
   for (const [id, value] of Object.entries(inherited)) {
     if (modelOverridden && levelIds.has(id)) continue
+    if ((modelOverridden || speedOverridden) && isWorkflowSpeedId(id)) continue
     out[id] = value
   }
   return { ...out, ...explicit }

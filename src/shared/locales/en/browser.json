@@ -128,10 +128,10 @@
   },
   "annotate": {
     "start": "Annotate",
-    "startHint": "Annotate page element",
+    "startHint": "Annotate a page selection or element",
     "exit": "Exit annotation mode",
     "done": "Done",
-    "activeHint": "Click an element on the page to reference it in the composer",
+    "activeHint": "Drag to select text or click a field. Click its reference in the composer to add a comment.",
     "disabledNoPage": "Annotate · Open a web page first",
     "disabledAgent": "Annotate · Take over the page from {{agent}} first"
   },

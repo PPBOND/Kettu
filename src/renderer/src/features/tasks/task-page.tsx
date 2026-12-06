@@ -14,7 +14,7 @@ import { useTranslation } from 'react-i18next'
 import { useDefaultLayout } from 'react-resizable-panels'
 import { useShallow } from 'zustand/react/shallow'
 import { githubReferenceOf, type GitHubReference } from '@shared/git'
-import type { TaskSummary, TaskView } from '@shared/workflow'
+import { workflowStartIds, type TaskSummary, type TaskView } from '@shared/workflow'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
@@ -92,7 +92,7 @@ function defaultStepOf(view: TaskView): string {
     view.steps.find((s) => s.state === 'running' || s.state === 'needs_you' || s.state === 'error')
       ?.id ??
     [...view.steps].reverse().find((s) => s.state === 'done')?.id ??
-    view.workflow.steps[0]?.id ??
+    workflowStartIds(view.workflow)[0] ??
     ''
   return active
 }

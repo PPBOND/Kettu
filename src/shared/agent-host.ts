@@ -2372,6 +2372,8 @@ export interface HostContract {
       // The first step's agent and its option values, as the session runs them.
       agentId?: AgentId
       options?: Record<string, string | boolean>
+      pins?: Record<string, StepPick>
+      placement?: import('./workflow').WorkflowPlacement
       // Explicit task-level permission override for `start`, or `'inherit'` for the source session.
       permissionMode?: WorkflowPermissionMode | 'inherit'
       // Optional BCP 47 UI language tag of the client starting the task, for auto-generated titles.

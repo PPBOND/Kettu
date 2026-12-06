@@ -136,6 +136,9 @@ vi.mock('@renderer/stores/sessions', () => ({
 
 vi.mock('@renderer/stores/hosts', () => ({
   useOtherHost: () => mockOtherHost,
+  useOtherHosts: () => [],
+  useHostsStore: (selector: (state: { status: null }) => unknown) => selector({ status: null }),
+  useLocalHostLabel: (fallback: string) => fallback,
   isAway: (connection: string) => connection === 'offline',
 }))
 

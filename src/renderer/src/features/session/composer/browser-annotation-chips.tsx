@@ -4,13 +4,16 @@ import {
   Globe02Icon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { BrowserElementAnnotation } from '@shared/browser'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
+import { FileCommentCard } from '@renderer/features/files/file-comment-pop'
 import {
   browserAnnotationHost,
   browserAnnotationLabel,
   removeDraftBrowserAnnotation,
+  setDraftBrowserAnnotationComment,
   useDraftBrowserAnnotations,
 } from './browser-annotations'
 
@@ -21,7 +24,13 @@ import {
 export function BrowserAnnotationChips({ draft, onLeave }: { draft: string; onLeave: () => void }) {
   const { t } = useTranslation('composer')
   const items = useDraftBrowserAnnotations(draft)
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const editing = items.find((item) => item.id === editingId)
   if (items.length === 0) return null
+  const close = () => {
+    setEditingId(null)
+    onLeave()
+  }
 
   return (
     <div
@@ -47,7 +56,8 @@ export function BrowserAnnotationChips({ draft, onLeave }: { draft: string; onLe
                 render={
                   <button
                     type="button"
-                    aria-label={t('browserAnnotations.inspect', { label })}
+                    aria-label={t('browserAnnotations.editComment', { label })}
+                    onClick={() => setEditingId(item.id)}
                     className="flex min-w-0 flex-1 items-center gap-1.5 rounded-sm text-left outline-none transition-colors duration-(--duration-fast) hover:text-primary focus-ring"
                   />
                 }
@@ -58,7 +68,7 @@ export function BrowserAnnotationChips({ draft, onLeave }: { draft: string; onLe
                   strokeWidth={1.9}
                   className="size-3.25 shrink-0 text-control-on"
                 />
-                <span className="min-w-0 truncate">{label}</span>
+                <span className="min-w-0 truncate">{item.comment ?? label}</span>
                 <span className="shrink-0 text-caption text-tertiary">{host}</span>
               </HoverCardTrigger>
               <HoverCardContent side="top" align="start" sideOffset={6} className="w-80 p-3">
@@ -84,6 +94,23 @@ export function BrowserAnnotationChips({ draft, onLeave }: { draft: string; onLe
           </div>
         )
       })}
+      {editing && (
+        <div className="w-full">
+          <FileCommentCard
+            key={editing.id}
+            label={browserAnnotationLabel(editing)}
+            title={editing.url}
+            text={editing.selection ?? editing.text ?? editing.attributes.value ?? ''}
+            prose
+            initialBody={editing.comment}
+            onCancel={close}
+            onSubmit={(comment) => {
+              setDraftBrowserAnnotationComment(draft, editing.id, comment)
+              close()
+            }}
+          />
+        </div>
+      )}
     </div>
   )
 }
@@ -188,11 +215,26 @@ function BrowserAnnotationPreview({ annotation }: { annotation: BrowserElementAn
         </div>
       )}
 
-      {annotation.text && (
+      {(annotation.selection ?? annotation.text) && (
         <div className="flex flex-col gap-0.5">
-          <span className="text-caption text-tertiary">{t('browserAnnotations.visibleText')}</span>
-          <div className="line-clamp-3 rounded-md bg-subtle px-2 py-1.5 text-hint text-primary">
-            {annotation.text}
+          <span className="text-caption text-tertiary">
+            {t(
+              annotation.selection
+                ? 'browserAnnotations.selection'
+                : 'browserAnnotations.visibleText',
+            )}
+          </span>
+          <div className="line-clamp-3 rounded-md bg-subtle px-2 py-1.5 text-hint whitespace-pre-wrap text-primary">
+            {annotation.selection ?? annotation.text}
+          </div>
+        </div>
+      )}
+
+      {annotation.comment && (
+        <div className="flex flex-col gap-0.5">
+          <span className="text-caption text-tertiary">{t('browserAnnotations.comment')}</span>
+          <div className="line-clamp-4 text-hint break-words whitespace-pre-wrap text-primary">
+            {annotation.comment}
           </div>
         </div>
       )}

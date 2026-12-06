@@ -42,6 +42,7 @@ import {
 } from '../connection'
 import type { AgentTransport } from '../driver'
 import type { Env } from '../find-command'
+import { providerErrorMessage } from '../errors'
 import { t } from '../i18n'
 import { planMarkdown } from '../plan-revision'
 import {
@@ -517,40 +518,12 @@ function turnHttpStatus(info: TurnError['codexErrorInfo']): unknown {
 }
 
 function retryNotice(error: TurnError | null | undefined) {
-  const info = error?.codexErrorInfo ?? null
-  const text = [error?.message, error?.additionalDetails]
-    .filter((part): part is string => typeof part === 'string')
-    .join('\n')
-  const rateLimited = turnHttpStatus(info) === 429 || /\b429\b|too many requests/i.test(text)
-  const message =
-    info === 'serverOverloaded' || /\bat capacity\b|\boverloaded\b/i.test(text)
-      ? t('codex.notice.retryCapacity')
-      : rateLimited
-        ? t('codex.notice.retryRateLimited')
-        : info === 'usageLimitExceeded' || /\brate limit/i.test(text)
-          ? t('codex.notice.retryUsageLimit')
-          : t('codex.notice.retry')
-  const count = /\b(?:reconnecting|retrying)[^\d\r\n]{0,48}(\d{1,2})\s*\/\s*(\d{1,2})\b/i.exec(text)
-  const attempt = count ? Number(count[1]) : 0
-  const total = count ? Number(count[2]) : 0
-  const delay =
-    /\b(?:retry(?:ing)? (?:in|after)|\d{1,2}\s*\/\s*\d{1,2} in)\s+(\d{1,6}(?:\.\d+)?)\s*(ms|s|seconds?|minutes?)\b/i.exec(
-      text,
-    )
-  const interval = delay ? Number(delay[1]) : 0
-  const unit = delay?.[2]?.toLowerCase()
-  const seconds = Math.ceil(
-    unit === 'ms' ? interval / 1000 : unit?.startsWith('min') ? interval * 60 : interval,
-  )
-  const description =
-    seconds > 0 && seconds <= 86_400
-      ? total > 0 && attempt > 0 && attempt <= total
-        ? t('codex.notice.retryAttemptAfter', { attempt, total, seconds })
-        : t('codex.notice.retryAfter', { seconds })
-      : total > 0 && attempt > 0 && attempt <= total
-        ? t('codex.notice.retryAttempt', { attempt, total })
-        : undefined
-  return { message, description }
+  const status = turnHttpStatus(error?.codexErrorInfo ?? null)
+  const http = typeof status === 'number' ? `HTTP ${status}` : undefined
+  const message = providerErrorMessage(error?.message)
+  const details = providerErrorMessage(error?.additionalDetails)
+  const description = providerErrorMessage(details !== message ? details : undefined, http)
+  return message ? { message, description } : { message: description ?? t('codex.notice.retry') }
 }
 
 type ThreadEvent = 'turn' | 'active' | 'inactive'
@@ -2096,11 +2069,12 @@ export class CodexConnection implements AgentConnection {
   private turnFailure(error: TurnError | null): AgentRequestError {
     const info = error?.codexErrorInfo ?? null
     const status = turnHttpStatus(info)
-    const message = error?.message ?? t('codex.turnFailed')
+    const message = providerErrorMessage(error?.message) ?? t('codex.turnFailed')
+    const detail = providerErrorMessage(error?.message, error?.additionalDetails) ?? message
     if (info === 'unauthorized' || status === 401) {
-      return new AgentRequestError('auth_required', message)
+      return new AgentRequestError('auth_required', detail)
     }
-    return new AgentRequestError('agent_error', error?.additionalDetails ?? message, null, {
+    return new AgentRequestError('agent_error', detail, null, {
       codexErrorInfo: info,
       ...(typeof status === 'number' ? { status } : {}),
       message,

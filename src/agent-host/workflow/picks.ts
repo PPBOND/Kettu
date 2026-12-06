@@ -190,11 +190,9 @@ export function resolveStepPick(
   }
 
   return {
-    agentId: pick.agentId,
+    ...pick,
     model,
     effort,
-    ...(pick.host !== undefined ? { host: pick.host } : {}),
-    ...(pick.project !== undefined ? { project: pick.project } : {}),
   }
 }
 

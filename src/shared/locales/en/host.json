@@ -549,6 +549,8 @@
       "terminal": "Sign in in a terminal"
     },
     "sessionFolderMissing": "The session's folder {{folder}} does not exist",
+    "retryIn": "Retrying in {{delay}} ms",
+    "retryAttemptIn": "Retry {{attempt}} of {{total}} in {{delay}} ms",
     "noSessionFlag": "The agent has no session flag to start with"
   },
   "detect": {
@@ -1025,13 +1027,7 @@
     },
     "notice": {
       "rerouted": "Codex switched from {{from}} to {{to}}",
-      "retryCapacity": "The model is at capacity. Codex will retry automatically.",
-      "retryRateLimited": "The model request was rate limited (429). Codex will retry automatically.",
-      "retryUsageLimit": "The service reported a usage limit. Codex will retry automatically.",
       "retry": "The model response was interrupted. Codex will retry automatically.",
-      "retryAttempt": "Retry {{attempt}} of {{total}}",
-      "retryAfter": "Retry in about {{seconds}} seconds",
-      "retryAttemptAfter": "Retry {{attempt}} of {{total}} in about {{seconds}} seconds",
       "configWarning": "Codex configuration warning"
     },
     "command": {
@@ -1488,6 +1484,8 @@
     "toolGone": "Kettu cannot find {{name}} in the Marketplace now"
   },
   "tasks": {
+    "placementHostUnknown": "The workflow computer {{host}} is unknown.",
+    "placementProjectRequired": "Choose a project or enter its exact path on {{host}}.",
     "notFound": "No such task",
     "noStep": "No such step on this task",
     "cannotStep": "{{agent}} cannot do workflow steps",
@@ -1865,6 +1863,7 @@
     "sameTitle": "The entry {{id}} already has this title. Update that entry instead of adding another."
   },
   "workflowFile": {
+    "invalidPlacement": "Expected a distributed or single-computer execution scope.",
     "unknownField": "unknown field",
     "required": "is required",
     "mustBeText": "must be text",
@@ -1912,7 +1911,9 @@
     "backOne": "an arrow back goes to one step",
     "reviewSelf": "a step cannot review itself",
     "reviewPerson": "\"{{id}}\" is a person's step",
-    "unreachable": "\"{{id}}\" is never reached from the first step",
+    "unreachable": "\"{{id}}\" is never reached from any start step",
+    "startNeedsRoot": "start step \"{{id}}\" cannot have an incoming forward route",
+    "oneStart": "must name at least one start step",
     "noEnd": "no outcome ends the task; give one end: done or end: dropped",
     "noPathToEnd": "no path from \"{{id}}\" ever ends the task",
     "fileMapping": "the file must be a mapping",

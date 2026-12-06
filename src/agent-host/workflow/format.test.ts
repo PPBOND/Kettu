@@ -267,7 +267,7 @@ steps:
       - name: Done
         end: done
 `)
-    expect(problemsOf(unreachable)).toContain('steps[1]: "b" is never reached from the first step')
+    expect(problemsOf(unreachable)).toContain('steps[1]: "b" is never reached from any start step')
     const endless = workflow(`
 steps:
   - id: a
@@ -342,6 +342,19 @@ steps:
   it('hashes the file as it is, so any change needs approval again', () => {
     expect(workflowHash(STEPS)).toMatch(/^[0-9a-f]{64}$/)
     expect(workflowHash(STEPS)).not.toBe(workflowHash(`${STEPS} `))
+  })
+
+  it('reads execution scope and rejects incomplete machine references', () => {
+    const single = { mode: 'single', host: 'geek', project: 'D:/workspace/kettu' }
+    for (const placement of [single, { mode: 'distributed' }]) {
+      const parsed = parseWorkflow(workflow(STEPS + `\nplacement: ${JSON.stringify(placement)}\n`))
+      expect(parsed.problems).toEqual([])
+      expect(parsed.workflow?.placement).toEqual(placement)
+    }
+    expect(parseWorkflow(workflow(STEPS)).workflow?.placement).toBeUndefined()
+    expect(parseWorkflow(workflow(STEPS + '\nplacement: { mode: single }\n')).problems[0]?.at).toBe(
+      'placement',
+    )
   })
 
   it('parses optional host and project on agent steps and skips local tool checks for remote steps', () => {

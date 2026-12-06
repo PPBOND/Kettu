@@ -296,6 +296,7 @@ export function viewOf(task: TaskRecord, pullRequests: readonly string[] = []): 
     paceReason: task.paceReason,
     workflow: structuredClone(task.workflow),
     workflowHash: task.workflowHash,
+    ...(task.placement ? { placement: { ...task.placement } } : {}),
     pins: structuredClone(task.pins),
     notes: task.notes.map((note) => ({ ...note })),
     rounds: task.rounds.map((round) => roundView(task, round)),

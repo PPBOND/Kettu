@@ -8040,7 +8040,7 @@ export class AgentHost {
         text: await this.workflowSuggestions.file(id),
       }),
       'workflows.answerSuggestion': async (
-        { id, answer, agentId, options, permissionMode, language },
+        { id, answer, agentId, options, pins, placement, permissionMode, language },
         { device },
       ) => {
         const from = fromDevice(device)
@@ -8049,6 +8049,8 @@ export class AgentHost {
             const first = {
               ...(agentId ? { agentId } : {}),
               ...(options ? { options } : {}),
+              ...(pins ? { pins } : {}),
+              ...(placement ? { placement } : {}),
               ...(permissionMode ? { permissionMode } : {}),
               ...(language ? { language } : {}),
             }
@@ -8080,7 +8082,7 @@ export class AgentHost {
           case 'reconsider':
             return this.workflowSuggestions.reconsider(id)
           case 'save':
-            return this.workflowSuggestions.save(id, from)
+            return this.workflowSuggestions.save(id, from, pins)
           case 'not_save':
             return this.workflowSuggestions.notSave(id, from)
         }

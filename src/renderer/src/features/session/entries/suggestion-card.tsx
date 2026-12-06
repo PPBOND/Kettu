@@ -24,7 +24,7 @@ import {
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
 import { keptTool, type StartItem, type StartProgress, type SuggestedTool } from '@shared/workflow'
-import type { Workflow, WorkflowStep, WorkflowSuggestion } from '@shared/workflow'
+import type { StepPick, Workflow, WorkflowStep, WorkflowSuggestion } from '@shared/workflow'
 import type { AgentId, ConfigOption, ToolEntry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -59,6 +59,9 @@ import { useSuggestion, useSuggestionsStore } from '@renderer/stores/workflow-su
 import { MODE_GLYPH, modeLook } from '../composer/modes'
 import { openTask, openWorkflowMarketplace } from '../new-session/open-task'
 import { listOf, localStepName, WORKFLOW_ICON } from '../new-session/workflow-picks'
+import { StepOverrideBar } from '../new-session/workflow-launch-card'
+import { WorkflowPlacementFields } from '@renderer/features/workflows/workflow-placement'
+import { DEFAULT_WORKFLOW_PLACEMENT, type WorkflowPlacement } from '@shared/workflow'
 import { useSessionView } from '../use-thread'
 import { revealWaiting } from './helpers'
 import { canEditSuggestion, cardIdOf, suggestionFallbackName } from './workflow-tools'
@@ -195,6 +198,10 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
   const [error, setError] = useState<string | null>(null)
   const [file, setFile] = useState(false)
   const [blocked, setBlocked] = useState<string[]>([])
+  const [pins, setPins] = useState<Record<string, StepPick>>({})
+  const [placementOverride, setPlacementOverride] = useState<WorkflowPlacement | null>(null)
+  const placement = placementOverride ?? card.workflow.placement ?? DEFAULT_WORKFLOW_PLACEMENT
+  const [stepId, setStepId] = useState('')
   const [permissionMode, setPermissionMode] = useState<WorkflowPermissionMode | 'inherit'>(
     'inherit',
   )
@@ -211,6 +218,8 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
     worktreeState: summary?.worktree?.state,
   })
   const name = nameOf(card.workflow, i18n.language)
+  const agentSteps = card.workflow.steps.filter((step) => step.by === 'agent')
+  const runStep = agentSteps.find((step) => step.id === stepId) ?? agentSteps[0]
 
   const edit = () => {
     useSuggestionsStore.getState().startEditing(card.sessionId, card.id)
@@ -246,7 +255,9 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
         id: card.id,
         answer: kind,
         ...(options ? { options } : {}),
+        ...((kind === 'start' || kind === 'save') && Object.keys(pins).length > 0 ? { pins } : {}),
         ...(kind === 'start' ? { permissionMode } : {}),
+        ...(kind === 'start' && placementOverride ? { placement: placementOverride } : {}),
         ...(language ? { language } : {}),
       })
       useSuggestionsStore.getState().receive(view)
@@ -306,7 +317,57 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
         onDeny={() => void answerWith(save ? 'not_save' : 'decline').catch(() => undefined)}
         preview={
           <div className="flex min-w-0 flex-col gap-3">
-            <Chart card={card} agent={agent} />
+            <Chart card={card} agent={agent} placement={placement} pins={pins} />
+            {!save && !starting && !away && !archived && (
+              <WorkflowPlacementFields
+                value={placement}
+                originHostId={scope.hostId}
+                defaultProjectPath={summary?.projectPath}
+                onChange={setPlacementOverride}
+              />
+            )}
+            {runStep && !starting && !away && !archived && (
+              <details className="min-w-0 rounded-lg bg-subtle px-2.5 py-1.5">
+                <summary className="cursor-pointer text-meta font-medium">
+                  {t('workflow.card.runOptions')}
+                </summary>
+                <div className="mt-2 flex min-w-0 flex-col gap-2">
+                  {agentSteps.length > 1 && (
+                    <select
+                      aria-label={t('workflow.card.runStep')}
+                      value={runStep.id}
+                      onChange={(event) => setStepId(event.target.value)}
+                      className="min-w-0 rounded-md bg-surface px-2 py-1 text-meta"
+                    >
+                      {agentSteps.map((step) => (
+                        <option key={step.id} value={step.id}>
+                          {localStepName(card.workflow, step.id)}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <StepOverrideBar
+                    key={JSON.stringify([
+                      runStep.id,
+                      placement.mode === 'single' ? placement.host : null,
+                    ])}
+                    step={runStep}
+                    stepTitle={localStepName(card.workflow, runStep.id)}
+                    hostId={scope.hostId}
+                    placement={placement}
+                    currentPin={pins[runStep.id] ?? null}
+                    onChange={(pick) => {
+                      setPins((current) => {
+                        const next = { ...current }
+                        if (pick) next[runStep.id] = pick
+                        else delete next[runStep.id]
+                        return next
+                      })
+                    }}
+                  />
+                </div>
+              </details>
+            )}
             {save ? (
               <SaveFacts card={card} />
             ) : (
@@ -398,7 +459,17 @@ function Summary({ card }: { card: WorkflowSuggestion }) {
 
 // The flowchart.
 
-function Chart({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
+function Chart({
+  card,
+  agent,
+  placement,
+  pins,
+}: {
+  card: WorkflowSuggestion
+  agent: string
+  placement: WorkflowPlacement
+  pins: Record<string, StepPick>
+}) {
   const scope = useHostScope()
   return (
     <WorkflowChart
@@ -407,6 +478,8 @@ function Chart({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
       agentName={agent}
       hostId={scope.hostId}
       tools={card.tools}
+      placement={placement}
+      pins={pins}
       chartRef={(el) => chartShown(card.id, el)}
     />
   )

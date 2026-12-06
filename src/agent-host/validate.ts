@@ -151,6 +151,7 @@ import {
   TASK_TEXT_CHARS,
   TASK_TITLE_CHARS,
   isPace,
+  isWorkflowPlacement,
   isStepPick,
   type StepPick,
 } from '@shared/workflow'
@@ -808,6 +809,7 @@ function stepPickOf(value: unknown): StepPick | null {
     agentId: value.agentId,
     model: value.model,
     effort: value.effort,
+    ...(value.speed ? { speed: { id: value.speed.id, value: value.speed.value } } : {}),
     ...(host !== undefined ? { host } : {}),
     ...(project !== undefined ? { project } : {}),
   }
@@ -818,7 +820,7 @@ function stepPicks(value: unknown): Record<string, StepPick> {
   const entries = Object.entries(o)
   if (entries.length > MAX_WORKFLOW_STEPS)
     throw invalidParams(`pins holds more than ${MAX_WORKFLOW_STEPS}`)
-  const out: Record<string, StepPick> = {}
+  const out: Record<string, StepPick> = Object.create(null)
   for (const [key, pick] of entries) {
     if (key.length > 64) throw invalidParams('A pin names a step id that is too long')
     const checked = stepPickOf(pick)
@@ -834,6 +836,18 @@ function optionalWorkflowPermissionMode(o: Fields): WorkflowPermissionMode | 'in
   throw invalidParams('permissionMode must be inherit, ask, accept-edits, auto or full-access')
 }
 
+function optionalWorkflowPlacement(o: Fields) {
+  const value = o.placement
+  if (value === undefined) return undefined
+  if (!isWorkflowPlacement(value)) throw invalidParams(t('workflowFile.invalidPlacement'))
+  if (value.mode === 'distributed') return { mode: 'distributed' as const }
+  return {
+    mode: 'single' as const,
+    host: value.host.trim(),
+    ...(value.project ? { project: value.project.trim() } : {}),
+  }
+}
+
 function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'> {
   const o = fields(value)
   const pace = o.pace === undefined ? 'balanced' : o.pace
@@ -844,6 +858,7 @@ function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'
   const permissionMode = optionalWorkflowPermissionMode(o)
   const language = optionalLanguageTag(o)
   const autoAgent = optionalFlag(o, 'autoAgent')
+  const placement = optionalWorkflowPlacement(o)
   return {
     projectPath: absolutePath(o, 'projectPath', platform),
     workflowId: workflowId(o),
@@ -856,6 +871,7 @@ function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'
     options: configValues(o.options ?? {}),
     ...(permissionMode === undefined ? {} : { permissionMode }),
     ...(o.pins === undefined ? {} : { pins: stepPicks(o.pins) }),
+    ...(placement === undefined ? {} : { placement }),
     ...(o.worktree === undefined ? {} : { worktree: worktreeRequest(o.worktree, platform) }),
     ...(from ? { from } : {}),
     ...(language === undefined ? {} : { language }),
@@ -885,11 +901,14 @@ function answerSuggestion(value: unknown): HostParams<'workflows.answerSuggestio
   }
   const permissionMode = optionalWorkflowPermissionMode(o)
   const language = optionalLanguageTag(o)
+  const placement = optionalWorkflowPlacement(o)
   return {
     id: suggestionId(o),
     answer: o.answer as HostParams<'workflows.answerSuggestion'>['answer'],
     ...(o.agentId === undefined ? {} : { agentId: agentId(o) }),
     ...(o.options === undefined ? {} : { options: configValues(o.options) }),
+    ...(o.pins === undefined ? {} : { pins: stepPicks(o.pins) }),
+    ...(placement === undefined ? {} : { placement }),
     ...(permissionMode === undefined ? {} : { permissionMode }),
     ...(language === undefined ? {} : { language }),
   }
@@ -915,6 +934,7 @@ function workflowSave(value: unknown): HostParams<'workflows.save'> {
     ...(o.workflowId === undefined ? {} : { workflowId: workflowId(o) }),
     text: string(o, 'text', WORKFLOW_FILE_BYTES),
     ...(approve === undefined ? {} : { approve }),
+    ...(o.pins === undefined ? {} : { pins: stepPicks(o.pins) }),
   }
 }
 

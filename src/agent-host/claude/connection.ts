@@ -43,6 +43,7 @@ import {
 import type { HostedContext } from '../driver'
 import { formFields, isWebUrl } from '../elicitation'
 import type { Env } from '../find-command'
+import { providerErrorMessage } from '../errors'
 import { t } from '../i18n'
 import { frontmatter } from '../marketplace/frontmatter'
 import {
@@ -1609,7 +1610,7 @@ export class ClaudeConnection implements AgentConnection {
           .flatMap((block) => (block.type === 'text' ? [(block as { text: string }).text] : []))
           .join('\n')
         if (turn && top) {
-          turn.notice = text || assistant.error || null
+          turn.notice = providerErrorMessage(text || assistant.error) ?? null
           turn.failure = assistant.error ?? null
         }
         if (synthetic && assistant.error) return
@@ -1684,10 +1685,12 @@ export class ClaudeConnection implements AgentConnection {
     else if (result.subtype === 'error_max_turns' || result.subtype === 'error_max_budget_usd') {
       turn.stopReason = 'max_turn_requests'
     } else if (result.is_error) {
+      const resultText = result.subtype === 'success' ? result.result : result.errors?.join('\n')
       const text =
-        (result.subtype === 'success' ? result.result : result.errors?.join('\n')) ||
-        turn.notice ||
-        result.subtype
+        providerErrorMessage(
+          resultText,
+          turn.notice && !resultText?.includes(turn.notice) ? turn.notice : undefined,
+        ) ?? result.subtype
       const signIn = turn.failure === 'authentication_failed' || SIGN_IN_TEXT.test(text)
       const missing = !signIn && missingSession(text)
       turn.error = new AgentRequestError(

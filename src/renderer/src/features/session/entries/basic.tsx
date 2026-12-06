@@ -421,9 +421,14 @@ export const NoticeEntry = memo(function NoticeEntry({
       className={cn('ks-notice', animation)}
     >
       <HugeiconsIcon icon={glyph} strokeWidth={1.9} aria-hidden />
-      <AlertTitle>{entry.title}</AlertTitle>
+      <AlertTitle className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
+        {entry.title}
+      </AlertTitle>
       {entry.description && (
-        <AlertDescription className="whitespace-pre-wrap" data-selectable="">
+        <AlertDescription
+          className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]"
+          data-selectable=""
+        >
           {splitLinks(entry.description).map((part, i) =>
             part.type === 'link' ? <ConfirmedLink key={i} url={part.url} /> : part.text,
           )}

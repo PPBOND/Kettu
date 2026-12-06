@@ -1,12 +1,12 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { isLocalHostAlias, type StepPick, type TaskView } from '@shared/workflow'
+import { isLocalHostAlias, workflowSpeed, type StepPick, type TaskView } from '@shared/workflow'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
 import { startValues } from '@renderer/features/session/new-session/start-options'
 import { errorMessage, host } from '@renderer/lib/host'
-import { hostOfPath } from '@renderer/lib/host-paths'
+import { hostOfPath, placementHostId } from '@renderer/lib/host-paths'
 import {
   optionsOn,
   picksOf,
@@ -39,11 +39,13 @@ function pickOf(entry: AgentOptions | undefined, agentId: AgentId, values: Optio
     typeof chosen === 'string' ? chosen : typeof model?.value === 'string' ? model.value : null
   const level = levelOption(entry, modelValue)
   const effort = level ? values[level.id] : undefined
+  const speed = workflowSpeed(values)
   return {
     agentId,
     model: modelValue,
     effort:
       typeof effort === 'string' ? effort : typeof level?.value === 'string' ? level.value : null,
+    ...(speed ? { speed } : {}),
   }
 }
 
@@ -54,6 +56,7 @@ function valuesOf(entry: AgentOptions | undefined, pick: StepPick): OptionValues
   if (model && pick.model !== null) values[model.id] = pick.model
   const level = levelOption(entry, pick.model)
   if (level && pick.effort !== null) values[level.id] = pick.effort
+  if (pick.speed) values[pick.speed.id] = pick.speed.value
   return values
 }
 
@@ -76,6 +79,7 @@ export function PinEditor({
   const localHostLabel = useLocalHostLabel(t('pin.thisComputer'))
   const step = view.workflow.steps.find((s) => s.id === stepId)
   const pinned = view.pins[stepId] ?? null
+  const single = view.placement?.mode === 'single' ? view.placement : null
   const initialHostSpec = pinned?.host ?? step?.host ?? null
   const matchedInitialHost =
     initialHostSpec && !isLocalHostAlias(initialHostSpec)
@@ -86,8 +90,9 @@ export function PinEditor({
         )?.id ?? initialHostSpec)
       : ''
   const [targetHost, setTargetHost] = useState<string>(matchedInitialHost)
-  const effectiveHostId =
-    targetHost === ''
+  const effectiveHostId = single
+    ? placementHostId(single.host, taskHostId, otherHosts)
+    : targetHost === ''
       ? taskHostId
       : otherHosts.some((h) => h.id === targetHost)
         ? targetHost
@@ -106,6 +111,7 @@ export function PinEditor({
   const [notYet, setNotYet] = useState<string | null>(null)
 
   const showHostPicker =
+    !single &&
     taskHostId === null &&
     (otherHosts.length > 0 || Boolean(step?.host && !isLocalHostAlias(step.host)))
 
@@ -117,11 +123,13 @@ export function PinEditor({
     const withHost: StepPick | null = pick
       ? {
           ...pick,
-          ...(targetHost !== ''
-            ? { host: targetHost }
-            : step?.host && !isLocalHostAlias(step.host)
-              ? { host: 'local' }
-              : {}),
+          ...(single
+            ? {}
+            : targetHost !== ''
+              ? { host: targetHost }
+              : step?.host && !isLocalHostAlias(step.host)
+                ? { host: 'local' }
+                : {}),
         }
       : null
     setBusy(true)
