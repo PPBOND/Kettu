@@ -5,7 +5,6 @@ import {
   type BrowserElementAnnotation,
 } from '@shared/browser'
 import type { SessionSummary } from '@shared/agent-host'
-import { onAppEvent, type AppEvent } from '@renderer/app/events'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { handleBrowserAnnotatedEvent } from '@renderer/stores/browser'
@@ -19,6 +18,7 @@ import {
   browserAnnotationLabel,
   clearDraftBrowserAnnotations,
   draftBrowserAnnotations,
+  finishBrowserComment,
   formatBrowserAnnotationsPrompt,
   hydrateDraftBrowserAnnotations,
   removeDraftBrowserAnnotation,
@@ -69,6 +69,7 @@ beforeEach(() => {
   storage.clear()
   toastSpy.mockReset()
   for (const draft of ['s1', 's2', 's3']) {
+    finishBrowserComment(draft)
     setDraftBrowserAnnotations(draft, [])
     clearDraft(draft)
   }
@@ -304,21 +305,27 @@ describe('handleBrowserAnnotatedEvent', () => {
     annotation: makeAnnotation(),
   }
 
-  it('adds reference to an active session composer and emits focus-composer', () => {
+  it('keeps the selection out of the message until the comment is saved', () => {
     useSessionsStore.setState({
       byId: { s1: { id: 's1', status: 'ready', archivedAt: null } as SessionSummary },
       loaded: true,
     })
-    const events: AppEvent[] = []
-    const off = onAppEvent((e) => events.push(e))
-    try {
-      expect(handleBrowserAnnotatedEvent(event)).toBe(true)
-      expect(draftBrowserAnnotations('s1')).toHaveLength(1)
-      expect(events).toContainEqual({ kind: 'focus-composer', sessionId: 's1' })
-      expect(toastSpy).not.toHaveBeenCalled()
-    } finally {
-      off()
-    }
+    expect(handleBrowserAnnotatedEvent(event)).toBe(true)
+    expect(draftBrowserAnnotations('s1')).toEqual([])
+    finishBrowserComment('s1')
+    expect(draftBrowserAnnotations('s1')).toEqual([])
+
+    expect(handleBrowserAnnotatedEvent(event)).toBe(true)
+    finishBrowserComment('s1', 'Move this button')
+    expect(draftBrowserAnnotations('s1')).toEqual([
+      { ...event.annotation, tabId: event.tabId, comment: 'Move this button' },
+    ])
+    expect(handleBrowserAnnotatedEvent(event)).toBe(true)
+    finishBrowserComment('s1', 'Keep this button')
+    expect(draftBrowserAnnotations('s1')).toEqual([
+      { ...event.annotation, tabId: event.tabId, comment: 'Keep this button' },
+    ])
+    expect(toastSpy).not.toHaveBeenCalled()
   })
 
   it('handles missing, starting, or externally held sessions gracefully without crashing', () => {

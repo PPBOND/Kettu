@@ -74,6 +74,7 @@ export function FileCommentCard({
   label,
   title = label,
   text,
+  placeholder: customPlaceholder,
   prose = false,
   initialBody = '',
   onDraftChange,
@@ -84,6 +85,7 @@ export function FileCommentCard({
   label: string
   title?: string
   text: string
+  placeholder?: string
   prose?: boolean
   initialBody?: string
   onDraftChange?: (text: string) => void
@@ -97,7 +99,8 @@ export function FileCommentCard({
   const popRef = useRef<HTMLDivElement>(null)
   const reduce = useReducedMotionConfig()
   const isSummary = text.length > QUOTE_LIMIT
-  const placeholder = t(prose ? 'review.passagePlaceholder' : 'review.placeholder')
+  const placeholder =
+    customPlaceholder ?? t(prose ? 'review.passagePlaceholder' : 'review.placeholder')
 
   useLayoutEffect(() => {
     const el = popRef.current
@@ -159,12 +162,18 @@ export function FileCommentCard({
           <Icon icon={Comment01Icon} size={14} />
           <span title={title}>{label}</span>
         </span>
-        <span className="kp-review-pop__mode" data-summary={isSummary || undefined}>
-          {t(
-            isSummary ? 'review.summaryBadge' : prose ? 'review.passageBadge' : 'review.codeBadge',
-            { chars: text.length },
-          )}
-        </span>
+        {text && (
+          <span className="kp-review-pop__mode" data-summary={isSummary || undefined}>
+            {t(
+              isSummary
+                ? 'review.summaryBadge'
+                : prose
+                  ? 'review.passageBadge'
+                  : 'review.codeBadge',
+              { chars: text.length },
+            )}
+          </span>
+        )}
       </div>
       <textarea
         autoFocus

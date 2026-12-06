@@ -1,4 +1,5 @@
 import { OVERLAY_LAYER } from '@renderer/stores/overlays'
+import type { BrowserElementAnnotation, BrowserBounds } from '@shared/browser'
 
 export interface RectLike {
   left: number
@@ -7,6 +8,21 @@ export interface RectLike {
   bottom: number
   width: number
   height: number
+}
+
+/** Projects the page's recorded selection into the visible browser viewport. */
+export function browserCommentAnchor(
+  { rect, viewport }: Pick<BrowserElementAnnotation, 'rect' | 'viewport'>,
+  { x, y, width, height }: Omit<BrowserBounds, 'radius'>,
+) {
+  const scaled = (value: number, size: number, span: number) =>
+    Math.max(0, Math.min(span, (value * span) / Math.max(1, size)))
+  return {
+    left: x + scaled(rect.x, viewport.width, width),
+    right: x + scaled(rect.x + rect.width, viewport.width, width),
+    top: y + scaled(rect.y, viewport.height, height),
+    bottom: y + scaled(rect.y + rect.height, viewport.height, height),
+  }
 }
 
 const OVERLAY_SELECTOR = `[${OVERLAY_LAYER}]`

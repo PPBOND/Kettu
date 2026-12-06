@@ -2864,6 +2864,16 @@ describe('worktree requests', () => {
     })
     rejects(() => posix['workflows.save']({ workflowId: '../bad', text: 'format: 1' }))
     rejects(() => posix['workflows.save']({ text: 123 }))
+    // A saved default is one of the cross-harness levels, or null to inherit again.
+    for (const permission of ['ask', 'accept-edits', 'auto', 'full-access', null]) {
+      expect(posix['workflows.save']({ text: 'format: 1', permission })).toEqual({
+        text: 'format: 1',
+        permission,
+      })
+    }
+    for (const permission of ['inherit', 'plan', 'bypassPermissions', '', 1, {}]) {
+      rejects(() => posix['workflows.save']({ text: 'format: 1', permission }))
+    }
 
     expect(
       posix['tasks.start']({

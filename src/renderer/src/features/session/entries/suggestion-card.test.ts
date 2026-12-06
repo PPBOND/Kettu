@@ -515,7 +515,7 @@ describe('SuggestionCard Edit action', () => {
     )
   })
 
-  it('shows inherited session permission mode and sends permissionMode on Start (#3312)', async () => {
+  it('shows the inherited permission beside the placement and leaves an unchosen one to the host (#3312)', async () => {
     mockSessionsById = { s1: makeSummary({ agentId: 'claude-code' }) }
     mockSessionConfig = [
       {
@@ -551,7 +551,7 @@ describe('SuggestionCard Edit action', () => {
         agent: 'Claude Code',
       }),
     )
-    expect(html).toContain('aria-label="workflow.permission.label"')
+    expect(html).toContain('aria-label="workflow.permission.label: ')
     expect(html).toContain('workflow.permission.inheritBadge:{&quot;mode&quot;:&quot;Auto&quot;}')
 
     expect(approvalCapture.last?.onApprove).toBeTypeOf('function')
@@ -560,7 +560,6 @@ describe('SuggestionCard Edit action', () => {
       id: card.id,
       answer: 'start',
       options: { model: 'opus' },
-      permissionMode: 'inherit',
       language: 'en',
     })
   })

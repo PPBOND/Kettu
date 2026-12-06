@@ -1,10 +1,25 @@
 import { describe, expect, it, vi } from 'vitest'
 import { OVERLAY_LAYER } from '@renderer/stores/overlays'
-import { covers, observeOverlayGeometry, rectOverlaps, type RectLike } from './overlay-cover'
+import {
+  browserCommentAnchor,
+  covers,
+  observeOverlayGeometry,
+  rectOverlaps,
+  type RectLike,
+} from './overlay-cover'
 
 function makeRect(left: number, top: number, width: number, height: number): RectLike {
   return { left, top, width, height, right: left + width, bottom: top + height }
 }
+
+it('places a browser comment at the selected text in a scaled, letterboxed page', () => {
+  expect(
+    browserCommentAnchor(
+      { rect: { x: 80, y: 40, width: 160, height: 36 }, viewport: { width: 800, height: 600 } },
+      { x: 110, y: 60, width: 400, height: 300 },
+    ),
+  ).toEqual({ left: 150, right: 230, top: 80, bottom: 98 })
+})
 
 class FakeElement {
   readonly nodeType = 1

@@ -19,6 +19,8 @@
     "copy": "Copy",
     "copyImage": "Copy image",
     "captureSelection": "Screenshot",
+    "annotateBrowserSelection": "Comment on selected text",
+    "annotateBrowserImage": "Comment on image",
     "screenshotSelect": "Drag to select an area. Press Esc to cancel.",
     "screenshotCopied": "Screenshot copied to the clipboard.",
     "screenshotFailed": "Could not copy the screenshot.",

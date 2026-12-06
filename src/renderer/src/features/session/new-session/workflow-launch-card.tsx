@@ -17,12 +17,10 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { CommunityWorkflow } from '@shared/market-community'
 import type { AgentId, ConfigOption } from '@shared/thread'
-import type { AgentOptions } from '@shared/agent-host'
 import {
   isLocalHostAlias,
   DEFAULT_WORKFLOW_PLACEMENT,
   workflowStartIds,
-  workflowSpeed,
   type StepPick,
   type Workflow,
   type WorkflowPlacement,
@@ -36,9 +34,17 @@ import { toast } from '@renderer/components/ui/toast'
 import { Glyph } from '@renderer/features/shell/glyph'
 import type { FlowEdge, FlowMetrics } from '@renderer/features/tasks/flow-layout'
 import { outcomeTitle } from '@renderer/features/tasks/model'
+import {
+  modelOption,
+  pickOf,
+  stepOptionsNow,
+  useStepOptions,
+  valuesOf,
+} from '@renderer/features/tasks/step-pick'
 import { Phrase } from '@renderer/features/tasks/phrase'
 import { SidewaysFlow } from '@renderer/features/tasks/sideways-flow'
 import { wrappedLines } from '@renderer/features/tasks/wrapped-lines'
+import { WorkflowPermissionField } from '@renderer/features/workflows/workflow-permission'
 import {
   WorkflowPlacementFields,
   WorkflowTargetFields,
@@ -61,6 +67,7 @@ import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
 import { AgentMenu } from './agent-menu'
 import { startValues } from './start-options'
 import {
+  chooseWorkflowPermissionMode,
   chooseWorkflowSelection,
   resolveWorkflowSelection,
   setDraftPlacement,
@@ -96,52 +103,6 @@ const CARD_FLOW_METRICS: FlowMetrics = {
 const MAX_FLOW_WIDTH = 700
 const NAME_TYPE = { size: 12, weight: 560, line: 16 }
 
-function modelOption(entry: AgentOptions | undefined): ConfigOption | undefined {
-  return entry?.config.find((o) => o.category === 'model' && o.type === 'select')
-}
-
-function levelOption(entry: AgentOptions | undefined, model: string | null) {
-  return (
-    (model === null ? undefined : entry?.levels[model]) ??
-    entry?.config.find((o) => o.category === 'thought_level' && o.type === 'select')
-  )
-}
-
-function pickFromOptions(
-  entry: AgentOptions | undefined,
-  agentId: AgentId,
-  values: OptionValues,
-  hostSpec: string | null,
-  projectSpec: string,
-): StepPick {
-  const model = modelOption(entry)
-  const chosen = model ? values[model.id] : undefined
-  const modelValue =
-    typeof chosen === 'string' ? chosen : typeof model?.value === 'string' ? model.value : null
-  const level = levelOption(entry, modelValue)
-  const effort = level ? values[level.id] : undefined
-  const speed = workflowSpeed(values)
-  return {
-    agentId,
-    model: modelValue,
-    effort:
-      typeof effort === 'string' ? effort : typeof level?.value === 'string' ? level.value : null,
-    ...(speed ? { speed } : {}),
-    ...(hostSpec ? { host: hostSpec } : {}),
-    ...(hostSpec ? { project: projectSpec.trim() || null } : {}),
-  }
-}
-
-function valuesFromPick(entry: AgentOptions | undefined, pick: StepPick): OptionValues {
-  const values: OptionValues = {}
-  const model = modelOption(entry)
-  if (model && pick.model !== null) values[model.id] = pick.model
-  const level = levelOption(entry, pick.model)
-  if (level && pick.effort !== null) values[level.id] = pick.effort
-  if (pick.speed) values[pick.speed.id] = pick.speed.value
-  return values
-}
-
 /**
  * Main surface under New session's composer in Workflow mode: focuses exclusively on the selected
  * workflow's Schema flowchart (no embedded store grid, no manual Pace control). Switching between
@@ -152,11 +113,14 @@ export function WorkflowLaunchCard({
   hostId,
   projectPath,
   firstAgentId,
+  inheritFrom,
   onSelectChange,
 }: {
   hostId: string | null
   projectPath: string
   firstAgentId: AgentId | null
+  /** The agent and options a run that inherits takes its permission mode from, if any. */
+  inheritFrom: { agentId: AgentId; config: readonly ConfigOption[] } | null
   onSelectChange?: () => void
 }) {
   const { t } = useTranslation(['session', 'tasks', 'common'])
@@ -165,6 +129,7 @@ export function WorkflowLaunchCard({
   const modelPolicy = useWorkflowChoice((s) => s.modelPolicy)
   const stepPins = useWorkflowChoice((s) => s.stepPins[projectPath])
   const placementOverride = useWorkflowChoice((s) => s.placement[projectPath] ?? null)
+  const permissionOverride = useWorkflowChoice((s) => s.permissionMode)
   const aiPrefs = useWorkflowChoice((s) => s.aiPrefs)
   const selection = useMemo(
     () => resolveWorkflowSelection(storedSelection, workflows.entries),
@@ -226,6 +191,7 @@ export function WorkflowLaunchCard({
         ? (marketWorkflow?.workflow ?? null)
         : null
   const placement = placementOverride ?? activeWorkflow?.placement ?? DEFAULT_WORKFLOW_PLACEMENT
+  const savedPermission = libraryEntry?.permission ?? null
 
   const effectivePins = useMemo(
     () => ({ ...(libraryEntry?.pins ?? {}), ...stepPins }),
@@ -592,7 +558,11 @@ export function WorkflowLaunchCard({
             }
           >
             <Glyph icon={PencilEdit02Icon} size={12} />
-            <span>{t('newSession.workflow.editSchema')}</span>
+            <span>
+              {selection.kind === 'library'
+                ? t('newSession.workflow.editSchema')
+                : t('newSession.workflow.newSchema')}
+            </span>
           </Button>
         </div>
       </div>
@@ -658,7 +628,14 @@ export function WorkflowLaunchCard({
               originHostId={hostId}
               defaultProjectPath={projectPath}
               onChange={(next) => setDraftPlacement(projectPath, next)}
-            />
+            >
+              <WorkflowPermissionField
+                value={permissionOverride ?? savedPermission ?? 'inherit'}
+                saved={savedPermission}
+                inheritFrom={inheritFrom}
+                onChange={chooseWorkflowPermissionMode}
+              />
+            </WorkflowPlacementFields>
             <div className="flex justify-center overflow-x-auto py-1">
               <SidewaysFlow
                 workflow={activeWorkflow}
@@ -852,21 +829,18 @@ export function StepOverrideBar({
   const { t } = useTranslation(['session', 'tasks', 'common'])
   const otherHosts = useOtherHosts()
   const single = placement?.mode === 'single' ? placement : null
-  const [mode, setMode] = useState<'auto' | 'fixed'>(currentPin ? 'fixed' : 'auto')
+  const [choosing, setChoosing] = useState(false)
+  const mode = currentPin || choosing ? 'fixed' : 'auto'
   const [target, setTarget] = useState({
     host: currentPin?.host ?? step.host ?? 'local',
     project: currentPin?.project ?? step.project ?? '',
   })
   const effectiveHostId = placementHostId(single?.host ?? target.host, hostId, otherHosts)
-  const [agentId, setAgentId] = useState<AgentId | null>(currentPin?.agentId ?? null)
-  const [values, setValues] = useState<OptionValues>(() =>
-    currentPin
-      ? valuesFromPick(
-          optionsOn(useAgentOptionsStore.getState(), effectiveHostId)[currentPin.agentId],
-          currentPin,
-        )
-      : {},
-  )
+  const [chosenAgent, setAgentId] = useState<AgentId | null>(null)
+  const agentId = chosenAgent ?? currentPin?.agentId ?? null
+  const [editedValues, setValues] = useState<OptionValues | null>(null)
+  const savedOptions = useStepOptions(effectiveHostId, currentPin?.agentId ?? null)
+  const values = editedValues ?? (currentPin ? valuesOf(savedOptions, currentPin) : {})
 
   const showTarget = !single && editTarget && mode === 'fixed'
 
@@ -876,16 +850,14 @@ export function StepOverrideBar({
       return
     }
     const nextHost = placementHostId(single?.host ?? nextTarget.host, hostId, otherHosts)
-    const entry = optionsOn(useAgentOptionsStore.getState(), nextHost)[nextAgentId]
-    onChange(
-      pickFromOptions(
-        entry,
-        nextAgentId,
-        nextValues,
-        !single && editTarget ? nextTarget.host : single ? null : (currentPin?.host ?? null),
-        !single && editTarget ? nextTarget.project : single ? '' : (currentPin?.project ?? ''),
-      ),
-    )
+    const hostSpec =
+      !single && editTarget ? nextTarget.host : single ? null : (currentPin?.host ?? null)
+    const projectSpec =
+      !single && editTarget ? nextTarget.project : single ? '' : (currentPin?.project ?? '')
+    onChange({
+      ...pickOf(stepOptionsNow(nextHost, nextAgentId), nextAgentId, nextValues),
+      ...(hostSpec ? { host: hostSpec, project: projectSpec.trim() || null } : {}),
+    })
   }
 
   return (
@@ -898,7 +870,9 @@ export function StepOverrideBar({
           <button
             type="button"
             onClick={() => {
-              setMode('auto')
+              setChoosing(false)
+              setAgentId(null)
+              setValues(null)
               onChange(null)
             }}
             className={cn(
@@ -913,7 +887,7 @@ export function StepOverrideBar({
           </button>
           <button
             type="button"
-            onClick={() => setMode('fixed')}
+            onClick={() => setChoosing(true)}
             className={cn(
               'inline-flex h-6 items-center gap-1 rounded-md px-2 text-small transition-colors',
               mode === 'fixed'
@@ -979,7 +953,7 @@ export function StepOverrideBar({
                 const next = {
                   ...(picksOf(useAgentOptionsStore.getState(), effectiveHostId, id) ?? {}),
                 }
-                const option = modelOption(entry)
+                const option = modelOption(stepOptionsNow(effectiveHostId, id))
                 if (option) {
                   if (model === null) delete next[option.id]
                   else next[option.id] = model

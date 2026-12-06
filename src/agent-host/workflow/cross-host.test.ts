@@ -16,6 +16,7 @@ import type {
   RemoteAgentCatalog,
   RemoteSessionInspect,
 } from '@shared/host-dispatch'
+import { resolveWorkflowStepPermission } from '@shared/permission-modes'
 import type { AgentId } from '@shared/thread'
 import type { StepPick, TaskView } from '@shared/workflow'
 import { TaskEngine, type TaskEngineDeps, type TaskSessions, type TaskStepStart } from './engine'
@@ -603,6 +604,43 @@ describe('TaskEngine cross-host workflow orchestration', () => {
     expect(first.createParams.projectPath).toBe('/Users/ci/app')
     expect(h.createdLocal).toHaveLength(0)
     expect(h.worktreesCreated).toHaveLength(0)
+  })
+
+  it('sends the workflow’s saved permission to local and remote steps as one task policy', async () => {
+    const h = await setupHarness(HYBRID_WORKFLOW)
+    await (h.deps.library as WorkflowLibrary).saveUserWorkflow({
+      workflowId: h.workflowId,
+      text: HYBRID_WORKFLOW,
+      approve: true,
+      permission: 'auto',
+    })
+    const started = await h.engine.start({
+      projectPath: '/Users/dev/project',
+      workflowId: h.workflowId,
+      text: 'Build across hosts with the saved permission',
+      placement: { mode: 'distributed' },
+      agentId: 'claude-code',
+      options: { mode: 'bypassPermissions' },
+    })
+    await h.flush()
+    const policy = { source: 'explicit', level: 'auto' }
+    expect(started.permission).toEqual(policy)
+    expect(h.createdLocal[0]!.params.permission).toEqual(policy)
+    expect(h.createdLocal[0]!.params.options).not.toHaveProperty('mode')
+
+    await h.engine.report(h.createdLocal[0]!.id, {
+      outcome: 'Ready',
+      note: 'Prepared build scripts.',
+      artifactId: null,
+    })
+    await h.flush()
+    const [remote] = [...h.remoteSessions.values()]
+    const local = resolveWorkflowStepPermission({
+      policy: started.permission!,
+      targetAgentId: remote!.createParams.agentId!,
+    })
+    expect(remote!.createParams.options?.mode).toBe('auto')
+    expect(remote!.createParams.options?.mode).toBe(local.mode?.value)
   })
 
   it('starts an unpinned first step on the single remote computer with the chosen model', async () => {

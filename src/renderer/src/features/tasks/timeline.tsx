@@ -370,6 +370,7 @@ function Upcoming({ view }: { view: TaskView }) {
       <span>{t('timeline.next')}</span>
       {next.map((step, i) => {
         const remoteHost = stepHostLabel(view, step.id, hosts)
+        const pin = view.pins[step.id] ?? view.workflowPins?.[step.id]
         return (
           <span key={step.id} className="inline-flex items-center gap-1.5">
             {i > 0 && <span aria-hidden>→</span>}
@@ -384,10 +385,10 @@ function Upcoming({ view }: { view: TaskView }) {
                 {step.by === 'you' ? t('flow.you') : t('timeline.youReview')}
               </Badge>
             )}
-            {view.pins[step.id] && (
+            {pin && (
               <span className="inline-flex items-center gap-1">
-                <AgentMark agent={view.pins[step.id]!.agentId} size={11} hostId={hostId} />
-                {t('timeline.pinned')}
+                <AgentMark agent={pin.agentId} size={11} hostId={hostId} />
+                {pin.model ?? t('timeline.pinned')}
               </span>
             )}
           </span>
