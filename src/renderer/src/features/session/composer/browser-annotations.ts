@@ -15,9 +15,13 @@ import { readDraftBrowserAnnotations, writeDraftBrowserAnnotations } from './dra
 
 interface BrowserAnnotationsStore {
   byDraft: Record<string, readonly BrowserElementAnnotation[]>
+  pending: Record<string, BrowserElementAnnotation>
 }
 
-const useBrowserAnnotationsStore = create<BrowserAnnotationsStore>()(() => ({ byDraft: {} }))
+const useBrowserAnnotationsStore = create<BrowserAnnotationsStore>()(() => ({
+  byDraft: {},
+  pending: {},
+}))
 
 const NONE: readonly BrowserElementAnnotation[] = []
 
@@ -57,6 +61,44 @@ export function draftBrowserAnnotations(draft: string): readonly BrowserElementA
 /** A composer's browser element references, returning a stable empty array when none are held. */
 export function useDraftBrowserAnnotations(draft: string): readonly BrowserElementAnnotation[] {
   return useBrowserAnnotationsStore((s) => s.byDraft[draft] ?? NONE)
+}
+
+export function usePendingBrowserComment(
+  draft: string | null,
+): BrowserElementAnnotation | undefined {
+  return useBrowserAnnotationsStore((s) => (draft === null ? undefined : s.pending[draft]))
+}
+
+/** Opens one comment editor without adding an unsaved selection to the outgoing message. */
+export function beginBrowserComment(
+  draft: string,
+  annotation: BrowserElementAnnotation,
+): 'opened' | 'busy' | 'limit' {
+  const store = useBrowserAnnotationsStore
+  if (store.getState().pending[draft]) return 'busy'
+  hydrateDraftBrowserAnnotations(draft)
+  const items = draftBrowserAnnotations(draft)
+  const existing = items.find(
+    (item) => browserAnnotationKey(item) === browserAnnotationKey(annotation),
+  )
+  if (!existing && items.length >= MAX_BROWSER_ANNOTATIONS) return 'limit'
+  store.setState((s) => ({
+    pending: { ...s.pending, [draft]: { ...annotation, comment: existing?.comment } },
+  }))
+  return 'opened'
+}
+
+export function finishBrowserComment(draft: string, comment?: string): void {
+  const store = useBrowserAnnotationsStore
+  const annotation = store.getState().pending[draft]
+  if (!annotation) return
+  const text = comment?.trim().slice(0, BROWSER_ANNOTATION_LIMITS.comment)
+  if (text) addDraftBrowserAnnotation(draft, { ...annotation, comment: text })
+  store.setState((s) => {
+    const pending = { ...s.pending }
+    delete pending[draft]
+    return { pending }
+  })
 }
 
 export function setDraftBrowserAnnotations(
@@ -103,7 +145,7 @@ export function addDraftBrowserAnnotation(
   if (existingIndex >= 0) {
     const next = [...current]
     const { id, comment } = current[existingIndex]!
-    next[existingIndex] = { ...annotation, id, comment }
+    next[existingIndex] = { ...annotation, id, comment: annotation.comment ?? comment }
     setDraftBrowserAnnotations(draft, next)
     return { added: false, updated: true, limitReached: false }
   }
@@ -168,6 +210,7 @@ export function browserAnnotationLabel(annotation: BrowserElementAnnotation): st
     annotation.selection ??
     annotation.text ??
     annotation.accessibleName ??
+    annotation.attributes.alt ??
     annotation.attributes.placeholder
   if (snippetSource) {
     const clean = collapseLine(snippetSource)

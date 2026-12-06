@@ -183,6 +183,7 @@
     "change": "Change the pin…",
     "confirm": "Pin for this task",
     "auto": "Back to Auto",
+    "useWorkflow": "Use workflow model",
     "onlySteps": "This agent can’t run workflow steps.",
     "notYet": "Pinned, but {{agent}} can’t take the step yet.",
     "host": "Host",
@@ -345,6 +346,12 @@
     "removeStep": "Delete step",
     "minStepsToast": "A workflow needs at least 1 step",
     "savedToast": "Saved and approved \"{{name}}\"",
+    "pinSaveFailed": "The host did not save the model settings for \"{{step}}\". Your selections are still in the editor.",
+    "pinsChangedWhileSaving": "Step model settings changed while saving. Save again to apply them.",
+    "permissionSaveFailed": "The host did not save the permission mode. Your choice is still in the editor.",
+    "permissionChangedWhileSaving": "The permission mode changed while saving. Save again to apply it.",
+    "loading": "Reading the workflow…",
+    "loadFailed": "Couldn’t read this workflow: {{error}}. Saving and running are off so the file isn’t overwritten.",
     "readOnlyPlugin": "This workflow comes from a plugin; saving creates your own editable copy.",
     "aiRewritePrompt": "Update this Kettu Workflow YAML according to the request below, then call create_workflow(keep: true) so I can review and save it:\n\nRequest: {{instruction}}\n\nCurrent YAML:\n```yaml\n{{yaml}}\n```"
   }

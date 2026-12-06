@@ -67,8 +67,11 @@ interface WorkflowChoiceStore {
   selections: Record<string, WorkflowSelection>
   /** Model scheduling policy in Workflow mode: Auto lets agents pick models from the prompt. */
   modelPolicy: WorkflowModelPolicy
-  /** One-off permission mode override for the task being composed; null uses the default mode. */
-  permissionMode: WorkflowPermissionMode | null
+  /**
+   * The permission the task being composed runs with: a level, 'inherit' to skip the workflow's
+   * saved default, or null for that default (or inheriting when it has none).
+   */
+  permissionMode: WorkflowPermissionMode | 'inherit' | null
   /** One-off step picks set on the New session flowchart before starting a task, per project. */
   stepPins: Record<string, Record<string, StepPick>>
   /** One-off computer and project for the task being composed, per project. */
@@ -95,16 +98,16 @@ export const useWorkflowChoice = create<WorkflowChoiceStore>(() => ({
   aiPrefs: { ...DEFAULT_AI_PREFS },
 }))
 
-/** Drops the one-off step picks and placement composed in `projectPath`. */
+/** Drops the one-off step picks, placement and permission composed in `projectPath`. */
 function withoutDraft(
   s: Pick<WorkflowChoiceStore, 'stepPins' | 'placement'>,
   projectPath: string,
-): Pick<WorkflowChoiceStore, 'stepPins' | 'placement'> {
+): Pick<WorkflowChoiceStore, 'stepPins' | 'placement' | 'permissionMode'> {
   const stepPins = { ...s.stepPins }
   const placement = { ...s.placement }
   delete stepPins[projectPath]
   delete placement[projectPath]
-  return { stepPins, placement }
+  return { stepPins, placement, permissionMode: null }
 }
 
 /** Switches New session between Chat and Workflow mode for `projectPath`. */
@@ -155,7 +158,9 @@ export function chooseWorkflowModelPolicy(modelPolicy: WorkflowModelPolicy): voi
   useWorkflowChoice.setState({ modelPolicy })
 }
 
-export function chooseWorkflowPermissionMode(permissionMode: WorkflowPermissionMode | null): void {
+export function chooseWorkflowPermissionMode(
+  permissionMode: WorkflowPermissionMode | 'inherit' | null,
+): void {
   useWorkflowChoice.setState({ permissionMode })
 }
 
@@ -182,7 +187,7 @@ export function toggleWorkflowAiPref(key: keyof WorkflowAiPrefs): void {
 
 /** Resets one-off overrides after a workflow task starts in `projectPath`. */
 export function taskStarted(projectPath: string): void {
-  useWorkflowChoice.setState((s) => ({ permissionMode: null, ...withoutDraft(s, projectPath) }))
+  useWorkflowChoice.setState((s) => withoutDraft(s, projectPath))
 }
 
 /**

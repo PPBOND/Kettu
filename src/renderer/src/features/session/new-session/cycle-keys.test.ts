@@ -799,11 +799,8 @@ describe('NewSessionView keyboard cycling shortcuts (#3553)', () => {
       renderView()
     }
 
-    // Approval menu Shift+Tab cycles workflow permission mode too.
-    act(() => {
-      expect(capturedApprovalCycle!()).toBe(true)
-    })
-    expect(useWorkflowChoice.getState().permissionMode).toBe('accept-edits')
+    // The run's permission is chosen on the launch card, so the tray shows no second mode menu.
+    expect(capturedApprovalCycle).toBeUndefined()
 
     // In Workflow Auto model policy, ModelMenu is hidden so Alt+E is not intercepted.
     const autoEffortEvent = makeKeyEvent({ key: 'e', code: 'KeyE', altKey: true })

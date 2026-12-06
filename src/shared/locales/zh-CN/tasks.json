@@ -183,6 +183,7 @@
     "change": "更改固定…",
     "confirm": "为这条需求固定",
     "auto": "改回 Auto",
+    "useWorkflow": "恢复工作流模型",
     "onlySteps": "这个智能体不能执行工作流步骤。",
     "notYet": "已固定，但 {{agent}} 现在还接不了这一步。",
     "host": "主机",
@@ -345,6 +346,12 @@
     "removeStep": "删除步骤",
     "minStepsToast": "工作流至少需要保留 1 个步骤",
     "savedToast": "已保存并批准「{{name}}」",
+    "pinSaveFailed": "主机未保存「{{step}}」的模型设置，选择仍保留在编辑器中。",
+    "pinsChangedWhileSaving": "保存期间步骤模型有变更，请再保存一次。",
+    "permissionSaveFailed": "主机未保存访问权限，选择仍保留在编辑器中。",
+    "permissionChangedWhileSaving": "保存期间访问权限有变更，请再保存一次。",
+    "loading": "正在读取工作流…",
+    "loadFailed": "读取工作流失败：{{error}}。已暂停保存和运行，以免覆盖原文件。",
     "readOnlyPlugin": "该工作流由插件提供，保存将另存为你的自定义副本。",
     "aiRewritePrompt": "请帮我基于下面这份 Kettu Workflow YAML 做如下修改，并用 create_workflow(keep: true) 输出新版供我保存：\n\n修改要求：{{instruction}}\n\n当前 YAML：\n```yaml\n{{yaml}}\n```"
   }

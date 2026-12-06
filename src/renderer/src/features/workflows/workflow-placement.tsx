@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { WorkflowPlacement } from '@shared/workflow'
 import { hostOfPath, hostPath, placementHostId } from '@renderer/lib/host-paths'
@@ -89,16 +90,19 @@ export function WorkflowTargetFields({
   )
 }
 
+/** Where a workflow runs; `children` are more run-wide fields, such as its permission mode. */
 export function WorkflowPlacementFields({
   value,
   originHostId,
   defaultProjectPath,
   onChange,
+  children,
 }: {
   value: WorkflowPlacement
   originHostId: string | null
   defaultProjectPath?: string
   onChange: (placement: WorkflowPlacement) => void
+  children?: ReactNode
 }) {
   const { t } = useTranslation('tasks')
   return (
@@ -131,6 +135,7 @@ export function WorkflowPlacementFields({
           }
         />
       )}
+      {children}
     </div>
   )
 }

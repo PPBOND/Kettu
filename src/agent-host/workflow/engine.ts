@@ -608,7 +608,11 @@ export class TaskEngine implements TaskSessionHooks {
     const sessions = [
       ...new Set(task.rounds.flatMap((r) => (r.sessionId && !r.hostId ? [r.sessionId] : []))),
     ]
-    return viewOf(task, this.deps.pullRequests?.(sessions) ?? [])
+    return viewOf(
+      task,
+      this.deps.pullRequests?.(sessions) ?? [],
+      this.deps.library.pins(task.workflowId),
+    )
   }
 
   /** The step a session works for, as its summary names it. */
@@ -709,16 +713,25 @@ export class TaskEngine implements TaskSessionHooks {
     const codexPlanning =
       harnessOf(params.agentId) === 'codex' &&
       params.options[CODEX_COLLABORATION_OPTION_ID] === 'plan'
-    const permission: TaskPermissionPolicy | null =
+    // A run's own choice, then the mode the user saved on the library workflow, then what the
+    // run inherits: the tray's mode in its options, else the originating session's.
+    const savedPermission =
+      given || params.permissionMode !== undefined
+        ? null
+        : this.deps.library.permission(resolved.id)
+    const chosenPermission =
       params.permissionMode !== undefined && params.permissionMode !== 'inherit'
-        ? explicitTaskPermission({ permissionMode: params.permissionMode })
-        : params.permissionMode !== 'inherit' && codexPlanning
-          ? explicitTaskPermission({ permissionMode: 'ask' })
-          : params.permissionMode !== 'inherit' && explicitModeValue !== undefined
-            ? explicitTaskPermission({ agentId: params.agentId, mode: explicitModeValue })
-            : from
-              ? ((await this.deps.sourcePermission?.(from.sessionId)) ?? null)
-              : null
+        ? params.permissionMode
+        : savedPermission
+    const permission: TaskPermissionPolicy | null = chosenPermission
+      ? explicitTaskPermission({ permissionMode: chosenPermission })
+      : codexPlanning
+        ? explicitTaskPermission({ permissionMode: 'ask' })
+        : explicitModeValue !== undefined
+          ? explicitTaskPermission({ agentId: params.agentId, mode: explicitModeValue })
+          : from
+            ? ((await this.deps.sourcePermission?.(from.sessionId)) ?? null)
+            : null
 
     const firstPin = params.pins?.[first.id] ?? workflowPins[first.id]
     const firstPinned = Boolean(firstPin)
@@ -3723,6 +3736,27 @@ export class TaskEngine implements TaskSessionHooks {
         if (!task.waiting.some((w) => w.blocked && w.blocked.kind !== 'picking')) continue
         this.advance(task)
         this.save(task)
+      }
+      this.pump()
+    })
+  }
+
+  /**
+   * The user saved a library workflow's step picks: its running tasks show them on the steps that
+   * have not run, and steps held for want of an agent look again.
+   */
+  workflowChanged(workflowId: string): void {
+    if (this.closed) return
+    void this.locked(() => {
+      if (this.closed) return
+      for (const task of this.tasks.values()) {
+        if (task.status !== 'running' || task.workflowId !== workflowId) continue
+        if (task.waiting.some((w) => w.blocked && w.blocked.kind !== 'picking')) {
+          this.advance(task)
+          this.save(task)
+        } else {
+          this.deps.events.changed(this.view(task))
+        }
       }
       this.pump()
     })

@@ -1237,6 +1237,7 @@
       "pickerFooter": "选中后直接在主屏预览完整 Schema 流程图",
       "browseMarketplace": "全部市场 →",
       "editSchema": "编排",
+      "newSchema": "新建",
       "reviewBadge": "审阅",
       "crossReviewBadge": "换人",
       "byYouNode": "由你拍板",
@@ -1787,6 +1788,9 @@
       "inheritBadge": "继承 · {{mode}}",
       "inheritHintNamed": "沿用当前会话的权限模式（{{mode}}）",
       "inheritHintDefault": "沿用各步骤智能体的默认权限模式",
+      "saved": "工作流默认",
+      "noDefault": "运行时继承",
+      "noDefaultHint": "继承发起会话的权限或各步骤默认",
       "modes": {
         "ask": {
           "name": "每次询问",
@@ -1815,6 +1819,7 @@
       "label": "{{agent}} 的建议",
       "labelWaiting": "{{agent}} 的建议 · 等你处理",
       "runOptions": "智能体、模型和速度",
+      "pinnedModels_other": "{{count}} 步已固定模型",
       "runStep": "工作流步骤",
       "labelSave": "{{agent}} 写的工作流 · 等你处理",
       "title": "我打算这样做",

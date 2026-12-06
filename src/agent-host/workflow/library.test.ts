@@ -293,6 +293,7 @@ describe('the workflow library', () => {
         },
       },
       pins: {},
+      permissions: {},
       suggest: true,
       autoPick: {},
     }
@@ -331,6 +332,7 @@ describe('the workflow library', () => {
         },
       },
       pins: {},
+      permissions: {},
       suggest: true,
       autoPick: {},
     }
@@ -583,5 +585,73 @@ describe('the workflow library', () => {
     await expect(
       lib.saveUserWorkflow({ workflowId: pluginId, text: updatedText, approve: true }),
     ).rejects.toThrow(HostError)
+  })
+
+  it('keeps the permission mode the user saves beside the file, and nothing else sets it', async () => {
+    const { lib, dir, saved } = library()
+    await lib.load()
+    const created = await lib.saveUserWorkflow({ text: TEXT, approve: true, permission: 'auto' })
+    expect(created.entry.permission).toBe('auto')
+    expect(lib.permission(created.entry.id)).toBe('auto')
+    expect(saved().permissions).toEqual({ [created.entry.id]: 'auto' })
+
+    // A save that names no permission keeps it; null goes back to inheriting.
+    const kept = await lib.saveUserWorkflow({
+      workflowId: created.entry.id,
+      text: TEXT.replace('Fix it.', 'Fix it well.'),
+      approve: true,
+    })
+    expect(kept.entry.permission).toBe('auto')
+    const cleared = await lib.saveUserWorkflow({
+      workflowId: created.entry.id,
+      text: TEXT,
+      approve: true,
+      permission: null,
+    })
+    expect(cleared.entry).not.toHaveProperty('permission')
+    expect(lib.permission(created.entry.id)).toBeNull()
+
+    // A file that asks for a permission does not read, and an agent's or a listing's workflow
+    // starts without one even on an id a deleted workflow left a permission on.
+    expect(
+      await lib.create(
+        TEXT.replace('name: Quick fix', 'name: Quick fix\npermission: full-access'),
+        {
+          sessionId: 's1',
+          agentId: 'codex',
+        },
+      ),
+    ).toHaveProperty('problems')
+    const stale = await lib.saveUserWorkflow({
+      text: TEXT.replace('Quick fix', 'Wide'),
+      approve: true,
+      permission: 'full-access',
+    })
+    rmSync(path.join(dir, `${stale.entry.id}.yaml`))
+    const written = await lib.create(TEXT.replace('Quick fix', 'Wide'), {
+      sessionId: 's1',
+      agentId: 'codex',
+    })
+    expect(written).toMatchObject({ id: stale.entry.id })
+    expect(written).not.toHaveProperty('permission')
+    expect(lib.permission(stale.entry.id)).toBeNull()
+
+    await lib.saveUserWorkflow({
+      workflowId: created.entry.id,
+      text: TEXT,
+      approve: true,
+      permission: 'ask',
+    })
+    await lib.remove(created.entry.id)
+    expect(saved().permissions).toEqual({})
+  })
+
+  it('reads only the permission modes it knows', () => {
+    const parsed = parseWorkflowsFile({
+      entries: {},
+      permissions: { good: 'accept-edits', plan: 'plan', '../x': 'auto', other: 4 },
+    }) as WorkflowsFile
+    expect(parsed.permissions).toEqual({ good: 'accept-edits' })
+    expect((parseWorkflowsFile({ entries: {} }) as WorkflowsFile).permissions).toEqual({})
   })
 })

@@ -10,15 +10,10 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { StarLine } from '@renderer/features/github-star/star-prompts'
 import type { KettuRole, Project, SessionSummary, StartNotice } from '@shared/agent-host'
-import { harnessOf } from '@shared/agents'
 import {
   effectiveModeOf,
   explicitTaskPermission,
-  isRankedHarness,
-  isWorkflowPermissionMode,
   resolveInheritedParentMode,
-  resolveWorkflowStepPermission,
-  WORKFLOW_PERMISSION_MODES,
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
 import type { AgentId, SlashCommand, UserContent } from '@shared/thread'
@@ -649,7 +644,7 @@ function DraftComposer({
   const startTask = async (
     entry: WireWorkflowEntry,
     options: Record<string, string | boolean>,
-    permissionMode?: WorkflowPermissionMode,
+    permissionMode?: WorkflowPermissionMode | 'inherit',
   ) => {
     const startAgentId = effectiveWorkflowAgentId
     if (!startAgentId || !taskPath) return
@@ -710,21 +705,22 @@ function DraftComposer({
           : null
       if (startingTask && (workflow || marketTarget)) {
         const sourceConfig = preparedList ?? entry?.config
-        const explicitPermission = useWorkflowChoice.getState().permissionMode
+        // This run's choice, else the default saved on the workflow, else what it inherits.
+        const choice =
+          useWorkflowChoice.getState().permissionMode ?? workflow?.permission ?? 'inherit'
         const effective =
-          explicitPermission === null && sourceConfig
-            ? effectiveModeOf(activeAgentId, sourceConfig)
-            : null
-        const resolvedPermission =
-          explicitPermission ?? (effective?.planning ? ('ask' as const) : undefined)
+          choice === 'inherit' && sourceConfig ? effectiveModeOf(activeAgentId, sourceConfig) : null
+        const level =
+          choice !== 'inherit' ? choice : effective?.planning ? ('ask' as const) : undefined
+        // Inheriting past a saved default says so, or the host would apply that default.
+        const permissionMode = level ?? (workflow?.permission ? ('inherit' as const) : undefined)
         const kept = Object.fromEntries(
           Object.entries(options ?? {}).filter(
             ([id]) =>
-              resolvedPermission === undefined ||
-              sourceConfig?.find((o) => o.id === id)?.category !== 'mode',
+              level === undefined || sourceConfig?.find((o) => o.id === id)?.category !== 'mode',
           ),
         )
-        if (resolvedPermission === undefined && rawMode && !(rawMode.id in kept)) {
+        if (level === undefined && rawMode && !(rawMode.id in kept)) {
           kept[rawMode.id] = rawMode.value
         }
         let targetEntry: WireWorkflowEntry | undefined = workflow
@@ -744,7 +740,7 @@ function DraftComposer({
           }
         }
         if (targetEntry) {
-          await startTask(targetEntry, kept, resolvedPermission)
+          await startTask(targetEntry, kept, permissionMode)
         }
         return
       }
@@ -870,80 +866,29 @@ function DraftComposer({
     requestAnimationFrame(() => editor.current?.focus())
   }
 
-  const workflowPermissionMode = useWorkflowChoice((s) => s.permissionMode)
   // New session's picks only change what the session starts with, which the send reads.
   const pick = (optionId: string, value: string | boolean) => {
     if (agentId) setOption(hostId, agentId, optionId, value)
     return Promise.resolve(true)
   }
-  const { rawMode, mode } = useMemo<{
-    rawMode: SelectOption | undefined
-    mode: SelectOption | undefined
-  }>(() => {
-    const rawMode = config?.find((o): o is SelectOption => o.category === 'mode' && isSelect(o))
-    if (!agentId) return { rawMode, mode: undefined }
-    if (!startingTask) return { rawMode, mode: rawMode }
-    if (rawMode) {
-      const choices = rawMode.choices.filter((c) => c.value !== 'plan')
-      if (choices.length > 0) {
-        if (!isRankedHarness(harnessOf(agentId))) {
-          const value = choices.some((c) => c.value === rawMode.value)
-            ? rawMode.value
-            : choices[0]!.value
-          return { rawMode, mode: { ...rawMode, value, choices } }
-        }
-        const planning = effectiveModeOf(agentId, config ?? [rawMode])?.planning === true
-        const mapped =
-          workflowPermissionMode !== null
-            ? resolveWorkflowStepPermission({
-                policy: explicitTaskPermission({ permissionMode: workflowPermissionMode }),
-                targetAgentId: agentId,
-                targetConfig: [rawMode],
-              }).mode?.value
-            : planning
-              ? resolveWorkflowStepPermission({
-                  policy: explicitTaskPermission({ permissionMode: 'ask' }),
-                  targetAgentId: agentId,
-                  targetConfig: [rawMode],
-                }).mode?.value
-              : rawMode.value
-        const value = mapped && choices.some((c) => c.value === mapped) ? mapped : choices[0]!.value
-        return { rawMode, mode: { ...rawMode, value, choices } }
-      }
-    }
-    return {
-      rawMode,
-      mode: {
-        id: 'workflow_permission',
-        name: t('workflow.permission.label'),
-        category: 'mode',
-        type: 'select',
-        value: workflowPermissionMode ?? 'ask',
-        choices: WORKFLOW_PERMISSION_MODES.map((level) => ({
-          value: level,
-          name: t(`workflow.permission.modes.${level}.name`),
-          description: t(`workflow.permission.modes.${level}.description`),
-        })),
-      },
-    }
-  }, [agentId, startingTask, config, workflowPermissionMode, t])
-  const pickMode = (optionId: string, value: string | boolean) => {
-    if (startingTask && agentId && typeof value === 'string') {
-      if (rawMode && !isRankedHarness(harnessOf(agentId))) {
-        chooseWorkflowPermissionMode(null)
-        return pick(optionId, value)
-      }
-      if (isWorkflowPermissionMode(value)) {
-        chooseWorkflowPermissionMode(value)
-        return Promise.resolve(true)
-      }
-      const level = explicitTaskPermission({ agentId, mode: value })?.level ?? 'ask'
-      chooseWorkflowPermissionMode(level)
-      return Promise.resolve(true)
-    }
-    return pick(optionId, value)
+  const rawMode = config?.find((o): o is SelectOption => o.category === 'mode' && isSelect(o))
+  // A workflow task's permission is chosen once on its launch card, beside its computer and
+  // project, so the tray shows no second mode menu for it.
+  const mode = agentId && !startingTask ? rawMode : undefined
+  const modeControl = useModeControl(mode, pick)
+  // Shift+Tab still steps the run's permission there, past Full access as the tray's menu does.
+  const cycleWorkflowPermission = () => {
+    const chosen = useWorkflowChoice.getState().permissionMode ?? workflow?.permission ?? 'inherit'
+    const level =
+      chosen !== 'inherit'
+        ? chosen
+        : agentId && rawMode
+          ? (explicitTaskPermission({ agentId, mode: String(rawMode.value) })?.level ?? 'ask')
+          : 'ask'
+    const steps: WorkflowPermissionMode[] = ['ask', 'accept-edits', 'auto']
+    chooseWorkflowPermissionMode(steps[(steps.indexOf(level) + 1) % steps.length]!)
+    return true
   }
-  const modeControl = useModeControl(mode, pickMode)
   const effort =
     agentId && !(workflowMode && modelPolicy === 'auto')
       ? config?.find((o): o is SelectOption => o.category === 'thought_level' && isSelect(o))
@@ -968,6 +913,7 @@ function DraftComposer({
   // Shift+Tab steps through permission modes and Alt+E steps through effort levels.
   const cycle = (category: 'mode' | 'thought_level') => {
     if (category === 'mode') {
+      if (startingTask) return agentId ? cycleWorkflowPermission() : false
       if (!mode) return false
       return modeControl.onApprovalCycle ? modeControl.onApprovalCycle() : true
     }
@@ -1230,6 +1176,7 @@ function DraftComposer({
             hostId={hostId}
             projectPath={taskPath}
             firstAgentId={effectiveWorkflowAgentId}
+            inheritFrom={modelPolicy === 'manual' && agentId && config ? { agentId, config } : null}
             onSelectChange={() => requestAnimationFrame(() => editor.current?.focus())}
           />
         </div>

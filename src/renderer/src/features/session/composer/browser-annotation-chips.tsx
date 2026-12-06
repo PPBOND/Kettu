@@ -8,7 +8,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { BrowserElementAnnotation } from '@shared/browser'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
-import { FileCommentCard } from '@renderer/features/files/file-comment-pop'
+import { FileCommentCard, type AnchorBox } from '@renderer/features/files/file-comment-pop'
 import {
   browserAnnotationHost,
   browserAnnotationLabel,
@@ -96,13 +96,9 @@ export function BrowserAnnotationChips({ draft, onLeave }: { draft: string; onLe
       })}
       {editing && (
         <div className="w-full">
-          <FileCommentCard
+          <BrowserCommentCard
             key={editing.id}
-            label={browserAnnotationLabel(editing)}
-            title={editing.url}
-            text={editing.selection ?? editing.text ?? editing.attributes.value ?? ''}
-            prose
-            initialBody={editing.comment}
+            annotation={editing}
             onCancel={close}
             onSubmit={(comment) => {
               setDraftBrowserAnnotationComment(draft, editing.id, comment)
@@ -112,6 +108,35 @@ export function BrowserAnnotationChips({ draft, onLeave }: { draft: string; onLe
         </div>
       )}
     </div>
+  )
+}
+
+export function BrowserCommentCard({
+  annotation,
+  at,
+  onCancel,
+  onSubmit,
+}: {
+  annotation: BrowserElementAnnotation
+  at?: AnchorBox
+  onCancel: () => void
+  onSubmit: (comment: string) => void
+}) {
+  const { t } = useTranslation('composer')
+  return (
+    <FileCommentCard
+      at={at}
+      label={browserAnnotationLabel(annotation)}
+      title={annotation.url}
+      text={annotation.selection ?? annotation.text ?? annotation.attributes.value ?? ''}
+      placeholder={
+        annotation.tag === 'img' ? t('browserAnnotations.imageCommentPlaceholder') : undefined
+      }
+      prose
+      initialBody={annotation.comment}
+      onCancel={onCancel}
+      onSubmit={onSubmit}
+    />
   )
 }
 

@@ -2406,6 +2406,74 @@ steps:
     })
     expect(h.created[2]!.options).toEqual({ model: 'default' })
   })
+
+  it('starts with the permission saved on the library workflow unless the run chooses its own', async () => {
+    const inherited = {
+      source: 'inherited' as const,
+      level: 'ask' as const,
+      agentId: 'claude-code' as const,
+      mode: 'default',
+    }
+    const h = await harness({
+      workflows: { reviewed: REVIEWED },
+      sourcePermission: () => inherited,
+    })
+    const [wf] = await h.library.list()
+    const run = async (
+      options: Record<string, string>,
+      permissionMode?: 'ask' | 'inherit',
+      from?: { sessionId: string },
+    ) => {
+      const view = await h.engine.start(
+        {
+          projectPath: '/repo',
+          workflowId: wf!.id,
+          text: 'Permission',
+          pace: 'balanced',
+          agentId: 'claude-code',
+          options,
+          ...(permissionMode ? { permissionMode } : {}),
+        },
+        from,
+      )
+      await h.settle()
+      return { view, step: h.created.at(-1)! }
+    }
+
+    // A workflow saved before there was a permission to keep inherits as it always did.
+    expect(
+      (await run({ model: 'opus' }, undefined, { sessionId: 'origin-1' })).view.permission,
+    ).toEqual(inherited)
+
+    await h.library.saveUserWorkflow({
+      workflowId: wf!.id,
+      text: REVIEWED,
+      approve: true,
+      permission: 'auto',
+    })
+    const saved = await run({ model: 'opus', mode: 'bypassPermissions' }, undefined, {
+      sessionId: 'origin-1',
+    })
+    expect(saved.view.permission).toEqual({ source: 'explicit', level: 'auto' })
+    expect(saved.step.permission).toEqual({ source: 'explicit', level: 'auto' })
+    expect(saved.step.options).toEqual({ model: 'opus' })
+
+    // A run's own level, or a run that inherits, leaves the saved one aside.
+    expect((await run({ model: 'opus' }, 'ask')).step.permission).toEqual({
+      source: 'explicit',
+      level: 'ask',
+    })
+    expect((await run({ model: 'opus', mode: 'acceptEdits' }, 'inherit')).step.permission).toEqual({
+      source: 'explicit',
+      level: 'accept-edits',
+      agentId: 'claude-code',
+      mode: 'acceptEdits',
+    })
+    expect(
+      (await run({ model: 'opus' }, 'inherit', { sessionId: 'origin-1' })).step.permission,
+    ).toEqual(inherited)
+    expect((await run({ model: 'opus' }, 'inherit')).step.permission).toBeUndefined()
+  })
 })
 
 describe('host-level workflow default step agent (#3466)', () => {
@@ -2703,10 +2771,16 @@ steps:
       defaultStepAgent: () => ({ mode: 'pinned', agentId: 'codex', model: 'gpt' }),
     })
     const [wf] = await h.library.list()
-    await h.library.setPin(wf!.id, 'finish', {
-      agentId: 'claude-code',
+    const savedPick = {
+      agentId: 'claude-code' as const,
       model: 'sonnet',
-      effort: null,
+      effort: 'high',
+    }
+    await h.library.saveUserWorkflow({
+      workflowId: wf!.id,
+      text: MIXED_ROLES,
+      approve: true,
+      pins: { finish: savedPick },
     })
 
     const task = await h.engine.start({
@@ -2718,6 +2792,10 @@ steps:
       options: { model: 'opus', mode: 'bypassPermissions' },
     })
     await h.settle()
+
+    expect(task.workflowPins).toEqual({ finish: savedPick })
+    expect(task.pins).toEqual({})
+    expect(task.rounds.some((r) => r.stepId === 'finish')).toBe(false)
 
     // Step 0 is unpinned and has no role: runs on the pinned host default while keeping task permission.
     expect(h.created[0]).toMatchObject({
@@ -2779,7 +2857,7 @@ steps:
 
     expect(h.created.find((c) => c.task.stepId === 'finish')).toMatchObject({
       agentId: 'claude-code',
-      options: { model: 'sonnet' },
+      options: { model: 'sonnet', effort: 'high' },
     })
     expect(h.engine.get(task.id).rounds.find((r) => r.stepId === 'finish')?.pickedBy).toEqual({
       kind: 'workflow_pin',

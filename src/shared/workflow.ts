@@ -236,6 +236,11 @@ export interface WorkflowEntry {
   changedAt: number | null
   /** Who does each step for every task of this workflow, by step id; Auto for the rest. */
   pins: Record<string, StepPick>
+  /**
+   * The permission mode its tasks start with unless a run chooses another; absent inherits as a
+   * task always did. Only the user sets it, from the editor, never the workflow file.
+   */
+  permission?: WorkflowPermissionMode
 }
 
 /**
@@ -318,6 +323,8 @@ export interface WorkflowSaveParams {
   approve?: boolean
   /** Local runtime choices kept with the workflow in the library. */
   pins?: Record<string, StepPick>
+  /** The permission mode its tasks start with; null inherits, omitted keeps the saved one. */
+  permission?: WorkflowPermissionMode | null
 }
 
 export interface WorkflowSaveResult {
@@ -563,6 +570,8 @@ export interface TaskView extends TaskSummary {
   workflowHash: string
   placement?: WorkflowPlacement
   pins: Record<string, StepPick>
+  /** Saved workflow picks beneath per-task overrides. */
+  workflowPins?: Record<string, StepPick>
   notes: TaskNote[]
   rounds: RoundView[]
   waiting: WaitingView[]
@@ -590,9 +599,9 @@ export interface TaskStart {
   autoAgent?: boolean
   options: Record<string, string | boolean>
   /**
-   * Explicit task-level permission mode override, or `'inherit'` to inherit the originating
-   * session's effective permission mode. When omitted, tasks started from a session inherit that
-   * session's effective mode while tasks from New session use any mode in `options` or defaults.
+   * This run's permission mode. Omitted, the workflow's saved permission applies when it has one;
+   * otherwise, as with `'inherit'`, a mode in `options` applies, then the originating session's
+   * effective mode, then each step agent's default.
    */
   permissionMode?: WorkflowPermissionMode | 'inherit'
   /** Who does steps for this task only, by step id. */

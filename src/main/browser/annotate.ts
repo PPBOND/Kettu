@@ -685,13 +685,41 @@ export function parseBindingMessage(
  * up completely when torn down or exited with Escape.
  */
 export function buildAnnotateInstallScript(token: string): string {
+  return buildAnnotationScript(token, null)
+}
+
+type ContextAnnotation =
+  | { kind: 'text'; selection: string }
+  | { kind: 'image'; x: number; y: number; src: string; length: number }
+
+/** Reads the native menu's current selection without installing annotation mode. */
+export function buildAnnotateSelectionScript(selection: string): string {
+  return buildAnnotationScript(null, {
+    kind: 'text',
+    selection: selection.trim().slice(0, BROWSER_ANNOTATION_LIMITS.selection),
+  })
+}
+
+/** Resolves the image under the native menu, including responsive and inline image sources. */
+export function buildAnnotateImageScript(x: number, y: number, src: string): string {
+  return buildAnnotationScript(null, {
+    kind: 'image',
+    x,
+    y,
+    src: src.slice(0, 2048),
+    length: src.length,
+  })
+}
+
+function buildAnnotationScript(token: string | null, target: ContextAnnotation | null): string {
   const tokenJson = JSON.stringify(token)
   const bindingJson = JSON.stringify(ANNOTATE_BINDING)
   const limitsJson = JSON.stringify(BROWSER_ANNOTATION_LIMITS)
   return `(() => {
   const GLOBAL = globalThis;
+  const CONTEXT_TARGET = ${JSON.stringify(target)};
   const CLEANUP_KEY = '__kettuAnnotateCleanup';
-  if (typeof GLOBAL[CLEANUP_KEY] === 'function') {
+  if (CONTEXT_TARGET === null && typeof GLOBAL[CLEANUP_KEY] === 'function') {
     try { GLOBAL[CLEANUP_KEY](); } catch {}
   }
 
@@ -711,6 +739,25 @@ export function buildAnnotateInstallScript(token: string): string {
 
   const rootEl = document.documentElement;
   if (!rootEl) return false;
+  if (CONTEXT_TARGET?.kind === 'text') {
+    const field = document.activeElement;
+    const picked = readSelection(field?.matches('input, textarea') ? field : null);
+    const normalize = (value) => value.replace(/\\s+/g, ' ').trim();
+    return picked && normalize(picked.excerpt) === normalize(CONTEXT_TARGET.selection)
+      ? extractElement(picked.el, picked.excerpt, picked.rect)
+      : null;
+  }
+  if (CONTEXT_TARGET?.kind === 'image') {
+    const { x, y, src, length } = CONTEXT_TARGET;
+    const matches = (image) => image && [image.currentSrc, image.src].some(
+      (value) => value?.length === length && value.startsWith(src)
+    );
+    const atPoint = elementAt(x, y)?.closest('img');
+    if (matches(atPoint)) return canSelectText(atPoint) ? extractElement(atPoint) : null;
+    const images = Array.from(document.images).filter(matches);
+    const image = images.length === 1 ? images[0] : null;
+    return canSelectText(image) ? extractElement(image) : null;
+  }
 
   const cursorStyle = document.createElement('style');
   cursorStyle.setAttribute(STYLE_ATTR, '1');
@@ -969,7 +1016,7 @@ export function buildAnnotateInstallScript(token: string): string {
     return truncate(typeof el.innerText === 'string' ? el.innerText : el.textContent, LIMITS.text);
   }
 
-  function extractElement(el, selection = null) {
+  function extractElement(el, selection = null, selectedRect = null) {
     const tag = el.tagName.toLowerCase();
     const domId = truncate(el.id || el.getAttribute('id'), LIMITS.domId);
     const role = truncate(el.getAttribute('role') || implicitRole(el), LIMITS.role);
@@ -1003,7 +1050,7 @@ export function buildAnnotateInstallScript(token: string): string {
       const cleanVal = truncate(rawVal, LIMITS.value);
       if (cleanVal) attrs.value = cleanVal;
     }
-    const r = el.getBoundingClientRect();
+    const r = selectedRect ?? el.getBoundingClientRect();
     return {
       url: location.href,
       pageTitle: truncate(document.title, LIMITS.pageTitle),
@@ -1032,13 +1079,18 @@ export function buildAnnotateInstallScript(token: string): string {
     };
   }
 
-  function targetAt(x, y) {
+  function elementAt(x, y) {
     let el = document.elementFromPoint(x, y);
     while (el && el.shadowRoot && typeof el.shadowRoot.elementFromPoint === 'function') {
       const inner = el.shadowRoot.elementFromPoint(x, y);
       if (!inner || inner === el) break;
       el = inner;
     }
+    return el;
+  }
+
+  function targetAt(x, y) {
+    const el = elementAt(x, y);
     if (!el || el === host || el === rootEl || el === cursorStyle) return null;
     if (host.contains(el)) return null;
     return el;
@@ -1209,28 +1261,36 @@ export function buildAnnotateInstallScript(token: string): string {
     const start = selectionStart;
     selectionStart = null;
     if (!e.isTrusted || !start || Math.hypot(e.clientX - start.x, e.clientY - start.y) < 4) return;
-    if (start.field) {
-      const field = start.field;
-      if (field.isConnected && canSelectText(field)) {
-        pickSelection(field, field.value.slice(field.selectionStart, field.selectionEnd));
-      }
-      return;
-    }
-    const selection = window.getSelection();
-    if (!selection || selection.isCollapsed || selection.rangeCount === 0) return;
-    const { startContainer, endContainer, commonAncestorContainer } = selection.getRangeAt(0);
-    const elementOf = (node) => node.nodeType === 1 ? node : node.parentElement;
-    if (canSelectText(elementOf(startContainer)) && canSelectText(elementOf(endContainer))) {
-      pickSelection(elementOf(commonAncestorContainer), selection.toString());
-    }
+    const picked = readSelection(start.field);
+    if (!picked) return;
+    skipClick = true;
+    flashPicked(picked.el);
+    send({ token: TOKEN, type: 'pick', element: extractElement(picked.el, picked.excerpt, picked.rect) });
   }
 
-  function pickSelection(el, text) {
+  function readSelection(field) {
+    let el;
+    let text;
+    let rect = null;
+    if (field) {
+      if (!field.isConnected || typeof field.selectionStart !== 'number') return null;
+      el = field;
+      text = field.value.slice(field.selectionStart, field.selectionEnd);
+    } else {
+      const selection = window.getSelection();
+      if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
+      const range = selection.getRangeAt(0);
+      const { startContainer, endContainer, commonAncestorContainer } = range;
+      const elementOf = (node) => node.nodeType === 1 ? node : node.parentElement;
+      if (!canSelectText(elementOf(startContainer)) || !canSelectText(elementOf(endContainer))) {
+        return null;
+      }
+      el = elementOf(commonAncestorContainer);
+      text = selection.toString();
+      rect = range.getBoundingClientRect();
+    }
     const excerpt = text.trim().slice(0, LIMITS.selection);
-    if (!excerpt || !canSelectText(el)) return;
-    skipClick = true;
-    flashPicked(el);
-    send({ token: TOKEN, type: 'pick', element: extractElement(el, excerpt) });
+    return excerpt && canSelectText(el) ? { el, excerpt, rect } : null;
   }
 
   function onSubmit(e) {

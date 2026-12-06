@@ -173,6 +173,7 @@ function StepDetailBody({
     waiting?.pick?.by ??
     (step ? view.pins[step.id] : null) ??
     round?.by ??
+    (step ? view.workflowPins?.[step.id] : null) ??
     null
   const models = useModelText(effectiveHostId, pick)
   const session = useSessionsStore((s) => (round?.sessionId ? s.byId[round.sessionId] : undefined))

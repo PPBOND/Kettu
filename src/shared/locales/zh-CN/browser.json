@@ -126,15 +126,6 @@
     "newTab": "新标签页",
     "closeTab": "关闭 {{name}}"
   },
-  "annotate": {
-    "start": "标注",
-    "startHint": "标注网页选区或元素",
-    "exit": "退出标注模式",
-    "done": "完成",
-    "activeHint": "拖选文字或点击字段，再点击会话输入框中的引用填写批注。",
-    "disabledNoPage": "标注 · 请先打开可标注的网页",
-    "disabledAgent": "标注 · 请先从 {{agent}} 接管页面"
-  },
   "find": {
     "toggle": "页内查找",
     "label": "页内查找",

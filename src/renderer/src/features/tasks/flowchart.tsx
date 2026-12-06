@@ -128,7 +128,13 @@ function factsOf(view: TaskView, stepId: string, hosts: readonly OtherHost[]): S
     youReview: step.youReview,
     round,
     waiting,
-    pick: live?.by ?? waiting?.pick?.by ?? view.pins[stepId] ?? round?.by ?? null,
+    pick:
+      live?.by ??
+      waiting?.pick?.by ??
+      view.pins[stepId] ??
+      round?.by ??
+      view.workflowPins?.[stepId] ??
+      null,
     remoteHost: stepHostLabel(view, stepId, hosts),
     stepHostId: round?.hostId ?? null,
     word: stepWord(summary, view),
@@ -639,7 +645,7 @@ function StepCard({
   const action = canOpenSession
     ? t('asking.open')
     : canPin
-      ? view.pins[facts.id]
+      ? view.pins[facts.id] || view.workflowPins?.[facts.id]
         ? t('pin.change')
         : t('pin.open')
       : null

@@ -930,11 +930,18 @@ function workflowAddSource(value: unknown): HostParams<'workflows.add'> {
 function workflowSave(value: unknown): HostParams<'workflows.save'> {
   const o = fields(value)
   const approve = optionalFlag(o, 'approve')
+  if (
+    o.permission !== undefined &&
+    o.permission !== null &&
+    !isWorkflowPermissionMode(o.permission)
+  )
+    throw invalidParams('permission must be ask, accept-edits, auto, full-access or null')
   return {
     ...(o.workflowId === undefined ? {} : { workflowId: workflowId(o) }),
     text: string(o, 'text', WORKFLOW_FILE_BYTES),
     ...(approve === undefined ? {} : { approve }),
     ...(o.pins === undefined ? {} : { pins: stepPicks(o.pins) }),
+    ...(o.permission === undefined ? {} : { permission: o.permission }),
   }
 }
 

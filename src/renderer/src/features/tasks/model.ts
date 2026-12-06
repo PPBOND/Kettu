@@ -224,11 +224,15 @@ function stepsBefore(view: Pick<TaskView, 'workflow'>, stepId: string) {
  * person's step, which picks nothing, the agent's step before that; at a join, the last branch to
  * finish; nobody for the first step, which the tray chose.
  */
-export function whoPicksText(view: Pick<TaskView, 'workflow' | 'pins'>, stepId: string): string {
+export function whoPicksText(
+  view: Pick<TaskView, 'workflow' | 'pins' | 'workflowPins'>,
+  stepId: string,
+): string {
   const step = view.workflow.steps.find((s) => s.id === stepId)
   if (!step) return ''
   if (step.by === 'you') return t('picked.person')
   if (view.pins[stepId]) return t('picked.taskPin')
+  if (view.workflowPins?.[stepId]) return t('picked.workflowPin')
   let from = stepsBefore(view, stepId)
   const seen = new Set<string>()
   while (from.length === 1 && from[0]!.by === 'you' && !seen.has(from[0]!.id)) {
@@ -305,8 +309,12 @@ export function stepHostLabel(
   // single-computer task's own, then the task's pin, even one back to this computer, then the step's.
   if (view.placement?.mode === 'single') return workflowHostName(view.placement.host, hosts)
   const pin = view.pins[stepId]
+  const workflowHost = view.workflowPins?.[stepId]?.host
   const step = view.workflow.steps.find((s) => s.id === stepId)
-  return workflowHostName(pin?.host !== undefined ? pin.host : step?.host, hosts)
+  return workflowHostName(
+    pin?.host !== undefined ? pin.host : workflowHost !== undefined ? workflowHost : step?.host,
+    hosts,
+  )
 }
 
 /** 打开任务步骤对应的会话；跨主机步骤先注册会话所在主机再以限定路径打开。 */
