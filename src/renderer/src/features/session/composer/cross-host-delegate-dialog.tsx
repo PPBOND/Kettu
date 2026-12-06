@@ -1,9 +1,5 @@
 import { useEffect, useId, useMemo, useState } from 'react'
-import {
-  AlertCircleIcon,
-  Folder01Icon,
-  Tick02Icon,
-} from '@hugeicons/core-free-icons'
+import { AlertCircleIcon, Folder01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { Project } from '@shared/agent-host'
@@ -165,11 +161,9 @@ export function CrossHostDelegateDialog({
     () => (selectedHost ? targetHostProjects(allProjects, activeHostId) : []),
     [allProjects, selectedHost, activeHostId],
   )
-  const hostAgents = useAgentsStore((s) =>
-    selectedHost ? agentsOn(s, activeHostId) : { byId: {}, order: [] },
-  )
+  const hostAgents = useAgentsStore((s) => (selectedHost ? agentsOn(s, activeHostId) : null))
   const agents = useMemo<RemoteTargetAgent[]>(
-    () => selectDelegatableHostAgents(hostAgents),
+    () => (hostAgents ? selectDelegatableHostAgents(hostAgents) : []),
     [hostAgents],
   )
 
