@@ -9,12 +9,28 @@ import type { SectionDef } from './model'
  * account.
  */
 const LEFT_OUT: Partial<Record<SectionDef['id'], readonly string[] | 'all'>> = {
-  browser: ['open-links-in', 'clear-data', 'allowed-sites'],
-  ...(isHosted ? {} : { account: 'all' as const }),
+  browser: ['open-links-in', 'clear-data'],
   // Kettu's cloud is switched on the computer itself.
-  general: ['confirm-quit', 'background', 'open-at-login', 'cloud', 'other-connections'],
-  appearance: ['app-icon', 'zoom'],
+  account: [
+    ...(isHosted
+      ? []
+      : ['account', 'plan', 'devices', 'storage', 'points', 'subscription', 'account-footer']),
+    'cloud',
+    'other-connections',
+  ],
+  general: ['confirm-quit', 'background', 'open-at-login'],
+  appearance: [
+    'app-icon',
+    'tray-icon',
+    'tray-icon-style',
+    'tray-icon-color',
+    'zoom',
+    'always-on-top',
+    'toolbar-pin',
+  ],
   notifications: ['badge'],
+  permissions: ['allowed-sites'],
+  advanced: ['browser-proxy'],
 }
 
 /**

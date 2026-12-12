@@ -17,8 +17,11 @@ import type {
   BrowserElementAnnotatedEvent,
   BrowserFindOptions,
   BrowserFindResult,
+  BrowserOpenLinkResult,
   BrowserOriginDecision,
   BrowserState,
+  ExternalActiveSession,
+  ExternalBrowserNotice,
   ExternalBrowserSessionState,
   ExternalBrowserStatus,
   ExternalChromeTabChoice,
@@ -26,9 +29,18 @@ import type {
   PanePageSizeMode,
   SessionBrowserEngine,
 } from './browser'
+import type {
+  ConfigSyncApi,
+  ConfigSyncDomainKey,
+  ConfigSyncRecoveryCodeResult,
+  ConfigSyncResolveConflictInput,
+  ConfigSyncResolveGateInput,
+  ConfigSyncState,
+} from './config-sync'
 import type { ControlAgent, ControlOutcome } from './control'
 import type { DebugStatus } from './debug'
 import type { ComputerPermissionKind, ComputerUseStatus } from './computer-use'
+import type { FileAccessStatus } from './file-access'
 import type { EditorApp, EditorList } from './editors'
 import type { AttentionNotice } from './attention'
 import type { BusySession, BusyTerminal } from './host-control'
@@ -59,6 +71,16 @@ import type { PairingState } from './remote/pairing'
 import type { RedeemShortPairingResult, ShortPairingCode } from './remote/short-pairing'
 import type { DirectAddress } from './remote/protocol'
 import type { RemoteStatus } from './remote/status'
+import type { DiscoveredLoopbackPort, UserForwardsStatus } from './remote/user-forwards'
+import type { HostInboxStatus } from './remote/inbox'
+import type {
+  ClientForwardTunnel,
+  DownloadRemoteArchiveInput,
+  DownloadRemoteFileInput,
+  OpenClientTunnelInput,
+  RemoteTransferItem,
+  UploadRemoteFileInput,
+} from './remote/transfers'
 import type { OwnRelayCheck, OwnRelayInput } from './remote/own-relay'
 import type { AgentColor, SettingsFile, SettingsPatch } from './settings'
 import type {
@@ -90,6 +112,14 @@ import type {
   SshServerUpsertInput,
   SshVaultSnapshot,
 } from './ssh-vault'
+import type { ToggleWindowShortcutStatus } from './shortcuts'
+import type {
+  CleanableStorageCategoryId,
+  StorageCleanResult,
+  StorageScanResult,
+} from './storage-cleanup'
+import type { AgentProvidersApi } from './agent-providers'
+import type { ProvidersApi } from './providers'
 import type { TerminalMethod, TerminalsApi } from './terminal-host'
 import type { DeviceCaptureKind, DevicesApi } from './device-host'
 import type { DeviceProjectAccess } from './remote/device'
@@ -105,17 +135,17 @@ import type {
   TrayTarget,
   TrayWidgetItem,
 } from './tray'
-import type { ReleaseNotes, ReleaseNotesRequestOptions, UpdateStatus } from './updates'
+import type {
+  ReleaseNotes,
+  ReleaseNotesRange,
+  ReleaseNotesRangeRequestOptions,
+  ReleaseNotesRequestOptions,
+  UpdateStatus,
+} from './updates'
 
 /** Optional configuration passed when creating an added agent. */
 export interface AddAgentOptions {
   sharedConfig?: boolean
-}
-
-/** A small UTF-8 file picked by the user (e.g. an Antigravity OAuth token file). */
-export interface PickedTextFile {
-  name: string
-  content: string
 }
 
 /** How a host of the account is connected to: alone, or in a batch under one code. */
@@ -202,6 +232,8 @@ export interface QuitRequest {
 export interface RunningWork {
   sessions: BusySession[]
   terminals: BusyTerminal[]
+  /** Linux systemd 服务下为 true，说明重启会通过 KillMode=mixed 一并终止服务 cgroup 内的残留后台进程。 */
+  systemdCgroupKill?: boolean
 }
 
 /** A project and the origins it always lets agents open, as Settings › Browser lists them. */
@@ -215,6 +247,7 @@ export type AppCommand =
   | { kind: 'open-project' }
   | { kind: 'capture-selection' }
   | { kind: 'new-session' }
+  | { kind: 'new-session-no-project' }
   /** Settings, at a section and one of its rows when they are named. */
   | { kind: 'open-settings'; section?: string; row?: string }
   /** A device that joined this computer: its page in Settings, asking to remove it. */
@@ -222,7 +255,8 @@ export type AppCommand =
   /** Kettu was started again to debug, while this run is a normal one. */
   | { kind: 'confirm-debug-restart' }
   | { kind: 'toggle-sidebar' }
-  | { kind: 'open-session'; sessionId: string }
+  | { kind: 'open-session'; sessionId: string; entryId?: string }
+  | { kind: 'open-overview-request'; sessionId: string; entryId: string; enlarge?: boolean }
   | { kind: 'open-task'; taskId: string }
   | { kind: 'open-routines' }
   | { kind: 'open-usage' }
@@ -233,15 +267,15 @@ export type AppCommand =
   | { kind: 'go-back' }
   | { kind: 'go-forward' }
   | { kind: 'show-history' }
-  /** The first Cmd+Q: say a second one quits. */
+  /** The first Mod+Q (Cmd+Q on macOS, Ctrl+Q on Windows/Linux): say a second one quits. */
   | { kind: 'quit-hint'; countdown: { expiresAt: number; duration: number } | null }
   /** Cmd+W: the page closes the part used last, else the shown session, else the window. */
   | { kind: 'close'; browser?: true }
   /** Report a problem, from the Help menu or the end of a recording, with its span then. */
   | { kind: 'report-problem'; span?: { from: number; to: number } }
-  /** macOS: closing hid the window, which keeps its page; none of its sessions counts as seen. */
+  /** 主窗口因关闭隐藏、隐藏、最小化或 macOS 应用隐藏而不可见，当前页会话不计为前台已读。 */
   | { kind: 'window-hidden' }
-  /** The window hidden on close shows again. */
+  /** 主窗口恢复可见，重新上报当前前台会话。 */
   | { kind: 'window-shown' }
 
 /**
@@ -308,6 +342,8 @@ export interface ForwardedKey {
   ctrlKey: boolean
   metaKey: boolean
   altKey: boolean
+  /** 按住快捷键触发的系统自动连发标记，用于防止长按 Ctrl+Q 误判为第二次按下。 */
+  repeat?: boolean
   /** The session whose side panel's browser page had focus, when the key was typed there. */
   browserSession?: string
 }
@@ -348,13 +384,12 @@ export interface IpcInvokeContract {
   // `url`: a trusted GitHub or Gravatar avatar URL; null when it is none or did not load.
   'avatars:load': { args: [url: string]; result: string | null }
   'dialog:open-project': { args: []; result: string | null }
+  'dialog:choose-scratch-root': { args: [defaultPath: string | null]; result: string | null }
   'dialog:choose-repository': { args: [defaultPath: string | null]; result: string | null }
   'dialog:choose-agent-binary': { args: [harnessId: HarnessId]; result: string | null }
   // A folder for an agent to add, which `settings:add-agent` then accepts; null when cancelled.
   'dialog:choose-agent-folder': { args: []; result: string | null }
   'dialog:choose-mcpb-file': { args: []; result: string | null }
-  // A small UTF-8 credential file (e.g. antigravity-oauth-token); null when cancelled.
-  'dialog:choose-token-file': { args: []; result: PickedTextFile | null }
   // `folder`: one the dialog returned, or null for a new folder Kettu makes. Resolves to the id.
   'settings:add-agent': {
     args: [
@@ -383,6 +418,8 @@ export interface IpcInvokeContract {
   }
   // `name`: the zip's file name, as the Bot's host gave it; the path written, false when cancelled.
   'dialog:export-bot': { args: [name: string, zip: ArrayBuffer]; result: string | false }
+  // Copies a file from a local Bot's workspace to where the save dialog chooses; false if cancelled.
+  'dialog:save-bot-file': { args: [botId: string, path: string]; result: boolean }
   // `defaultPath`: the folder the dialog opens in, the session's; an empty list when cancelled.
   'dialog:add-attachments': {
     args: [kind: 'files' | 'folder', defaultPath: string | null]
@@ -398,6 +435,8 @@ export interface IpcInvokeContract {
     result: GrantedAttachment[] | null
   }
   'diagnostics:clear-verbose': { args: []; result: void }
+  'storage:scan': { args: []; result: StorageScanResult }
+  'storage:clean': { args: [categories: CleanableStorageCategoryId[]]; result: StorageCleanResult }
   'debug:get': { args: []; result: DebugStatus }
   // true restarts in debug mode, false normally; through the quit flow, which may ask first.
   'debug:restart': { args: [debug: boolean]; result: void }
@@ -455,6 +494,10 @@ export interface IpcInvokeContract {
   'update:release-notes': {
     args: [version: string, options?: ReleaseNotesRequestOptions]
     result: ReleaseNotes
+  }
+  'update:release-notes-range': {
+    args: [version: string, options?: ReleaseNotesRangeRequestOptions]
+    result: ReleaseNotesRange
   }
   'agent-host:restart': { args: []; result: void }
   'terminal-host:restart': { args: []; result: void }
@@ -617,6 +660,77 @@ export interface IpcInvokeContract {
   // Measures latency to every official relay region and refreshes host region status.
   'remote:measure-relays': { args: []; result: void }
   'remote:use-own-relay': { args: [input: OwnRelayInput]; result: OwnRelayCheck }
+  /** 查询本机受控回环端口转发实时状态与活跃隧道列表。 */
+  'remote:user-forwards-status': { args: []; result: UserForwardsStatus }
+  /** 一键断开本机当前所有活跃的受控回环端口转发隧道。 */
+  'remote:user-forwards-disconnect-all': { args: []; result: UserForwardsStatus }
+  /** 查询本机流式文件收件箱解析目录、磁盘可用余量与最近接收摘要。 */
+  'remote:inbox-status': { args: []; result: HostInboxStatus }
+  /** 打开系统目录选择弹窗修改本机文件收件箱路径；取消返回 null。 */
+  'remote:inbox-choose-dir': { args: []; result: HostInboxStatus | null }
+  /** 在系统访达/文件管理器中打开当前本机文件收件箱目录。 */
+  'remote:inbox-open-dir': { args: []; result: void }
+  /** 探测当前主机本机回环监听端口列表。 */
+  'remote:list-host-ports': { args: []; result: DiscoveredLoopbackPort[] }
+  /** 弹出保存对话框并从远端主机流式下载任意文件到本地。 */
+  'remote:download-file': {
+    args: [input: DownloadRemoteFileInput]
+    result: { transferId: string } | null
+  }
+  /** 弹出保存对话框并从远端主机流式打包下载文件或目录（ZIP）。 */
+  'remote:download-archive': {
+    args: [input: DownloadRemoteArchiveInput]
+    result: { transferId: string } | null
+  }
+  /** 弹出文件选择器并向远端主机（收件箱或指定目录）流式上传文件。 */
+  'remote:upload-file': {
+    args: [input: UploadRemoteFileInput]
+    result: { transferIds: string[] } | null
+  }
+  /** 取消正在进行的内置文件/目录传输。 */
+  'remote:cancel-transfer': { args: [transferId: string]; result: void }
+  /** 打开一条本机回环端口 -> 远端主机端口的内置转发隧道。 */
+  'remote:open-tunnel': { args: [input: OpenClientTunnelInput]; result: ClientForwardTunnel }
+  /** 关闭一条内置客户端转发隧道。 */
+  'remote:close-tunnel': { args: [tunnelId: string]; result: void }
+  /** 列举当前打开的内置客户端转发隧道。 */
+  'remote:list-tunnels': { args: [hostId: string | null]; result: ClientForwardTunnel[] }
+  /** 经数据面探测指定已配对远端主机的活跃回环监听端口。 */
+  'remote:discover-ports': { args: [hostId: string]; result: DiscoveredLoopbackPort[] }
+  /** 工作环境配置 E2EE 云同步全量状态与交互通道。 */
+  'config-sync:get-state': { args: []; result: ConfigSyncState }
+  'config-sync:enable-fresh': {
+    args: []
+    result: { state: ConfigSyncState; recovery: ConfigSyncRecoveryCodeResult }
+  }
+  'config-sync:restore-recovery-code': { args: [code: string]; result: ConfigSyncState }
+  'config-sync:request-key-handoff': {
+    args: [targetHostId: string | null]
+    result: ConfigSyncState
+  }
+  'config-sync:approve-key-handoff': { args: [requestId: string]; result: ConfigSyncState }
+  'config-sync:reject-key-handoff': { args: [requestId: string]; result: ConfigSyncState }
+  'config-sync:get-recovery-code': { args: []; result: ConfigSyncRecoveryCodeResult }
+  'config-sync:set-enabled': { args: [enabled: boolean]; result: ConfigSyncState }
+  'config-sync:set-domain-enabled': {
+    args: [domain: ConfigSyncDomainKey, enabled: boolean]
+    result: ConfigSyncState
+  }
+  'config-sync:set-relay-push-enabled': { args: [enabled: boolean]; result: ConfigSyncState }
+  'config-sync:set-auto-trust-handoff': { args: [enabled: boolean]; result: ConfigSyncState }
+  'config-sync:set-require-executable-gate': { args: [enabled: boolean]; result: ConfigSyncState }
+  'config-sync:set-backend': { args: [backendId: string]; result: ConfigSyncState }
+  'config-sync:sync-now': { args: []; result: ConfigSyncState }
+  'config-sync:resolve-gate-items': {
+    args: [input: ConfigSyncResolveGateInput]
+    result: ConfigSyncState
+  }
+  'config-sync:resolve-conflict': {
+    args: [input: ConfigSyncResolveConflictInput]
+    result: ConfigSyncState
+  }
+  'config-sync:restore-snapshot': { args: [snapshotId: string]; result: ConfigSyncState }
+  'config-sync:reset-cloud-vault': { args: []; result: ConfigSyncState }
   'hosts:status': { args: []; result: HostsStatus }
   // Pairs with the host of a pasted link, its progress as `hosts:pairing` under the id.
   // When `hostId` is given, only a link for that host is accepted, updating its relay and addresses.
@@ -690,7 +804,7 @@ export interface IpcInvokeContract {
   // A URL the renderer normalised; only http(s) ever reaches the page.
   'browser:navigate': { args: [sessionId: string, url: string]; result: void }
   // Opens a session link: activates a matching tab without reloading, else opens a tab.
-  'browser:open-link': { args: [sessionId: string, url: string]; result: void }
+  'browser:open-link': { args: [sessionId: string, url: string]; result: BrowserOpenLinkResult }
   'browser:back': { args: [sessionId: string]; result: void }
   'browser:forward': { args: [sessionId: string]; result: void }
   'browser:reload': { args: [sessionId: string]; result: void }
@@ -733,6 +847,11 @@ export interface IpcInvokeContract {
   'browser:hand-back': { args: [sessionId: string]; result: void }
   /** Release takeover when the user closes the browser panel while holding the tab. */
   'browser:release-takeover': { args: [sessionId: string]; result: void }
+  /** Atomically transfers a draft New session browser context onto a newly created session. */
+  'browser:transfer': {
+    args: [fromSessionId: string, toSessionId: string, projectPath: string | null]
+    result: boolean
+  }
   /** Done or Skip on a step the agent asked the user to do on the page. */
   'browser:answer-ask': { args: [sessionId: string, outcome: ControlOutcome]; result: void }
   /** The pane's bar or the thread's card: what the user answered a new site's request. */
@@ -759,6 +878,12 @@ export interface IpcInvokeContract {
   'computer:request-permission': { args: [kind: ComputerPermissionKind]; result: void }
   /** The icon of an app a session uses, as a data URL; null when the system has none. */
   'computer:app-icon': { args: [path: string]; result: string | null }
+  /** Read-only probe of macOS Full Disk Access from a fresh child process. */
+  'file-access:status': { args: []; result: FileAccessStatus }
+  /** Opens macOS System Settings › Privacy & Security › Full Disk Access. */
+  'file-access:open-settings': { args: []; result: void }
+  /** Starts a native drag of the running Kettu.app bundle for dropping into System Settings. */
+  'file-access:start-app-drag': { args: []; result: boolean }
   /** The sites each project always lets agents open. */
   'browser:allowed-sites': { args: []; result: AllowedSites[] }
   'browser:remove-allowed-site': { args: [projectPath: string, origin: string]; result: void }
@@ -824,6 +949,10 @@ export interface IpcInvokeContract {
   'tray:switch': { args: [which: TraySwitch, action: TraySwitchAction]; result: void }
   /** Saves the menu bar panel's customized widgets to settings. */
   'tray:save-widgets': { args: [widgets: TrayWidgetItem[]]; result: void }
+  /** Current OS registration status of the desktop global toggle-window shortcut. */
+  'shortcuts:global-status': { args: []; result: ToggleWindowShortcutStatus }
+  /** Retries OS registration of the configured desktop global toggle-window shortcut after a failure. */
+  'shortcuts:retry-global': { args: []; result: ToggleWindowShortcutStatus }
   /** Of the accounts the panel finds old, the keys it may read now. */
   'tray:limits-due': { args: [keys: string[]]; result: string[] }
 }
@@ -844,6 +973,10 @@ export interface IpcEventContract {
   'app:command': AppCommand
   /** To the focused window: a session's turn ended, failed or waits, in place of a notification. */
   'app:attention': AttentionNotice
+  /** 主窗口进入或退出 macOS 原生全屏状态（全屏时隐藏红绿灯，供渲染进程收回顶栏左侧占位）。 */
+  'window:fullscreen': boolean
+  /** The window gained or lost the system's focus. */
+  'window:focus': boolean
   'report:recording-changed': ReportRecording | null
   'app:shortcut': ForwardedKey
   'artifact:blocked': ArtifactBlockedEvent
@@ -856,6 +989,14 @@ export interface IpcEventContract {
   'sharing:changed': SharingStatus
   'ssh-vault:changed': SshVaultSnapshot
   'remote:changed': RemoteStatus
+  /** 本机活跃回环端口隧道列表或开关状态实时更新。 */
+  'remote:user-forwards-changed': UserForwardsStatus
+  /** 本机流式文件收件箱状态或新文件接收摘要实时更新。 */
+  'remote:inbox-changed': HostInboxStatus
+  /** 内置双向文件/目录传输的实时进度与终态推送。 */
+  'remote:transfer-event': RemoteTransferItem
+  /** 配置 E2EE 云同步状态、待确认门禁、冲突或密钥转交请求实时推送。 */
+  'config-sync:changed': ConfigSyncState
   'island:changed': IslandState
   /** 客户端原生插件（Tier 3）列表、下载进度或运行状态变更推送。 */
   'native-plugins:changed': NativePluginsSnapshot
@@ -871,6 +1012,8 @@ export interface IpcEventContract {
   'browser:state': BrowserState
   /** Updated external browser state (tabs, connection, control, private count) for a session. */
   'browser:external-state': ExternalBrowserSessionState
+  /** 浏览器扩展共享、暂存、收回或拒绝标签时的轻提示事件。 */
+  'browser:external-notice': ExternalBrowserNotice
   /** An agent's first navigation opened a session's page, so the pane may show it. */
   'browser:opened': { sessionId: string }
   /** The user picked a page element in annotation mode to reference in the session composer. */
@@ -889,6 +1032,8 @@ export interface IpcEventContract {
   'tray:shown': null
   /** To the menu bar panel: it was hidden, so it stops following anything until it shows. */
   'tray:hidden': null
+  /** Desktop global toggle-window shortcut registration status changed. */
+  'shortcuts:global-status-changed': ToggleWindowShortcutStatus
   /** To the menu bar panel: another connected host's agents changed. */
   'tray:host-agents-changed': TrayHostAgents[]
 }
@@ -920,10 +1065,16 @@ export interface IpcSendContract {
   'app:set-unsaved': [files: UnsavedFile[]]
   /** 渲染进程上报当前窗口页面的 document.hidden 状态，用于按窗口独立控制隐藏态推流节拍。 */
   'app:page-visibility': [hidden: boolean]
+  /** Windows 渲染端在主题翻转帧上报生效明暗模式，用于将 titleBarOverlay 符号色与页面过渡对齐。 */
+  'window:color-mode': [mode: 'light' | 'dark']
   /** Closes the sender's window, as the menu's Close Window does. */
   'app:close-window': []
+  /** Windows/Linux 桌面端按 Ctrl+Q 请求二次按键退出提示或执行退出。 */
+  'app:quit-shortcut': []
   /** The sessions the renderer still lists, so a page closes once its session leaves the host. */
   'browser:sessions': [sessionIds: string[]]
+  /** 渲染进程同步当前聚焦的会话摘要，供桌面浏览器扩展定位共享目标。 */
+  'browser:active-session': [active: ExternalActiveSession | null]
   /** The menu bar panel's calls, which main takes from the panel's own page alone. */
   'tray:open': [target: TrayTarget]
   'tray:quit': []
@@ -979,8 +1130,16 @@ export interface KettuApi {
     onConfirmQuitResolved(listener: (id: number) => void): () => void
     setUnsaved(files: UnsavedFile[]): void
     setPageVisibility?(hidden: boolean): void
+    /** 渲染端在主题翻转帧通知主进程对齐原生窗口主题色（仅 Windows 桌面端生效）。 */
+    syncColorMode?(mode: 'light' | 'dark'): void
     closeWindow(): void
+    /** Windows/Linux 桌面端通过 Ctrl+Q 触发与 macOS Cmd+Q 一致的二次按键退出流程。 */
+    quitByShortcut(): void
     onCommand(listener: (command: AppCommand) => void): () => void
+    /** 订阅主窗口原生全屏态变更（仅 macOS 桌面端派发，用于同步红绿灯占位）。 */
+    onFullScreen?(listener: (fullScreen: boolean) => void): () => void
+    /** Whether the window has the system's focus, replayed to a new listener; desktop only. */
+    onWindowFocus?(listener: (focused: boolean) => void): () => void
     /** A session's turn ended, failed or waits for the user while this window is in front. */
     onAttention(listener: (notice: AttentionNotice) => void): () => void
     reportInteractive(): void
@@ -1206,9 +1365,42 @@ export interface KettuApi {
      * key is written to the host alone and never read back.
      */
     useOwnRelay(input: OwnRelayInput): Promise<OwnRelayCheck>
+    /** 读取本机端口隧道开关与当前活跃隧道列表。 */
+    userForwardsStatus(): Promise<UserForwardsStatus>
+    /** 一键断开本机全部活跃端口隧道。 */
+    disconnectAllUserForwards(): Promise<UserForwardsStatus>
+    /** 读取本机文件收件箱目录、磁盘余量与最近接收记录。 */
+    inboxStatus(): Promise<HostInboxStatus>
+    /** 弹出系统目录选择器修改本机文件收件箱目录；取消返回 null。 */
+    chooseInboxDir(): Promise<HostInboxStatus | null>
+    /** 在系统访达/文件管理器中打开本机文件收件箱目录。 */
+    openInboxDir(): Promise<void>
+    /** 探测当前主机本机活跃回环监听端口。 */
+    listHostPorts(): Promise<DiscoveredLoopbackPort[]>
+    /** 从远端主机下载任意文件到本地（桌面端弹出保存框；Web 端直接触发浏览器流式下载）。 */
+    downloadFile(input: DownloadRemoteFileInput): Promise<{ transferId: string } | null>
+    /** 从远端主机将单个目录或多个文件流式打包下载为 ZIP。 */
+    downloadArchive(input: DownloadRemoteArchiveInput): Promise<{ transferId: string } | null>
+    /** 选择本地文件流式上传到远端主机收件箱或指定目录。 */
+    uploadFile(input: UploadRemoteFileInput): Promise<{ transferIds: string[] } | null>
+    /** 取消正在进行的文件/目录传输。 */
+    cancelTransfer(transferId: string): Promise<void>
+    /** 打开本机回环端口 -> 远端主机端口的内置转发隧道（仅桌面端）。 */
+    openTunnel(input: OpenClientTunnelInput): Promise<ClientForwardTunnel>
+    /** 关闭一条内置转发隧道。 */
+    closeTunnel(tunnelId: string): Promise<void>
+    /** 列举当前打开的内置转发隧道。 */
+    listTunnels(hostId?: string): Promise<ClientForwardTunnel[]>
+    /** 探测指定已配对远端主机上的活跃回环监听端口。 */
+    discoverPorts(hostId: string): Promise<DiscoveredLoopbackPort[]>
     onChanged(listener: (status: RemoteStatus) => void): () => void
+    onUserForwardsChanged(listener: (status: UserForwardsStatus) => void): () => void
+    onInboxChanged(listener: (status: HostInboxStatus) => void): () => void
+    onTransferEvent(listener: (item: RemoteTransferItem) => void): () => void
     onPairing(listener: (event: RemotePairingEvent) => void): () => void
   }
+  /** 工作环境配置 E2EE 云同步。 */
+  configSync: ConfigSyncApi
   /** Other hosts this computer connects to as a device. */
   hosts: {
     status(): Promise<HostsStatus>
@@ -1285,6 +1477,12 @@ export interface KettuApi {
     setAgentSharedConfig(agentId: AgentId, sharedConfig: boolean): Promise<void>
     removeAgent(agentId: AgentId, trash: boolean): Promise<void>
   }
+  /** Desktop global shortcut registration status; web clients return a disabled snapshot. */
+  shortcuts: {
+    globalStatus(): Promise<ToggleWindowShortcutStatus>
+    retryGlobal(): Promise<ToggleWindowShortcutStatus>
+    onGlobalStatusChanged(listener: (status: ToggleWindowShortcutStatus) => void): () => void
+  }
   /** The themes folder, which main reads and checks; the page never names a path. */
   themes: {
     /** Reads the folder again. */
@@ -1314,13 +1512,13 @@ export interface KettuApi {
   }
   dialogs: {
     openProject(): Promise<string | null>
+    /** 打开原生文件夹选择框选择无项目（Scratch）会话默认根目录。 */
+    chooseScratchRoot(defaultPath?: string | null): Promise<string | null>
     chooseRepository(defaultPath?: string | null): Promise<string | null>
     chooseAgentBinary(harnessId: HarnessId): Promise<string | null>
     /** Picks or creates a configuration folder for an agent to add, which `addAgent` accepts. */
     chooseAgentFolder(): Promise<string | null>
     chooseMcpbFile(): Promise<string | null>
-    /** Picks a small UTF-8 credential file (e.g. `antigravity-oauth-token`) and reads its text. */
-    chooseTokenFile(): Promise<PickedTextFile | null>
     chooseShell(): Promise<string | null>
     /**
      * Asks where to save a session's conversation as Markdown, named after its title. The path
@@ -1337,6 +1535,11 @@ export interface KettuApi {
      * browser downloaded it, or false when the user cancelled.
      */
     exportBot(name: string, zip: ArrayBuffer): Promise<string | boolean>
+    /**
+     * Asks where to save a copy of a local Bot's workspace file. Returns true when saved, or false
+     * when the user cancelled.
+     */
+    saveBotFile(botId: string, path: string): Promise<boolean>
   }
   /** Debug mode: this run's ports, and restarting into it or out of it. */
   debug: {
@@ -1368,6 +1571,11 @@ export interface KettuApi {
     clearVerbose(): Promise<void>
     /** Adds what the user did to the log, in batches. */
     recordActions(actions: ActionReport[]): void
+  }
+  /** Lossless local storage scan and safe cleanup (never modifies threads.db). */
+  storage: {
+    scan(): Promise<StorageScanResult>
+    clean(categories: CleanableStorageCategoryId[]): Promise<StorageCleanResult>
   }
   shell: {
     showDataFolder(): Promise<void>
@@ -1438,6 +1646,11 @@ export interface KettuApi {
     dismiss(): Promise<void>
     /** Fetches or reads cached Markdown release notes for a specific version. */
     releaseNotes(version: string, options?: ReleaseNotesRequestOptions): Promise<ReleaseNotes>
+    /** 聚合获取从当前版本到目标版本区间内的倒序发布说明（支持离线与单版本回退）。 */
+    releaseNotesRange(
+      version: string,
+      options?: ReleaseNotesRangeRequestOptions,
+    ): Promise<ReleaseNotesRange>
     onChanged(listener: (status: UpdateStatus) => void): () => void
   }
   /** Agents using the desktop apps of this computer. */
@@ -1446,6 +1659,12 @@ export interface KettuApi {
     requestPermission(kind: ComputerPermissionKind): Promise<void>
     /** The icon of the app at `path`, the bundle on macOS, as a data URL; null when none. */
     appIcon(path: string): Promise<string | null>
+  }
+  /** macOS Full Disk Access status, System Settings deep link, and Kettu.app drag helper. */
+  fileAccess: {
+    status(): Promise<FileAccessStatus>
+    openSettings(): Promise<void>
+    startAppDrag(): Promise<boolean>
   }
   /** The side panel's browser, one per session with its tabs, all in one profile. */
   browser: {
@@ -1465,8 +1684,8 @@ export interface KettuApi {
     /** Where the pane's page sits, in device-independent pixels; null while it is not shown. */
     setBounds(sessionId: string, bounds: BrowserBounds): Promise<void>
     navigate(sessionId: string, url: string): Promise<void>
-    /** Opens a link in a matching tab without reloading it, else reuses a blank tab or opens a new one. */
-    openLink(sessionId: string, url: string): Promise<void>
+    /** Opens a link in the session's active browser (built-in or connected external), falling back to the system browser when external is offline. */
+    openLink(sessionId: string, url: string): Promise<BrowserOpenLinkResult>
     back(sessionId: string): Promise<void>
     forward(sessionId: string): Promise<void>
     reload(sessionId: string): Promise<void>
@@ -1502,6 +1721,12 @@ export interface KettuApi {
     handBack(sessionId: string): Promise<void>
     /** Release takeover when the user closes the browser panel while holding the tab. */
     releaseTakeover(sessionId: string): Promise<void>
+    /** Atomically transfers a draft New session browser context onto a newly created session. */
+    transfer(
+      fromSessionId: string,
+      toSessionId: string,
+      projectPath?: string | null,
+    ): Promise<boolean>
     /** Done or Skip on a step the agent asked the user to do on the page. */
     answerAsk(sessionId: string, outcome: ControlOutcome): Promise<void>
     /** The pane's bar or the thread's card: what the user answered a new site's request. */
@@ -1562,8 +1787,12 @@ export interface KettuApi {
     externalSetDefaultInstance(instanceId: string): Promise<ExternalBrowserStatus>
     /** Pings a connected browser extension profile instance. */
     externalPingInstance(instanceId: string): Promise<ExternalExtensionPingResult>
+    /** 向主进程同步当前聚焦的会话，供浏览器扩展一键共享标签页时绑定。 */
+    setActiveSession(active: ExternalActiveSession | null): void
     /** Subscribes to external browser state updates for sessions. */
     onExternalState(listener: (state: ExternalBrowserSessionState) => void): () => void
+    /** 订阅浏览器扩展共享/暂存/拒绝等轻提示事件。 */
+    onExternalNotice(listener: (notice: ExternalBrowserNotice) => void): () => void
   }
   /** Sign-ins brought from the user's own browsers into Kettu's, by site. */
   signIns: {
@@ -1590,6 +1819,8 @@ export interface KettuApi {
     fromClipboard(files: File[]): Promise<GrantedAttachment[]> | null
   }
   agents: AgentsApi
+  providers: ProvidersApi
+  agentProviders: AgentProvidersApi
   terminals: TerminalsApi
   /** The mobile devices of this computer, through the device host. */
   devices: DevicesApi & {

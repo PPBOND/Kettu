@@ -16,6 +16,7 @@ import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { css as securityCss } from '@renderer/components/affect/settings-security'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { errorMessage } from '@renderer/lib/host'
+import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
 import { LIMIT_FILL, LIMIT_TEXT, type LimitLevel } from '@renderer/lib/plan-limit'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
@@ -40,13 +41,16 @@ export function ControlError({ error, wrap }: { error: string | null; wrap?: boo
   )
 }
 
+const SECURITY_STYLES: readonly PersistentStyleSheet[] = [
+  { id: 'ui-settings-security', css: securityCss },
+]
+
+const BUTTON_STYLES: readonly PersistentStyleSheet[] = [{ id: 'ui-button-clean', css: buttonCss }]
+
 /** The settings' own sheet, for a control drawn outside the Settings modal, as in the thread. */
 function SecurityStyles() {
-  return (
-    <style href="ui-settings-security" precedence="default">
-      {securityCss}
-    </style>
-  )
+  usePersistentStyles(SECURITY_STYLES)
+  return null
 }
 
 /** A switch as affectUI's settings draw it: the blue square one. */
@@ -139,28 +143,24 @@ export function LinkButton({
   size?: ButtonProps['size']
   children: ReactNode
 }) {
+  usePersistentStyles(BUTTON_STYLES)
   return (
-    <>
-      <style href="ui-button-clean" precedence="default">
-        {buttonCss}
-      </style>
-      <a
-        href={href}
-        target="_blank"
-        rel="noreferrer"
-        className="ui-buttonc"
-        data-variant={variant}
-        data-size={size}
-        data-icon-left={icon ? '' : undefined}
-      >
-        {icon && (
-          <span className="ui-buttonc__icon" aria-hidden="true">
-            {icon}
-          </span>
-        )}
-        <span className="ui-buttonc__label">{children}</span>
-      </a>
-    </>
+    <a
+      href={href}
+      target="_blank"
+      rel="noreferrer"
+      className="ui-buttonc"
+      data-variant={variant}
+      data-size={size}
+      data-icon-left={icon ? '' : undefined}
+    >
+      {icon && (
+        <span className="ui-buttonc__icon" aria-hidden="true">
+          {icon}
+        </span>
+      )}
+      <span className="ui-buttonc__label">{children}</span>
+    </a>
   )
 }
 
@@ -326,8 +326,10 @@ export function SettingSelect<T extends string>({
   options,
   onChange,
   disabled,
+  placeholder,
   className,
   fullWidth,
+  align,
 }: {
   label: string
   value: T
@@ -344,16 +346,21 @@ export function SettingSelect<T extends string>({
   }[]
   onChange: (value: T) => void
   disabled?: boolean
+  /** 当前值未匹配到任何选项时展示的占位提示文案。 */
+  placeholder?: string
   className?: string
   /** Matches the popover menu width to the full-width trigger and aligns it to the start edge. */
   fullWidth?: boolean
+  /** 弹出菜单相对触发器的对齐边，默认满宽时左对齐、其余场景右对齐。 */
+  align?: 'start' | 'end'
 }) {
   const chosen = options.find((o) => o.value === value)
+  const isPlaceholder = !chosen && Boolean(placeholder)
   const isFull = fullWidth || !!className?.split(/\s+/).includes('k-select--full')
   return (
     <>
       <Dropdown
-        align={isFull ? 'start' : 'end'}
+        align={align ?? (isFull ? 'start' : 'end')}
         className={isFull ? 'k-select-anchor--full' : undefined}
         items={options.map((o) => ({
           label: o.label,
@@ -378,9 +385,10 @@ export function SettingSelect<T extends string>({
           >
             <SelectFace
               mark={chosen?.icon}
-              value={chosen?.label ?? ''}
+              value={chosen?.label ?? placeholder ?? ''}
               meta={chosen?.meta}
               danger={chosen?.danger}
+              placeholder={isPlaceholder}
               chevrons={isFull}
             />
           </button>
@@ -399,12 +407,15 @@ export function SelectFace({
   value,
   meta,
   danger,
+  placeholder,
   chevrons,
 }: {
   mark?: ReactNode
   value: string
   meta?: string
   danger?: boolean
+  /** 仅展示未选占位提示文案时使用较浅文字色。 */
+  placeholder?: boolean
   /** Double up/down arrows for full-width dialog selects. */
   chevrons?: boolean
 }) {
@@ -412,7 +423,15 @@ export function SelectFace({
     <>
       <SecurityStyles />
       {mark && <span className="k-select__lead">{mark}</span>}
-      <span className={cn('k-select__value', danger && 'text-danger')}>{value}</span>
+      <span
+        className={cn(
+          'k-select__value',
+          danger && 'text-danger',
+          placeholder && 'k-select__value--placeholder',
+        )}
+      >
+        {value}
+      </span>
       {meta && <span className="k-select__meta">{meta}</span>}
       <Icon icon={chevrons ? UnfoldMoreIcon : ArrowDown01Icon} size={14} />
     </>

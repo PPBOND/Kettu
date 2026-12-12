@@ -2,7 +2,7 @@
 // codex-acp offered, so sessions, their stored choices and Routines' modes carry over. Codex has
 // no session settings of its own between turns: every turn sends them.
 
-import { carriedEffort } from '@shared/effort'
+import { carriedEffort, loweredEffort } from '@shared/effort'
 import type { ConfigOption } from '@shared/thread'
 import { t } from '../i18n'
 import type {
@@ -337,6 +337,63 @@ export function effortFor(model: Model | undefined, wanted: string | null): stri
   return carried ?? model.defaultReasoningEffort ?? null
 }
 
+/**
+ * Derives lightweight settings for an ephemeral Codex suggestion fork without mutating the parent
+ * session's settings: preserves `model` for prompt-cache prefix hits, lowers reasoning effort to
+ * the model's lowest supported tier, forces the standard service tier, and enforces read-only mode.
+ */
+export function suggestionSettings(settings: Settings, models: readonly Model[]): Settings {
+  const model = findModel(models, settings.model)
+  const supported = model?.supportedReasoningEfforts.map((e) => e.reasoningEffort) ?? []
+  const lowered = supported.length > 0 ? loweredEffort(supported, settings.effort) : null
+  return {
+    ...settings,
+    mode: 'read-only',
+    collaboration: 'default',
+    effort: lowered ?? settings.effort,
+    serviceTier: null,
+  }
+}
+
+/**
+ * Derives settings for an ephemeral Codex side-chat fork with optional per-question model, effort
+ * and fast-mode overrides without mutating the parent session's settings.
+ */
+export function sideQuestionSettings(
+  settings: Settings,
+  models: readonly Model[],
+  overrides: {
+    model?: string | null
+    effort?: string | null
+    fast?: boolean | null
+  },
+): Settings {
+  const wantedModel =
+    typeof overrides.model === 'string' && overrides.model.trim() !== '' ? overrides.model : null
+  const nextModel = wantedModel ?? settings.model
+  const targetModel = findModel(models, nextModel)
+  const wantedEffort =
+    typeof overrides.effort === 'string' && overrides.effort.trim() !== '' ? overrides.effort : null
+  const nextEffort =
+    wantedEffort !== null
+      ? effortFor(targetModel, wantedEffort)
+      : wantedModel !== null
+        ? effortFor(targetModel, settings.effort)
+        : settings.effort
+  let nextServiceTier = settings.serviceTier
+  if (overrides.fast === true) {
+    nextServiceTier = fastTier(targetModel) ?? 'priority'
+  } else if (overrides.fast === false) {
+    nextServiceTier = null
+  }
+  return {
+    ...settings,
+    model: nextModel,
+    effort: nextEffort,
+    serviceTier: nextServiceTier,
+  }
+}
+
 const FAMILY_ID = /^gpt-(\d+(?:\.\d+)*)-([a-z]+)$/i
 
 /** Dotted versions compared part by part, so 6.10 is newer than 6.9. */
@@ -379,13 +436,16 @@ export function buildConfig(settings: Settings, models: readonly Model[]): Confi
   const modelChoices: NonNullable<ConfigOption['choices']> = listed.map((model) => ({
     value: model.id,
     name: modelName(model.displayName),
+    modelId: model.model || model.id,
     ...(model.description ? { description: model.description } : {}),
     ...(older.has(model.id) ? { older: true as const } : {}),
   }))
   if (!listed.some((model) => model.id === settings.model)) {
+    const activeModelId = current?.model || settings.model
     modelChoices.unshift({
       value: settings.model,
       name: modelName(current?.displayName ?? settings.model),
+      ...(activeModelId ? { modelId: activeModelId } : {}),
     })
   }
   const options: ConfigOption[] = [

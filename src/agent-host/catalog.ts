@@ -63,6 +63,7 @@ import { QWEN } from './agents/qwen'
 import { SIGIT } from './agents/sigit'
 import { STAKPAK } from './agents/stakpak'
 import { VTCODE } from './agents/vtcode'
+import { ZCODE } from './agents/zcode'
 import { listArchiveInstalls, programPath, type InstalledArchive } from './archive-install'
 import type { BinaryInstalls } from './binary-install'
 import type { AdapterLookup } from './codex-binary'
@@ -81,6 +82,7 @@ import {
   type FoundCli,
 } from './installed-cli'
 import { orderInstalls, type VersionChoice } from './harness-versions'
+import { formatCommand, quotePowerShell } from './quote'
 import { satisfiesNode, type ConfigFolder, type NodeProbe } from './shell-env'
 import { readUvxVersion } from './uvx-install'
 import { compareVersions } from './versions'
@@ -150,6 +152,7 @@ export type AgentProtocol =
   | 'dsh-sdk'
   | 'opencode-server'
   | 'pi-rpc'
+  | 'zcode-cli'
 
 /**
  * An interface of the harness's own that an agent runs on in place of the definition's protocol
@@ -220,8 +223,8 @@ export interface AgentDefinition {
   toolGateway?: boolean
   /**
    * Declares MCP tools to its model only as it needs them, so Kettu's server lists it all of its
-   * tools. Any other agent without `toolGateway` declares every tool it is given, and gets all but
-   * those that act only when the user asks, with a gateway to those.
+   * tools. Any other agent declares every tool it is given, so Kettu's server lists only its core
+   * tools with `call_kettu_tool` for on-demand access to the rest.
    */
   defersMcpTools?: boolean
   /** How Kettu can install the harness's program for the user, by its vendor's routes. */
@@ -354,6 +357,7 @@ export {
   SIGIT,
   STAKPAK,
   VTCODE,
+  ZCODE,
 }
 
 /** The catalog; the fake agent exists only when main passes its path. */
@@ -407,6 +411,7 @@ export function buildCatalog(fakeAgentPath: string | null): AgentDefinition[] {
     VTCODE,
     FAST_AGENT,
     MINION,
+    ZCODE,
   ]
   if (fakeAgentPath) catalog.push(fakeAgent(fakeAgentPath))
   return catalog
@@ -795,11 +800,14 @@ async function installForCli(
   files: CliFiles,
 ): Promise<{ current: InstalledAdapter | null; minimum: string | null | undefined }> {
   const minimumOf = async (install: InstalledAdapter) =>
-    (await cli.minimum?.(install.dir, launch.package, files)) ?? null
+    (await cli.minimum?.(install.dir, launch.package, files)) ?? cli.oldest ?? null
   const [newest] = installs.atPin
   // Until the pinned version is installed, the older install a start falls back to says it.
   if (!newest) {
-    return { current: null, minimum: installs.other ? await minimumOf(installs.other) : undefined }
+    return {
+      current: null,
+      minimum: installs.other ? await minimumOf(installs.other) : (cli.oldest ?? undefined),
+    }
   }
   // A program the environment names runs whatever its version.
   if (!cli.pinsVersion || !found.version || found.variable) {
@@ -832,6 +840,27 @@ function cliProblem(
   const { path: file, version } = installed
   switch (problem.kind) {
     case 'unsupported':
+      if (problem.reason === 'windows-shim') {
+        const exe = `${cli.command}.exe`
+        const winget = def.installs?.winget
+          ? formatCommand({ command: 'winget', args: ['install', def.installs.winget] }, 'win32')
+          : null
+        const script = def.installs?.scriptWin
+          ? `irm ${quotePowerShell(def.installs.scriptWin)} | iex`
+          : null
+        const detail =
+          winget && script
+            ? t('detect.cliWindowsShimBoth', { agent, path: file, exe, winget, script })
+            : winget
+              ? t('detect.cliWindowsShimWinget', { agent, path: file, exe, winget })
+              : script
+                ? t('detect.cliWindowsShimScript', { agent, path: file, exe, script })
+                : t('detect.cliWindowsShim', { agent, path: file, exe })
+        return {
+          detail,
+          reason: { kind: 'cannot-run', why: t('detect.why.windowsShim', { path: file, exe }) },
+        }
+      }
       return {
         detail: t('detect.cliUnsupported', { agent, path: file }),
         reason: { kind: 'cannot-run', why: t('detect.why.needsShell', { path: file }) },
@@ -1265,39 +1294,66 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
       if (def.cli && !ctx.binaryOverride) {
         const result = await userCli(def, def.cli, ctx, def.cli.oldest ?? null)
         if ('missing' in result) return result.missing
-        const { installed, env: cliEnv } = result.found
-        const program = installed.path
+        const { installed, env: cliEnv, runner } = result.found
+        const command = runner ?? installed.path
+        const args = [...(runner ? [installed.path] : []), ...launch.args]
         const runEnv = { ...env, ...cliEnv }
+        const cliDisplay = runner ? { command, args, env: runEnv } : { ...display, env: runEnv }
         if (launch.perSession && ctx.sessionRouterPath) {
           return {
-            ...routedDetection(program, launch, ctx, display, runEnv),
+            ...routedDetection(command, { ...launch, args }, ctx, cliDisplay, runEnv),
             cli: installed,
           }
         }
         return {
-          ...binaryDetection(program, launch.args, ctx.platform, display, runEnv),
+          ...binaryDetection(command, args, ctx.platform, cliDisplay, runEnv),
           cli: installed,
         }
       }
       if (ctx.binaryOverride) {
-        if (!(await ctx.isExecutable(ctx.binaryOverride))) {
+        const files = ctx.cliFiles ?? CLI_FILES
+        const isScriptOverride = /\.(?:cjs|mjs|js)$/i.test(ctx.binaryOverride)
+        const canRunOverride =
+          (await ctx.isExecutable(ctx.binaryOverride)) ||
+          (isScriptOverride && !!def.cli && (await files.isFile(ctx.binaryOverride)))
+        if (!canRunOverride) {
           return chosenUnusable(def, ctx.binaryOverride)
         }
         if (await isDesktopApp(ctx.binaryOverride, ctx)) {
           return chosenDesktopApp(def, ctx.binaryOverride)
         }
+        const resolvedOverride =
+          isScriptOverride && def.cli
+            ? await def.cli.resolve(
+                ctx.binaryOverride,
+                ctx.platform,
+                files,
+                ctx.node.nodePath,
+                ctx.env,
+              )
+            : null
+        const overrideRunner = resolvedOverride?.runner
+        const command = overrideRunner ?? ctx.binaryOverride
+        const args = [...(overrideRunner ? [ctx.binaryOverride] : []), ...launch.args]
+        const runEnv = resolvedOverride ? { ...env, ...resolvedOverride.env } : env
+        const overrideDisplay = overrideRunner
+          ? { command, args, env: runEnv }
+          : { ...display, env: runEnv }
         // Probe the chosen executable with `--version` so Settings and update checks see its real
         // version even when launched through the per-session router.
         let cli: InstalledCli | undefined
         if (ctx.probeCli) {
-          const asked = await ctx.probeCli(ctx.binaryOverride, ctx.env)
+          const probeEnv = resolvedOverride ? { ...ctx.env, ...resolvedOverride.env } : ctx.env
+          const asked = overrideRunner
+            ? await ctx.probeCli(overrideRunner, probeEnv, [ctx.binaryOverride])
+            : await ctx.probeCli(ctx.binaryOverride, probeEnv)
           const version = 'version' in asked ? asked.version : null
           cli = { path: ctx.binaryOverride, version, variable: null, problem: null }
         }
         const detected =
           launch.perSession && ctx.sessionRouterPath
-            ? routedDetection(ctx.binaryOverride, launch, ctx, display, env)
-            : binaryDetection(ctx.binaryOverride, launch.args, ctx.platform, display, env)
+            ? routedDetection(command, { ...launch, args }, ctx, overrideDisplay, runEnv)
+            : binaryDetection(command, args, ctx.platform, overrideDisplay, runEnv)
         return cli ? { ...detected, cli } : detected
       }
       let program: string | null = null

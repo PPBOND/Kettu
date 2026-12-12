@@ -99,6 +99,14 @@ export function isDesktopPairingDevice(device: Pick<PairedDevice, 'kind'> | unde
   return device !== undefined && device.kind === 'desktop'
 }
 
+/**
+ * Whether a paired device is an authenticated web client (`web`), eligible to manage relays,
+ * discoverability, and device pairing on a headless daemon when `webRemoteAdmin` is enabled.
+ */
+export function isWebAdminDevice(device: Pick<PairedDevice, 'kind'> | undefined): boolean {
+  return device !== undefined && device.kind === 'web'
+}
+
 /** Main could not rename or remove a device, as when the device files could not be read. */
 export type DeviceChangeFailure = 'not_renamed' | 'not_removed' | 'not_changed'
 
@@ -115,6 +123,8 @@ export interface PortDevice {
   toolDigests?: true
   /** 设备支持增量命令输出补丁（`TOOL_OUTPUT_APPEND_FEATURE`）。 */
   toolOutputAppend?: true
+  /** The device natively consumes structured diff hunks (`STRUCTURED_DIFF_FEATURE`). */
+  structuredDiff?: true
 }
 
 export async function deviceId(publicKey: Uint8Array): Promise<string> {
@@ -155,8 +165,16 @@ export function normalizeDeviceName(value: unknown): string | null {
 /** The device a port names, or null when the value does not name one. */
 export function parsePortDevice(value: unknown): PortDevice | null {
   if (typeof value !== 'object' || value === null) return null
-  const { id, name, browser, imageRefs, toolDigests, toolOutputAppend, projectAccess } =
-    value as Record<string, unknown>
+  const {
+    id,
+    name,
+    browser,
+    imageRefs,
+    toolDigests,
+    toolOutputAppend,
+    projectAccess,
+    structuredDiff,
+  } = value as Record<string, unknown>
   if (typeof id !== 'string' || !DEVICE_ID.test(id) || !isDeviceName(name)) return null
   if (projectAccess !== undefined && !isDeviceProjectAccess(projectAccess)) return null
   return {
@@ -167,6 +185,7 @@ export function parsePortDevice(value: unknown): PortDevice | null {
     ...(toolDigests === true ? { toolDigests } : {}),
     ...(toolOutputAppend === true ? { toolOutputAppend } : {}),
     ...(hidesProjectList(projectAccess) ? { projectAccess } : {}),
+    ...(structuredDiff === true ? { structuredDiff } : {}),
   }
 }
 

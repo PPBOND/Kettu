@@ -5,7 +5,11 @@ import type {
   ProjectDeepScanResult,
 } from '@shared/agent-host'
 import {
+  classifyReferenceErrorMessage,
   GITHUB_LOGIN,
+  gitlabHostKey,
+  isReferenceErrorKind,
+  type GitLabRepository,
   type GitOperation,
   type GitStatus,
   type GitHubReference,
@@ -14,20 +18,38 @@ import {
   type PullRequest,
   type PullRequestStack,
   type PushTag,
+  type ReferenceErrorKind,
   type ReferenceLookup,
   type RepositoryReferenceItem,
   type RepositorySummary,
   type RepositoryVisibility,
   type StackUnavailableReason,
+  type StashEntry,
 } from '@shared/git'
 import { errorCode, errorMessage, host, hostAt } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { useProjectsStore } from './projects'
-import { isSingleRootRepoProject, needsRepositorySummaries } from './project-repos'
+import {
+  isSingleRootRepoProject,
+  needsRepositorySummaries,
+  normalizeRepoPathKey,
+} from './project-repos'
+import { applyFetchedStatusesToSummaries, isNoRemoteFetchError } from './board-git'
 
 export type GitOperationKind =
-  'fetch' | 'pull' | 'push' | 'publishBranch' | 'publishRepo' | 'switch' | 'commit' | 'discard'
+  | 'fetch'
+  | 'pull'
+  | 'push'
+  | 'publishBranch'
+  | 'publishRepo'
+  | 'switch'
+  | 'commit'
+  | 'discard'
+  | 'stashPush'
+  | 'stashApply'
+  | 'stashPop'
+  | 'stashDrop'
 
 export interface RunningOperation {
   kind: GitOperationKind
@@ -51,6 +73,10 @@ export type GitOperationRequest =
   | { kind: 'switch'; branch: string; create: boolean }
   | { kind: 'commit'; message: string; paths: string[] }
   | { kind: 'discard'; paths: string[] }
+  | { kind: 'stashPush'; message?: string; includeUntracked?: boolean }
+  | { kind: 'stashApply'; ref: string }
+  | { kind: 'stashPop'; ref: string }
+  | { kind: 'stashDrop'; ref: string }
 
 /** A dialog the branch popover, the Git pane or the Files pane opens; it lives outside them. */
 export type GitDialog =
@@ -66,6 +92,12 @@ export type GitDialog =
       tags: PushTag[]
     }
   | { kind: 'discard'; paths: string[] }
+  | { kind: 'dropStash'; entry: StashEntry }
+  | {
+      kind: 'dirtyConflict'
+      operation: Extract<GitOperationRequest, { kind: 'switch' | 'pull' }>
+      log: string
+    }
   | { kind: 'newBranch' }
   | { kind: 'log' }
 
@@ -116,6 +148,7 @@ export interface PullRequestForm {
   draftedFor: string | null
   drafting: boolean
   draftError: string | null
+  draftFallback?: { agent: string; from: string } | null
 }
 
 export const EMPTY_PULL_REQUEST_FORM: PullRequestForm = {
@@ -128,6 +161,7 @@ export const EMPTY_PULL_REQUEST_FORM: PullRequestForm = {
   draftedFor: null,
   drafting: false,
   draftError: null,
+  draftFallback: null,
 }
 
 /** Per-host GitHub reference cache, avatars, and git/gh tool detection state. */
@@ -141,6 +175,8 @@ export interface HostGitState {
   pullRequestAliases: Record<string, string>
   /** By URL, why a reference's details did not load, until they do. */
   referenceErrors: Record<string, string>
+  /** 按引用 URL 记录上次加载失败的语义分类，供预览卡区分未找到、未登录与网络错误。 */
+  referenceErrorKinds: Record<string, ReferenceErrorKind>
   /** By canonical URL, lightweight issue/PR summary remembered from the `#` reference picker. */
   referenceSummaries: Record<string, RepositoryReferenceItem>
   /** By login, a chip author's picture as a data: URL, or null when GitHub has none. */
@@ -157,6 +193,7 @@ const EMPTY_HOST_GIT: HostGitState = {
   stackUnavailable: {},
   pullRequestAliases: {},
   referenceErrors: {},
+  referenceErrorKinds: {},
   referenceSummaries: {},
   avatars: {},
   tools: null,
@@ -200,6 +237,8 @@ export interface GitStore {
   repositories: Record<string, RepositorySummary[]>
   /** By project primary path, whether `git.repositories` is loading. */
   repositoriesLoading: Record<string, boolean>
+  /** 按项目或任务工作树主键记录是否正在执行「刷新全部仓库」。 */
+  refreshingAllRepos: Record<string, boolean>
   /** By project primary path, why the last `git.repositories` request failed. */
   repositoriesError: Record<string, string | null>
   /** By project primary path, active on-demand deep repository scan progress. */
@@ -208,6 +247,8 @@ export interface GitStore {
   selectedRepo: Record<string, string>
   /** By panel, the repository root targeted by the Branch Graph tab. */
   paneGraphRepo: Record<string, string>
+  /** By project, monotonically incremented after stash writes so open views reload the stash stack. */
+  stashRevision: Record<string, number>
 }
 
 export const useGitStore = create<GitStore>()(() => ({
@@ -225,10 +266,12 @@ export const useGitStore = create<GitStore>()(() => ({
   pullRequestForm: {},
   repositories: {},
   repositoriesLoading: {},
+  refreshingAllRepos: {},
   repositoriesError: {},
   deepScan: {},
   selectedRepo: {},
   paneGraphRepo: {},
+  stashRevision: {},
 }))
 
 /** The GitHub reference cache and tool status of `hostId` (null for this computer). */
@@ -247,6 +290,27 @@ export function ghStateOf(
   hostId: string | null,
 ): GitTools['gh']['state'] | null {
   return hostGitOf(s, hostId).tools?.gh.state ?? null
+}
+
+/**
+ * The GitLab CLI (`glab`) state on `hostId` for a specific GitLab instance, or null before
+ * tool detection completes (or on older hosts that do not report `glab`).
+ */
+export function glabStateOf(
+  s: Pick<GitStore, 'byHost'>,
+  hostId: string | null,
+  gitlab: GitLabRepository | null | undefined,
+): GitTools['gh']['state'] | null {
+  const glab = hostGitOf(s, hostId).tools?.glab
+  if (!glab) return null
+  if (glab.state === 'not-installed') return 'not-installed'
+  if (gitlab && glab.hosts) {
+    const byGlabHost = glab.hosts[gitlabHostKey(gitlab)]
+    if (byGlabHost) return byGlabHost.state
+    const byHost = glab.hosts[gitlab.host.toLowerCase()]
+    if (byHost) return byHost.state
+  }
+  return glab.state
 }
 
 /** A cached pull request on `hostId` by URL (following issue-to-PR aliases). */
@@ -295,6 +359,33 @@ export function referenceErrorOf(
   return hostGitOf(s, hostId).referenceErrors[url] ?? null
 }
 
+/** 获取 `hostId` 上某引用上次加载失败的语义分类，无失败记录时返回 null。 */
+export function referenceErrorKindOf(
+  s: Pick<GitStore, 'byHost'>,
+  hostId: string | null,
+  url: string,
+): ReferenceErrorKind | null {
+  return hostGitOf(s, hostId).referenceErrorKinds[url] ?? null
+}
+
+/** 根据结构化错误 data/code 与兜底错误文案识别 GitHub 引用加载失败的语义分类。 */
+export function classifyReferenceError(error: unknown): ReferenceErrorKind {
+  if (typeof error === 'object' && error !== null && 'data' in error) {
+    const data = (error as { data?: unknown }).data
+    if (typeof data === 'object' && data !== null && 'reason' in data) {
+      const reason = (data as { reason?: unknown }).reason
+      if (isReferenceErrorKind(reason)) return reason
+    }
+  }
+  const code = errorCode(error)
+  if (code === 'not_found') return 'not-found'
+  if (code === 'auth_required') return 'gh-signed-out'
+  if (code === 'timeout' || code === 'host_offline' || code === 'host_restarted') {
+    return 'network'
+  }
+  return classifyReferenceErrorMessage(errorMessage(error))
+}
+
 /** A lightweight issue/PR summary remembered from the `#` picker until full details load. */
 export function referenceSummaryOf(
   s: Pick<GitStore, 'byHost'>,
@@ -340,6 +431,7 @@ export function receiveGitStatus(status: GitStatus): void {
 
 export function receiveCurrentPr(projectPath: string, pr: PullRequest | null): void {
   useGitStore.setState((s) => ({ currentPr: { ...s.currentPr, [projectPath]: pr } }))
+  if (pr) receivePullRequest(pr, pr.url, hostOfPath(projectPath))
 }
 
 // The projects a pane in view shows, which keep their repository live.
@@ -417,6 +509,9 @@ export function forgetHostGit(hostId: string): void {
   for (const path of repoLoadedAt.keys()) {
     if (hostOfPath(path) === hostId) repoLoadedAt.delete(path)
   }
+  for (const path of repoAllRefreshInFlight.keys()) {
+    if (hostOfPath(path) === hostId) repoAllRefreshInFlight.delete(path)
+  }
   for (const [path, timer] of repoRefreshTimers) {
     if (hostOfPath(path) === hostId) {
       clearTimeout(timer)
@@ -436,6 +531,7 @@ export function forgetHostGit(hostId: string): void {
     }
     const repositories = dropHost(s.repositories)
     const repositoriesLoading = dropHost(s.repositoriesLoading)
+    const refreshingAllRepos = dropHost(s.refreshingAllRepos)
     const repositoriesError = dropHost(s.repositoriesError)
     const deepScan = dropHost(s.deepScan)
     const selectedRepo = dropHost(s.selectedRepo)
@@ -444,21 +540,48 @@ export function forgetHostGit(hostId: string): void {
       byHost === s.byHost &&
       repositories === s.repositories &&
       repositoriesLoading === s.repositoriesLoading &&
+      refreshingAllRepos === s.refreshingAllRepos &&
       repositoriesError === s.repositoriesError &&
       deepScan === s.deepScan &&
       selectedRepo === s.selectedRepo
     ) {
       return s
     }
-    return { byHost, repositories, repositoriesLoading, repositoriesError, deepScan, selectedRepo }
+    return {
+      byHost,
+      repositories,
+      repositoriesLoading,
+      refreshingAllRepos,
+      repositoriesError,
+      deepScan,
+      selectedRepo,
+    }
   })
 }
 
 const REPO_CACHE_MS = 4_000
 const REPO_TURN_DEBOUNCE_MS = 1_500
+const MULTI_REPO_FETCH_CONCURRENCY = 4
 const repoLoads = new Map<string, Promise<RepositorySummary[]>>()
 const repoLoadedAt = new Map<string, number>()
 const repoRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const repoAllRefreshInFlight = new Map<string, Promise<RefreshAllRepositoriesResult>>()
+
+/** 多仓库项目统一刷新的聚合结果，供看板顶部按钮反馈执行状态。 */
+export interface RefreshAllRepositoriesResult {
+  /** 本次参与刷新的有效仓库总数（去重后）。 */
+  total: number
+  /** 成功完成 `git.fetch` 的仓库数。 */
+  fetched: number
+  /** 跳过 `git.fetch` 的仓库数（如正在执行其他操作或未配置远程仓库）。 */
+  skipped: number
+  /** `git.fetch` 失败的仓库数。 */
+  failed: number
+  /** 本次刷新后检测到存在待拉取远端新提交的仓库数。 */
+  behindRepos: number
+  /** 本次刷新后检测到的待拉取提交总数。 */
+  behindCommits: number
+}
 
 /**
  * Loads lightweight summaries of every Git repository in `projectPath`, deduplicating concurrent
@@ -539,11 +662,171 @@ export function scheduleProjectRepositoriesRefresh(projectPath: string): void {
   )
 }
 
+/**
+ * 统一刷新多仓库项目（或多仓库任务工作树）下的全部仓库：
+ * - 以有界并发对全部可用仓库执行 `git.fetch`，跳过正忙或已确认无远程的仓库；
+ * - 实时同步已 watch 仓库的 `status` 与多仓摘要列表，避免未 watch 子仓库残留过期 `status`；
+ * - 结束后强制重新拉取 `git.repositories` 并用本轮最新 fetch 结果合并兜底。
+ */
+export function refreshAllProjectRepositories(
+  summaryKey: string,
+  repoRoots: readonly string[],
+): Promise<RefreshAllRepositoriesResult> {
+  const inflight = repoAllRefreshInFlight.get(summaryKey)
+  if (inflight) return inflight
+
+  const uniqueRoots: string[] = []
+  const seen = new Set<string>()
+  for (const root of repoRoots) {
+    if (!root) continue
+    const key = normalizeRepoPathKey(root)
+    if (seen.has(key)) continue
+    seen.add(key)
+    uniqueRoots.push(root)
+  }
+
+  useGitStore.setState((s) => ({
+    refreshingAllRepos: { ...s.refreshingAllRepos, [summaryKey]: true },
+  }))
+
+  const run = (async (): Promise<RefreshAllRepositoriesResult> => {
+    let fetched = 0
+    let skipped = 0
+    let failed = 0
+    let behindRepos = 0
+    let behindCommits = 0
+    const fetchedStatuses = new Map<string, GitStatus>()
+
+    const refreshOne = async (root: string): Promise<void> => {
+      const state = useGitStore.getState()
+      if (state.running[root]) {
+        skipped += 1
+        return
+      }
+      const existing = state.status[root]
+      if (existing?.repo && !existing.remote) {
+        skipped += 1
+        if (livePaths.includes(root)) {
+          await host('git.status', { projectPath: root })
+            .then(receiveGitStatus)
+            .catch(() => {})
+        }
+        return
+      }
+
+      const startedAt = Date.now()
+      useGitStore.setState((s) => ({
+        running: { ...s.running, [root]: { kind: 'fetch', startedAt } },
+        failed: without(s.failed, root),
+      }))
+      try {
+        const result = await host('git.fetch', { projectPath: root })
+        fetched += 1
+        fetchedStatuses.set(normalizeRepoPathKey(root), result.status)
+        if (result.status.upstream && result.status.upstream.behind > 0) {
+          behindRepos += 1
+          behindCommits += result.status.upstream.behind
+        }
+        // 仅同步已 watch 或已有 status 缓存的仓库，避免为未监听子仓库写入无人维护的孤儿 status。
+        const latest = useGitStore.getState()
+        const shouldUpdateLiveStatus = root in latest.status || livePaths.includes(root)
+        const currentSummaries = latest.repositories[summaryKey]
+        const nextSummaries = currentSummaries
+          ? applyFetchedStatusesToSummaries(currentSummaries, fetchedStatuses)
+          : undefined
+        useGitStore.setState((s) => ({
+          ...(shouldUpdateLiveStatus
+            ? { status: { ...s.status, [result.status.projectPath]: result.status } }
+            : {}),
+          ...(nextSummaries
+            ? { repositories: { ...s.repositories, [summaryKey]: nextSummaries } }
+            : {}),
+        }))
+      } catch (error) {
+        const message = errorMessage(error)
+        if (isNoRemoteFetchError(message)) {
+          skipped += 1
+        } else {
+          failed += 1
+          useGitStore.setState((s) => ({
+            failed: {
+              ...s.failed,
+              [root]: { kind: 'fetch', log: message, busy: errorCode(error) === 'busy' },
+            },
+          }))
+        }
+      } finally {
+        useGitStore.setState((s) => {
+          const current = s.running[root]
+          if (current?.kind === 'fetch' && current.startedAt === startedAt) {
+            return { running: without(s.running, root) }
+          }
+          return s
+        })
+      }
+    }
+
+    let cursor = 0
+    const workerCount = Math.min(MULTI_REPO_FETCH_CONCURRENCY, uniqueRoots.length)
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (cursor < uniqueRoots.length) {
+          const root = uniqueRoots[cursor++]!
+          await refreshOne(root)
+        }
+      }),
+    )
+
+    // 强制拉取项目全部仓库最新摘要，并用本轮 fetch 结果覆盖，防止旧版远端主机短时缓存回退。
+    const summaries = await loadProjectRepositories(summaryKey, { force: true }).catch(
+      () => useGitStore.getState().repositories[summaryKey] ?? [],
+    )
+    if (fetchedStatuses.size > 0 && summaries.length > 0) {
+      const merged = applyFetchedStatusesToSummaries(summaries, fetchedStatuses)
+      useGitStore.setState((s) => ({
+        repositories: { ...s.repositories, [summaryKey]: merged },
+      }))
+    }
+
+    return {
+      total: uniqueRoots.length,
+      fetched,
+      skipped,
+      failed,
+      behindRepos,
+      behindCommits,
+    }
+  })().finally(() => {
+    if (repoAllRefreshInFlight.get(summaryKey) === run) {
+      repoAllRefreshInFlight.delete(summaryKey)
+    }
+    useGitStore.setState((s) => ({
+      refreshingAllRepos: without(s.refreshingAllRepos, summaryKey),
+    }))
+  })
+
+  repoAllRefreshInFlight.set(summaryKey, run)
+  return run
+}
+
 /** Selects `repoRoot` as the active Git pane repository for `projectPath` and refreshes its state. */
 export function selectProjectRepository(projectPath: string, repoRoot: string): void {
-  useGitStore.setState((s) => ({
-    selectedRepo: { ...s.selectedRepo, [projectPath]: repoRoot },
-  }))
+  useGitStore.setState((s) => {
+    const previous = s.selectedRepo[projectPath]
+    const toClear = previous && previous !== repoRoot ? [previous, repoRoot] : [repoRoot]
+    let nextBox = s.box
+    for (const key of toClear) {
+      const current = nextBox[key]
+      if (current && current.problem !== null) {
+        if (nextBox === s.box) nextBox = { ...s.box }
+        nextBox[key] = { ...current, problem: null }
+      }
+    }
+    return {
+      selectedRepo: { ...s.selectedRepo, [projectPath]: repoRoot },
+      ...(nextBox === s.box ? {} : { box: nextBox }),
+    }
+  })
   refreshGitProject(repoRoot)
 }
 
@@ -661,7 +944,8 @@ export function setPaneGraphRepo(panel: string, repoRoot: string | null): void {
 }
 
 const RETRY_MS = 60_000
-// Active board cards check freshness at 30s; non-board links stay heavily cached for 5m.
+// Hovering a live card refreshes after 15s; active board cards check at 30s; background links stay cached for 5m.
+export const HOVER_STALE_MS = 15_000
 export const BOARD_STALE_MS = 30_000
 const STALE_MS = 5 * 60_000
 const MAX_CACHED_REFS = 200
@@ -704,7 +988,9 @@ function setCapped<T>(
 }
 
 function receivePullRequest(pr: PullRequest, asked: string, hostId: string | null = null): void {
-  setLoadedAt(hostId, asked, Date.now())
+  const at = Date.now()
+  setLoadedAt(hostId, asked, at)
+  if (asked !== pr.url) setLoadedAt(hostId, pr.url, at)
   updateHostGit(hostId, (h) => ({
     pullRequests: setCapped(h.pullRequests, pr.url, pr, MAX_CACHED_REFS),
     pullRequestAliases:
@@ -712,6 +998,7 @@ function receivePullRequest(pr: PullRequest, asked: string, hostId: string | nul
         ? h.pullRequestAliases
         : setCapped(h.pullRequestAliases, asked, pr.url, MAX_CACHED_REFS),
     referenceErrors: without(h.referenceErrors, asked),
+    referenceErrorKinds: without(h.referenceErrorKinds, asked),
   }))
 }
 
@@ -723,8 +1010,10 @@ function loadOnce(hostId: string | null, url: string, run: () => Promise<void>):
     const started: Promise<void> = run()
       .catch((error: unknown) => {
         const message = errorMessage(error)
+        const kind = classifyReferenceError(error)
         updateHostGit(hostId, (h) => ({
           referenceErrors: setCapped(h.referenceErrors, url, message, MAX_CACHED_REFS),
+          referenceErrorKinds: setCapped(h.referenceErrorKinds, url, kind, MAX_CACHED_REFS),
         }))
       })
       .finally(() =>
@@ -804,6 +1093,7 @@ export function receiveReference(
       stacks: setCapped(h.stacks, url, found.stack, MAX_CACHED_REFS),
       stackUnavailable: without(h.stackUnavailable, url),
       referenceErrors: without(h.referenceErrors, url),
+      referenceErrorKinds: without(h.referenceErrorKinds, url),
     }))
     return
   }
@@ -812,7 +1102,10 @@ export function receiveReference(
     updateHostGit(hostId, (h) => {
       // Keep an already-loaded stack visible on transient refresh issues instead of flashing away.
       if (h.stacks[url] && (found.reason === 'timeout' || found.reason === 'unavailable')) {
-        return { referenceErrors: without(h.referenceErrors, url) }
+        return {
+          referenceErrors: without(h.referenceErrors, url),
+          referenceErrorKinds: without(h.referenceErrorKinds, url),
+        }
       }
       return {
         stacks:
@@ -821,6 +1114,7 @@ export function receiveReference(
             : h.stacks,
         stackUnavailable: setCapped(h.stackUnavailable, url, found.reason, MAX_CACHED_REFS),
         referenceErrors: without(h.referenceErrors, url),
+        referenceErrorKinds: without(h.referenceErrorKinds, url),
       }
     })
     return
@@ -829,6 +1123,7 @@ export function receiveReference(
   updateHostGit(hostId, (h) => ({
     issues: setCapped(h.issues, url, found.issue, MAX_CACHED_REFS),
     referenceErrors: without(h.referenceErrors, url),
+    referenceErrorKinds: without(h.referenceErrorKinds, url),
   }))
 }
 
@@ -846,7 +1141,7 @@ export function loadReference(
     return
   }
   if (ref.kind === 'stack') {
-    void loadStack(ref.url, again, false, hostId)
+    void loadStack(ref.url, again, again, hostId)
     return
   }
   void loadIssue(ref.url, again, hostId)
@@ -870,10 +1165,20 @@ function isStale(hostId: string | null, url: string, staleMs = STALE_MS): boolea
   ) {
     return true
   }
-  const at = loadedAtByHost.get(gitHostKey(hostId))?.get(url)
+  const hostLoaded = loadedAtByHost.get(gitHostKey(hostId))
+  const canonical = h.pullRequestAliases[url] ?? url
+  const urlAt = hostLoaded?.get(url)
+  const canonicalAt = canonical !== url ? hostLoaded?.get(canonical) : undefined
+  const at =
+    urlAt !== undefined && canonicalAt !== undefined
+      ? Math.max(urlAt, canonicalAt)
+      : (urlAt ?? canonicalAt)
+  const pr = h.pullRequests[canonical]
+  if (pr) {
+    if (pr.state !== 'open' && pr.state !== 'draft') return false
+    return at === undefined || Date.now() - at >= staleMs
+  }
   if (at === undefined || Date.now() - at < staleMs) return false
-  const pr = h.pullRequests[h.pullRequestAliases[url] ?? url]
-  if (pr) return pr.state === 'open' || pr.state === 'draft'
   const stack = h.stacks[url]
   if (stack) return stack.state === 'open'
   if (unavailable) return unavailable === 'timeout' || unavailable === 'unavailable'
@@ -882,7 +1187,10 @@ function isStale(hostId: string | null, url: string, staleMs = STALE_MS): boolea
 
 // Lets the next load ask gh again; what is shown stays until the new answer replaces it.
 function forget(hostId: string | null, url: string): void {
-  loadedAtByHost.get(gitHostKey(hostId))?.delete(url)
+  const hostLoaded = loadedAtByHost.get(gitHostKey(hostId))
+  const canonical = hostGitOf(useGitStore.getState(), hostId).pullRequestAliases[url]
+  hostLoaded?.delete(url)
+  if (canonical) hostLoaded?.delete(canonical)
   referenceLoads.delete(scopedKey(hostId, url))
 }
 
@@ -901,6 +1209,8 @@ export function isReferenceSettled(
     const unavailable = h.stackUnavailable[ref.url]
     return unavailable !== undefined
   }
+  // 仓库中明确不存在该编号时视为已稳定，停止后台 watcher 持续轮询。
+  if (h.referenceErrorKinds[ref.url] === 'not-found') return true
   const issue = ref.kind === 'issue' ? h.issues[ref.url] : undefined
   return issue !== undefined && issue.state !== 'open'
 }
@@ -998,7 +1308,11 @@ function syncHostReferences(hostId: string | null, again: boolean): void {
   if (key === sent && (!again || key === '')) return
   if (key === '') sentReferencesByHost.delete(hostId)
   else sentReferencesByHost.set(hostId, key)
-  const payload = boardUrls.length > 0 ? { urls, boardUrls } : { urls }
+  const payload = {
+    urls,
+    ...(boardUrls.length > 0 ? { boardUrls } : {}),
+    ...(again && urls.length > 0 ? { refresh: true } : {}),
+  }
   void hostAt(hostId, 'git.watchReferences', payload).catch(() => {
     if (key !== '' && sentReferencesByHost.get(hostId) === key) {
       sentReferencesByHost.delete(hostId)
@@ -1095,6 +1409,38 @@ function clearAuthStackFallbacks(
   return changed ? next : current.stackUnavailable
 }
 
+/** 当 `gh` 恢复就绪时，清除此前因未安装或未登录产生的引用失败缓存以便立即重试。 */
+function clearAuthReferenceErrors(
+  hostId: string | null,
+  current: HostGitState,
+  tools: GitTools,
+): Pick<HostGitState, 'referenceErrors' | 'referenceErrorKinds'> {
+  if (tools.gh.state !== 'ready') {
+    return {
+      referenceErrors: current.referenceErrors,
+      referenceErrorKinds: current.referenceErrorKinds,
+    }
+  }
+  let changed = false
+  const nextErrors: Record<string, string> = { ...current.referenceErrors }
+  const nextKinds: Record<string, ReferenceErrorKind> = {}
+  for (const [url, kind] of Object.entries(current.referenceErrorKinds)) {
+    if (kind === 'gh-missing' || kind === 'gh-signed-out') {
+      delete nextErrors[url]
+      forget(hostId, url)
+      changed = true
+    } else {
+      nextKinds[url] = kind
+    }
+  }
+  return changed
+    ? { referenceErrors: nextErrors, referenceErrorKinds: nextKinds }
+    : {
+        referenceErrors: current.referenceErrors,
+        referenceErrorKinds: current.referenceErrorKinds,
+      }
+}
+
 /** Applies a `git.tools` push event from `hostId` (null for this computer). */
 export function receiveGitTools(hostId: string | null, tools: GitTools): void {
   toolsSeq.set(hostId, (toolsSeq.get(hostId) ?? 0) + 1)
@@ -1102,6 +1448,7 @@ export function receiveGitTools(hostId: string | null, tools: GitTools): void {
     tools,
     toolsError: null,
     stackUnavailable: clearAuthStackFallbacks(hostId, h, tools),
+    ...clearAuthReferenceErrors(hostId, h, tools),
   }))
 }
 
@@ -1119,6 +1466,7 @@ export function loadGitTools(hostId: string | null = null): Promise<void> {
             tools,
             toolsError: null,
             stackUnavailable: clearAuthStackFallbacks(hostId, h, tools),
+            ...clearAuthReferenceErrors(hostId, h, tools),
           }))
         }
       },
@@ -1174,8 +1522,30 @@ export async function runGitOperation(
     }))
     return null
   } finally {
-    useGitStore.setState((s) => ({ running: without(s.running, projectPath) }))
+    useGitStore.setState((s) => ({
+      running: without(s.running, projectPath),
+      ...(kind === 'stashPush' ||
+      kind === 'stashApply' ||
+      kind === 'stashPop' ||
+      kind === 'stashDrop'
+        ? {
+            stashRevision: {
+              ...s.stashRevision,
+              [projectPath]: (s.stashRevision[projectPath] ?? 0) + 1,
+            },
+          }
+        : {}),
+    }))
   }
+}
+
+export function bumpStashRevision(projectPath: string): void {
+  useGitStore.setState((s) => ({
+    stashRevision: {
+      ...s.stashRevision,
+      [projectPath]: (s.stashRevision[projectPath] ?? 0) + 1,
+    },
+  }))
 }
 
 function send(projectPath: string, request: GitOperationRequest): Promise<GitOperation> {
@@ -1217,6 +1587,20 @@ function send(projectPath: string, request: GitOperationRequest): Promise<GitOpe
       })
     case 'discard':
       return host('git.discardChanges', { projectPath, paths: request.paths })
+    case 'stashPush':
+      return host('git.stashPush', {
+        projectPath,
+        ...(request.message !== undefined ? { message: request.message } : {}),
+        ...(request.includeUntracked !== undefined
+          ? { includeUntracked: request.includeUntracked }
+          : {}),
+      })
+    case 'stashApply':
+      return host('git.stashApply', { projectPath, ref: request.ref })
+    case 'stashPop':
+      return host('git.stashPop', { projectPath, ref: request.ref })
+    case 'stashDrop':
+      return host('git.stashDrop', { projectPath, ref: request.ref })
   }
 }
 
@@ -1254,6 +1638,59 @@ export function updateCommitBox(projectPath: string, change: Partial<CommitBox>)
   useGitStore.setState((s) => ({
     box: { ...s.box, [projectPath]: { ...(s.box[projectPath] ?? EMPTY_BOX), ...change } },
   }))
+}
+
+/** 清理指定仓库提交输入框上残留的生成或提交报错，保留用户已输入的草稿文本。 */
+export function clearCommitBoxProblem(projectPath: string): void {
+  useGitStore.setState((s) => {
+    const current = s.box[projectPath]
+    if (!current || current.problem === null) return s
+    return { box: { ...s.box, [projectPath]: { ...current, problem: null } } }
+  })
+}
+
+/** 记录用户手动编辑的提交信息，并顺带清除过时的生成/提交报错。 */
+export function editCommitBoxMessage(projectPath: string, message: string): void {
+  updateCommitBox(projectPath, { message, edited: true, problem: null })
+}
+
+/**
+ * 仅在用户显式点击生成按钮时调用，为已勾选的变更文件生成提交信息。
+ * 打开 Git 面板或切换仓库时不会自动调用此函数；生成过程中先复核当前工作区变更。
+ */
+export async function generateCommitMessage(
+  projectPath: string,
+  tickedPaths: readonly string[],
+  options?: { isVisible?: () => boolean },
+): Promise<boolean> {
+  const asked = useGitStore.getState().box[projectPath] ?? EMPTY_BOX
+  if (asked.writing || tickedPaths.length === 0) return false
+  updateCommitBox(projectPath, { drafted: true, writing: true, problem: null })
+  try {
+    // 列表可能仍停留在上一次提交前，先过滤出当前确实仍有变更的文件路径。
+    const here = new Set((await host('git.changes', { projectPath })).map((file) => file.path))
+    const paths = tickedPaths.filter((path) => here.has(path))
+    if (paths.length === 0) {
+      updateCommitBox(projectPath, { drafted: false, writing: false })
+      return false
+    }
+    const written = await host('git.commitMessage', { projectPath, paths })
+    updateCommitBox(projectPath, {
+      message: written,
+      edited: false,
+      writing: false,
+      problem: null,
+    })
+    return true
+  } catch (failure) {
+    // 若面板在请求返回前已卸载，仅结束生成态而不把无人看到的报错残留到下次打开。
+    const visible = options?.isVisible ? options.isVisible() : true
+    updateCommitBox(projectPath, {
+      writing: false,
+      problem: visible ? errorMessage(failure) : null,
+    })
+    return false
+  }
 }
 
 export function updatePullRequestForm(projectPath: string, change: Partial<PullRequestForm>): void {

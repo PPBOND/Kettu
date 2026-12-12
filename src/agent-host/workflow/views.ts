@@ -16,6 +16,7 @@ import {
   type WaitingView,
 } from '@shared/workflow'
 import type { AgentId, TaskDeliveryEntry } from '@shared/thread'
+import { collectStepRoundSessions } from '@shared/workflow-step-rows'
 import { arrowKey, stepOf } from './graph'
 import type { LaneRecord, RoundRecord, TaskRecord } from './model'
 
@@ -44,7 +45,9 @@ function latestRound(task: TaskRecord, stepId: string): RoundRecord | undefined 
 function stepState(task: TaskRecord, stepId: string): StepState {
   const waiting = task.waiting.find((w) => w.stepId === stepId)
   const round = latestRound(task, stepId)
+  const breakerTripped = task.status === 'running' && task.circuitBreaker?.tripped != null
   if (waiting && (!round || !LIVE.has(round.state))) {
+    if (breakerTripped) return 'needs_you'
     if (waiting.blocked && waiting.blocked.kind !== 'picking') return 'needs_you'
     return 'waiting'
   }
@@ -52,11 +55,13 @@ function stepState(task: TaskRecord, stepId: string): StepState {
   if (task.ending?.roundId === round.id) return task.ending.conflicts.length > 0 ? 'error' : 'done'
   switch (round.state) {
     case 'queued':
-      return 'waiting'
+      return breakerTripped ? 'needs_you' : 'waiting'
     case 'starting':
     case 'working':
     case 'picking':
-      return round.asking || round.limited ? 'needs_you' : 'running'
+      return round.pausedByCircuitBreaker || round.asking || round.limited || round.awaitingUser
+        ? 'needs_you'
+        : 'running'
     case 'reviewing':
     case 'person':
       return 'needs_you'
@@ -72,6 +77,25 @@ function stepState(task: TaskRecord, stepId: string): StepState {
 export function needsOf(task: TaskRecord): TaskNeed[] {
   if (task.status !== 'running') return []
   const needs: TaskNeed[] = []
+  if (task.circuitBreaker?.tripped) {
+    const tripped = task.circuitBreaker.tripped
+    const focusStepId =
+      task.rounds.findLast((r) => r.pausedByCircuitBreaker)?.stepId ??
+      task.waiting[0]?.stepId ??
+      task.rounds.at(-1)?.stepId ??
+      task.workflow.steps[0]?.id ??
+      ''
+    needs.push({
+      kind: 'circuit_breaker',
+      stepId: focusStepId,
+      reason: tripped.kind,
+      rounds: tripped.rounds,
+      elapsedMs: tripped.elapsedMs,
+      limit: tripped.limit,
+      maxRounds: task.circuitBreaker.maxRounds,
+      maxDurationMinutes: task.circuitBreaker.maxDurationMinutes,
+    })
+  }
   for (const round of task.rounds) {
     if (round.state === 'person') {
       needs.push({ kind: 'person', stepId: round.stepId, roundId: round.id })
@@ -120,16 +144,24 @@ export function summaryOf(task: TaskRecord): TaskSummary {
   const steps: TaskStepSummary[] = task.workflow.steps.map((step) => {
     const rounds = task.rounds.filter((round) => round.stepId === step.id)
     const last = rounds.at(-1)
+    const roundSessions = collectStepRoundSessions(rounds)
+    const latestWithSession = roundSessions.at(-1)
+    const effectiveSessionId = last?.sessionId ?? latestWithSession?.sessionId ?? null
+    const effectiveHostId = last?.hostId ?? latestWithSession?.hostId
+    const effectiveHostName = last?.hostName ?? latestWithSession?.hostName
+    const effectiveProjectPath =
+      last?.projectPath !== undefined ? last.projectPath : latestWithSession?.projectPath
     return {
       id: step.id,
       name: step.name,
       state: stepState(task, step.id),
       rounds: rounds.length,
-      agentId: last?.by?.agentId ?? null,
-      sessionId: last?.sessionId ?? null,
-      ...(last?.hostId ? { hostId: last.hostId } : {}),
-      ...(last?.hostName ? { hostName: last.hostName } : {}),
-      ...(last?.projectPath !== undefined ? { projectPath: last.projectPath } : {}),
+      agentId: last?.by?.agentId ?? latestWithSession?.agentId ?? null,
+      sessionId: effectiveSessionId,
+      ...(roundSessions.length > 0 ? { roundSessions } : {}),
+      ...(effectiveHostId ? { hostId: effectiveHostId } : {}),
+      ...(effectiveHostName ? { hostName: effectiveHostName } : {}),
+      ...(effectiveProjectPath !== undefined ? { projectPath: effectiveProjectPath } : {}),
       startedAt: rounds[0]?.startedAt ?? null,
       endedAt: last?.endedAt ?? null,
     }
@@ -154,9 +186,16 @@ export function summaryOf(task: TaskRecord): TaskSummary {
     needsYou: needs.length > 0,
     needKinds: [...new Set(needs.map((need) => need.kind))],
     error: needs.some((need) => need.kind === 'stuck' || need.kind === 'end_merge'),
-    running: task.rounds.some(
-      (round) => (WORKING.has(round.state) && !round.limited) || round.state === 'queued',
-    ),
+    running:
+      task.circuitBreaker?.tripped == null &&
+      task.rounds.some(
+        (round) =>
+          (WORKING.has(round.state) &&
+            !round.limited &&
+            !round.awaitingUser &&
+            !round.pausedByCircuitBreaker) ||
+          round.state === 'queued',
+      ),
     branch: main?.worktree?.branch ?? null,
     worktreePath: main?.worktree?.path ?? null,
     agents,
@@ -195,6 +234,8 @@ function roundView(task: TaskRecord, round: RoundRecord): RoundView {
     sentBack: round.sentBack ? structuredClone(round.sentBack) : null,
     stuck: round.stuck ? { ...round.stuck } : null,
     asking: round.asking,
+    ...(round.awaitingUser ? { awaitingUser: true } : {}),
+    ...(round.pausedByCircuitBreaker ? { pausedByCircuitBreaker: true } : {}),
     merge: round.merge
       ? {
           branches: round.merge.lanes.map((id) => laneOf(task, id)?.worktree?.branch ?? id),
@@ -315,6 +356,17 @@ export function viewOf(
     ...(task.permission !== undefined
       ? { permission: task.permission ? { ...task.permission } : null }
       : {}),
+    ...(task.stepModel !== undefined
+      ? { stepModel: task.stepModel ? structuredClone(task.stepModel) : null }
+      : {}),
+    ...(task.autoPool !== undefined
+      ? { autoPool: task.autoPool ? task.autoPool.map((c) => ({ ...c })) : null }
+      : {}),
+    ...(task.autoPoolSource !== undefined ? { autoPoolSource: task.autoPoolSource } : {}),
+    ...(task.ignorePlanLimits !== undefined ? { ignorePlanLimits: task.ignorePlanLimits } : {}),
+    ...(task.circuitBreaker !== undefined
+      ? { circuitBreaker: task.circuitBreaker ? structuredClone(task.circuitBreaker) : null }
+      : {}),
     deliverables: deliverablesOf(task, pullRequests),
   }
 }
@@ -325,14 +377,19 @@ export function heldWorking(round: RoundRecord): boolean {
 }
 
 /**
- * Whether a step's agent may be pinned for this task: it has not started, waits blocked, or its
- * work waits for a plan limit.
+ * 判断某步骤当前是否允许重新固定或切换执行者：
+ * 仅限 agent 步骤，且不存在除限额挂起（`heldWorking`）与卡死（`stuck`）之外的其他活跃轮次；
+ * 正在排队、启动、普通运行、选人或人工审核中的步骤继续受保护。
  */
 export function canPinStep(task: TaskRecord, stepId: string): boolean {
   const step = stepOf(task.workflow, stepId)
   if (step?.by !== 'agent') return false
   return !task.rounds.some(
-    (round) => round.stepId === stepId && LIVE.has(round.state) && !heldWorking(round),
+    (round) =>
+      round.stepId === stepId &&
+      LIVE.has(round.state) &&
+      !heldWorking(round) &&
+      round.state !== 'stuck',
   )
 }
 

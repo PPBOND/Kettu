@@ -2,7 +2,7 @@
 // Native Messaging host registration, connected extension profile list, Chrome direct tester,
 // installed Chromium browsers, and external browser safety switches.
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   ArrowUpRight01Icon,
   BookOpen01Icon,
@@ -17,10 +17,11 @@ import { useTranslation } from 'react-i18next'
 import {
   browserExtensionDocsUrl,
   browserExtensionDownloadUrl,
+  classifyExternalChromeError,
+  filterRemainingInstalledBrowsers,
   type BrowserEngineMode,
   type BrowserIdleDetachMode,
   type ExternalBrowserStatus,
-  type ExternalDesktopBrowserId,
   type ExternalExtensionInstance,
   type ExternalExtensionPingResult,
 } from '@shared/browser'
@@ -53,29 +54,9 @@ function toSignInBrowserId(idOrName: string): SignInBrowserId | null {
   const lower = idOrName.toLowerCase()
   if (lower.includes('edge')) return 'edge'
   if (lower.includes('brave')) return 'brave'
-  if (lower.includes('arc')) return 'arc'
+  if (/\barc\b/.test(lower)) return 'arc'
   if (lower.includes('chrome') || lower.includes('chromium')) return 'chrome'
   return null
-}
-
-function browserIdMatches(name: string, id: ExternalDesktopBrowserId): boolean {
-  const lower = name.toLowerCase()
-  if (id === 'chrome-beta') return lower.includes('chrome') && lower.includes('beta')
-  if (id === 'chrome-canary') return lower.includes('chrome') && lower.includes('canary')
-  if (id === 'chrome') {
-    return (
-      lower.includes('chrome') &&
-      !lower.includes('chromium') &&
-      !lower.includes('beta') &&
-      !lower.includes('canary')
-    )
-  }
-  if (id === 'edge') return lower.includes('edge')
-  if (id === 'brave') return lower.includes('brave')
-  if (id === 'arc') return lower.includes('arc')
-  if (id === 'vivaldi') return lower.includes('vivaldi')
-  if (id === 'chromium') return lower.includes('chromium')
-  return false
 }
 
 export function BrowserDefaultEngine({ label }: { label: string }) {
@@ -142,7 +123,9 @@ function ExtensionProfileRow({
   return (
     <div className="ui-sg-row">
       <Thing
-        mark={<BrowserMark browser={toSignInBrowserId(inst.browserName)} size={20} />}
+        mark={
+          <BrowserMark browser={toSignInBrowserId(inst.browserId ?? inst.browserName)} size={20} />
+        }
         name={
           <span className="k-ext-row-title">
             <span className="truncate">
@@ -248,6 +231,8 @@ export function BrowserExternalConnectionRow() {
   const { t } = useTranslation('settings')
   const mode = useBrowserSettings().defaultEngine
   const [status, setStatus] = useState<ExternalBrowserStatus | null>(null)
+  const [testError, setTestError] = useState<string | null>(null)
+  const probeSeq = useRef(0)
   const testRefresh = useRefresh()
   const registerRefresh = useRefresh()
   const recheckRefresh = useRefresh()
@@ -263,18 +248,25 @@ export function BrowserExternalConnectionRow() {
 
   useEffect(() => {
     let active = true
+    const mountSeq = probeSeq.current
     void loadSources().catch(() => {})
     void window.kettu.browser
       .externalStatus()
       .then((next) => {
-        if (active) setStatus(next)
+        if (!active) return
+        setStatus(next)
+        if (probeSeq.current === mountSeq) {
+          setTestError(next.connected ? null : next.error)
+        }
       })
       .catch(() => {})
     const off = window.kettu.browser.onExternalState(() => {
       void window.kettu.browser
         .externalStatus()
         .then((next) => {
-          if (active) setStatus(next)
+          if (!active) return
+          setStatus(next)
+          if (next.connected) setTestError(null)
         })
         .catch(() => {})
     })
@@ -285,13 +277,26 @@ export function BrowserExternalConnectionRow() {
   }, [])
 
   const testNow = (): void => {
+    const seq = ++probeSeq.current
+    setTestError(null)
     void testRefresh
       .run(() => window.kettu.browser.externalTest())
-      .then((next) => setStatus(next))
-      .catch(() => {})
+      .then((next) => {
+        setStatus(next)
+        if (probeSeq.current === seq) {
+          setTestError(next.connected ? null : next.error)
+        }
+      })
+      .catch((error: unknown) => {
+        if (probeSeq.current === seq) {
+          setTestError(error instanceof Error ? error.message : String(error))
+        }
+      })
   }
 
   const disconnect = async (): Promise<void> => {
+    probeSeq.current += 1
+    setTestError(null)
     await window.kettu.browser.externalDisconnect()
     await refresh()
   }
@@ -304,6 +309,8 @@ export function BrowserExternalConnectionRow() {
   }
 
   const recheckStatus = (): void => {
+    probeSeq.current += 1
+    setTestError(null)
     void recheckRefresh
       .run(() => window.kettu.browser.externalStatus())
       .then((next) => setStatus(next))
@@ -325,20 +332,21 @@ export function BrowserExternalConnectionRow() {
   const rechecking = recheckRefresh.phase === 'turning'
   const connected = status?.connected === true
   const readyPort = status?.port ?? null
+  const errorCode = classifyExternalChromeError(testError)
+  const localizedTestError = testError
+    ? errorCode
+      ? t(`browser.engine.errors.${errorCode}`)
+      : t('browser.engine.errors.unknown', { detail: testError })
+    : null
   const extInstances = status?.extensionInstances ?? []
   const showExtension = mode !== 'autoconnect'
 
-  // Only list installed browsers not already represented by a live extension profile row.
-  const remainingInstalledBrowsers = (status?.detectedBrowsers ?? []).filter((browser) => {
-    if (!browser.installed) return false
-    if (
-      showExtension &&
-      extInstances.some((inst) => browserIdMatches(inst.browserName, browser.id))
-    ) {
-      return false
-    }
-    return true
-  })
+  // 仅列出尚未被活跃扩展实例代表的已安装浏览器，优先按结构化 browserId 归并去重。
+  const remainingInstalledBrowsers = filterRemainingInstalledBrowsers(
+    status?.detectedBrowsers ?? [],
+    extInstances,
+    showExtension,
+  )
 
   return (
     <>
@@ -399,8 +407,12 @@ export function BrowserExternalConnectionRow() {
                   <p>{t('browser.engine.step1Body')}</p>
                   <div className="k-ext-url-box">
                     <code>{REMOTE_DEBUGGING_URL}</code>
-                    <SetButton size="sm" variant="secondary" onClick={copyUrl}>
-                      <Icon icon={copied ? Tick02Icon : Copy01Icon} size={14} />
+                    <SetButton
+                      size="sm"
+                      variant="secondary"
+                      icon={<Icon icon={copied ? Tick02Icon : Copy01Icon} size={14} />}
+                      onClick={copyUrl}
+                    >
                       {copied ? t('browser.engine.copied') : t('browser.engine.copyUrl')}
                     </SetButton>
                   </div>
@@ -428,29 +440,34 @@ export function BrowserExternalConnectionRow() {
 
             <div className="k-ext-banner" data-connected={connected || undefined}>
               <span className="k-ext-banner__text">
-                {testing ? (
-                  <TurnDots phase="working" />
-                ) : connected ? (
-                  <Icon icon={CheckmarkCircle02Icon} size={15} />
-                ) : (
-                  <Icon icon={InformationCircleIcon} size={15} />
-                )}
-                <span>
-                  {connected
-                    ? t('browser.engine.connectedSummary', {
-                        browser: status.browserName ?? 'Chrome',
-                        version: status.browserVersion ?? '',
-                        port: status.port ?? '',
-                      })
-                    : status?.error
-                      ? status.error
-                      : readyPort !== null
-                        ? t('browser.engine.readySummary', { port: readyPort })
-                        : t('browser.engine.notReadySummary')}
+                <span className="inline-flex h-4.5 shrink-0 items-center" aria-hidden>
+                  {testing ? (
+                    <TurnDots phase="working" />
+                  ) : connected ? (
+                    <Icon icon={CheckmarkCircle02Icon} size={15} />
+                  ) : (
+                    <Icon icon={InformationCircleIcon} size={15} />
+                  )}
+                </span>
+                <span className="min-w-0 leading-normal break-words">
+                  {testing
+                    ? t('browser.engine.testing')
+                    : connected
+                      ? t('browser.engine.connectedSummary', {
+                          browser: status.browserName ?? 'Chrome',
+                          version: status.browserVersion ?? '',
+                          port: status.port ?? '',
+                        })
+                      : localizedTestError
+                        ? localizedTestError
+                        : readyPort !== null
+                          ? t('browser.engine.readySummary', { port: readyPort })
+                          : t('browser.engine.notReadySummary')}
                 </span>
               </span>
               <SetButton
                 variant="secondary"
+                className="shrink-0"
                 loading={rechecking}
                 disabled={testing}
                 onClick={recheckStatus}
@@ -501,8 +518,10 @@ export function BrowserExternalConnectionRow() {
       {mode === 'autoconnect' && <ExtensionDownloadRow variant="autoconnect" />}
 
       <div className="k-ext-card-note">
-        <Icon icon={InformationCircleIcon} size={14} />
-        <span>{t('browser.engine.chromiumNote')}</span>
+        <span className="inline-flex h-4.5 shrink-0 items-center" aria-hidden>
+          <Icon icon={InformationCircleIcon} size={14} />
+        </span>
+        <span className="min-w-0 leading-normal">{t('browser.engine.chromiumNote')}</span>
       </div>
     </>
   )
@@ -518,21 +537,6 @@ export function BrowserIsolateTabs({ label }: { label: string }) {
         label={label}
         checked={checked}
         onChange={(next) => apply({ browser: { isolateTabs: next } })}
-      />
-    </>
-  )
-}
-
-export function BrowserAutoTakeOver({ label }: { label: string }) {
-  const checked = useBrowserSettings().autoTakeOverOnInteract
-  const [apply, error] = useApply()
-  return (
-    <>
-      <ControlError error={error} />
-      <SettingSwitch
-        label={label}
-        checked={checked}
-        onChange={(next) => apply({ browser: { autoTakeOverOnInteract: next } })}
       />
     </>
   )

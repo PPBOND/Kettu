@@ -1,40 +1,33 @@
 <div align="center">
 
-<h1>
+<p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/lockup-horizontal-dark.svg">
-    <img src="./assets/lockup-horizontal.svg" alt="Kettu" width="280">
+    <img src="./assets/lockup-horizontal.svg" alt="Kettu — 编码 Agent 的桌面工作台" width="230">
   </picture>
-</h1>
-
-<p>
-  <a href="https://github.com/KettuAI/Kettu/releases/latest"><img src="https://img.shields.io/github/v/release/KettuAI/Kettu?include_prereleases&label=%E7%89%88%E6%9C%AC&style=flat-square&labelColor=3f3f46&color=fa5615" alt="最新版本"></a>
-  <a href="https://github.com/KettuAI/Kettu/releases"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fdownload.kettu.sh%2Fbadges%2Fdownloads.json&label=%E4%B8%8B%E8%BD%BD%E9%87%8F&style=flat-square&labelColor=3f3f46&color=15803d" alt="总下载量"></a>
-  <a href="#安装"><img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS%20%7C%20Android%20%7C%20Web-2563eb?style=flat-square&labelColor=3f3f46" alt="支持平台"></a>
-  <a href="#支持的-agent"><img src="https://img.shields.io/badge/Agent-48-0f766e?style=flat-square&labelColor=3f3f46" alt="支持 48 款 Agent"></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/github/license/KettuAI/Kettu?label=%E8%AE%B8%E5%8F%AF%E8%AF%81&style=flat-square&labelColor=3f3f46&color=71717a" alt="开源许可证"></a>
-  <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX-DO-ffb003?style=flat-square&labelColor=3f3f46" alt="LINUX DO"></a>
 </p>
 
 <h3>颜值也是生产力。</h3>
 
 <p>
-  把 <b>Claude Code</b>、<b>Codex</b>、<b>OpenCode</b>、<b>Pi</b> 等 48 款编码 Agent 放进同一个精致顺手的工作台——<br>
-  在桌面并排高效协作，在手机与浏览器里随时随地接力。
+  并排运行 <b>Claude Code</b>、<b>Codex</b>、<b>OpenCode</b>、<b>Pi</b> 等 49 款编码 Agent，桌面专注协作，手机与网页随时接力。
 </p>
 
 <p>
-  <a href="#安装"><b>立即下载</b></a> ·
-  <a href="https://app.kettu.sh">网页版</a> ·
-  <a href="https://www.kettu.sh/zh-CN/">官网</a> ·
-  <a href="https://www.kettu.sh/zh-CN/docs/">文档</a> ·
-  <a href="https://github.com/KettuAI/relay">自建中继</a> ·
-  <a href="./ROADMAP.zh-CN.md">路线图</a> ·
-  <a href="https://www.kettu.sh/zh-CN/contributors/">贡献墙</a> ·
-  <a href="https://kettu.sh/discord">Discord</a> ·
-  <a href="https://t.me/KettuAI">Telegram 群</a> ·
-  <a href="https://www.kettu.sh/zh-CN/community/">交流群</a> ·
+  <a href="#安装"><b>立即下载</b></a> &nbsp;·&nbsp;
+  <a href="https://app.kettu.sh">网页版</a> &nbsp;·&nbsp;
+  <a href="https://www.kettu.sh/zh-CN/docs/">文档</a> &nbsp;·&nbsp;
+  <a href="https://www.kettu.sh/zh-CN/">官网</a> &nbsp;·&nbsp;
+  <a href="https://www.kettu.sh/zh-CN/community/">交流群</a> &nbsp;·&nbsp;
   <a href="./README.md">English</a>
+</p>
+
+<p>
+  <a href="https://github.com/KettuAI/Kettu/releases/latest"><img src="https://img.shields.io/github/v/release/KettuAI/Kettu?include_prereleases&label=%E7%89%88%E6%9C%AC&style=flat-square&labelColor=27272a&color=fa5615" alt="最新版本"></a>
+  <a href="https://github.com/KettuAI/Kettu/releases"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fdownload.kettu.sh%2Fbadges%2Fdownloads.json&label=%E4%B8%8B%E8%BD%BD%E9%87%8F&style=flat-square&labelColor=27272a&color=52525b" alt="总下载量"></a>
+  <a href="#支持的-agent"><img src="https://img.shields.io/badge/Agent-49-52525b?style=flat-square&labelColor=27272a" alt="支持 49 款 Agent"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/github/license/KettuAI/Kettu?label=%E8%AE%B8%E5%8F%AF%E8%AF%81&style=flat-square&labelColor=27272a&color=52525b" alt="开源许可证"></a>
+  <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX-DO-e5a00d?style=flat-square&labelColor=27272a" alt="LINUX DO"></a>
 </p>
 
 <p>
@@ -42,7 +35,7 @@
   <a href="https://www.kettu.sh/go/yuyu-api/readme-zh" rel="sponsored nofollow noopener noreferrer">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/yuyu-api-zh-dark.svg">
-      <img src="./assets/sponsors/yuyu-api-zh-light.svg" alt="鱼鱼API — 多模型统一 API" height="36">
+      <img src="./assets/sponsors/yuyu-api-zh-light.svg" alt="鱼鱼API — 多模型统一 API" height="48">
     </picture>
   </a>
 </p>
@@ -62,15 +55,15 @@
 
 Kettu 开源免费。本机与局域网内的全部功能**无需注册账号**即可直接使用。
 
-| 平台              | 架构与环境要求                                                                        | 获取方式                                                                                                                                                                                                                                        |
-| :---------------- | :------------------------------------------------------------------------------------ | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **macOS**         | Apple 芯片 & Intel · 已签名并通过 Apple 公证的 `.dmg`                                 | [**前往官网下载**](https://www.kettu.sh/zh-CN/download/) · [GitHub Releases](https://github.com/KettuAI/Kettu/releases/latest)                                                                                                                  |
-| **Windows**       | x64 & Arm64 · `setup.exe` _（暂未签名，SmartScreen 提示时点「更多信息 → 仍要运行」）_ | [**前往官网下载**](https://www.kettu.sh/zh-CN/download/) · [GitHub Releases](https://github.com/KettuAI/Kettu/releases/latest)                                                                                                                  |
-| **Linux**         | x64 & Arm64 · `.AppImage` _（需 `libfuse2`，Ubuntu 24.04+ 为 `libfuse2t64`）_         | [**x64 `.AppImage`**](https://download.kettu.sh/latest/download/Kettu-x86_64.AppImage) · [**Arm64 `.AppImage`**](https://download.kettu.sh/latest/download/Kettu-arm64.AppImage) · [Releases](https://github.com/KettuAI/Kettu/releases/latest) |
-| **iPhone & iPad** | 原生 SwiftUI 应用 · 需 iOS 18+，配合电脑端 Kettu 使用                                 | [**加入 TestFlight 公开测试**](https://testflight.apple.com/join/zsbFyAPQ) · [源码仓库](https://github.com/KettuAI/ios)                                                                                                                         |
-| **Android**       | 原生 Kotlin 应用，支持应用内在线更新 · 需 Android 8.0+                                | [**直接下载 `Kettu.apk`**](https://download.kettu.sh/android/latest/download/Kettu.apk) · [GitHub Releases](https://github.com/KettuAI/android/releases/latest)                                                                                 |
-| **HarmonyOS**     | 社区共建纯血鸿蒙原生 ArkTS / ArkUI 应用 · 需 HarmonyOS NEXT（API 12+）                | [**源码与参与共建（`KettuAI/harmonyos`）**](https://github.com/KettuAI/harmonyos)                                                                                                                                                                 |
-| **Web 客户端**    | 任意现代浏览器 · 跨网络端到端加密连回你的电脑                                         | [**打开 `app.kettu.sh`**](https://app.kettu.sh)                                                                                                                                                                                                 |
+| 平台           | 架构与环境要求                                                          | 获取方式                                                                                                                                                                                                                |
+| :------------- | :---------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **macOS**      | Apple 芯片 & Intel · 已签名并公证的 `.dmg`                              | [**官网下载**](https://www.kettu.sh/zh-CN/download/) · [Releases](https://github.com/KettuAI/Kettu/releases/latest)                                                                                                     |
+| **Windows**    | x64 & Arm64 · `setup.exe` _（未签名，提示时点「更多信息 → 仍要运行」）_ | [**官网下载**](https://www.kettu.sh/zh-CN/download/) · [Releases](https://github.com/KettuAI/Kettu/releases/latest)                                                                                                     |
+| **Linux**      | x64 & Arm64 · `.AppImage` _（需 `libfuse2` / `libfuse2t64`）_           | [**x64**](https://download.kettu.sh/latest/download/Kettu-x86_64.AppImage) · [**Arm64**](https://download.kettu.sh/latest/download/Kettu-arm64.AppImage) · [Releases](https://github.com/KettuAI/Kettu/releases/latest) |
+| **iOS & iPad** | 原生 SwiftUI · iOS 18+ · 公开测试（需配对电脑端）                       | [**TestFlight**](https://testflight.apple.com/join/zsbFyAPQ) · [源码](https://github.com/KettuAI/ios)                                                                                                                   |
+| **Android**    | 原生 Kotlin，支持应用内更新 · Android 8.0+                              | [**`Kettu.apk`**](https://download.kettu.sh/android/latest/download/Kettu.apk) · [Releases](https://github.com/KettuAI/android/releases/latest)                                                                         |
+| **HarmonyOS**  | 社区共建原生 ArkTS / ArkUI · HarmonyOS NEXT（API 23+）                  | [**`KettuAI/harmonyos`**](https://github.com/KettuAI/harmonyos)                                                                                                                                                         |
+| **Web 客户端** | 任意现代浏览器 · 跨网络端到端加密连回电脑                               | [**`app.kettu.sh`**](https://app.kettu.sh)                                                                                                                                                                              |
 
 <details>
 <summary><b>远程开发机 Daemon、Docker 与开源自建中继部署</b></summary>
@@ -83,7 +76,7 @@ Kettu 开源免费。本机与局域网内的全部功能**无需注册账号**�
 curl -fsSL https://kettu.sh/install | sh
 ```
 
-_（你也可以直接在桌面端「设置 › 主机」中填入 SSH 地址，Kettu 会自动在远端完成部署并接入。）_
+_（你也可以直接在桌面端「设置 › 主机」中填入 SSH 地址，Kettu 会自动在远端完成部署并接入。Linux 上 `kettu.service` 保持 `KillMode=mixed` 以防孤儿进程泄漏，`kettu restart` / `kettu update` 与桌面端远端更新前会检测活跃内置终端及残留于服务 cgroup 内的 `nohup`/`setsid` 后台进程并提示确认；非交互 CLI 场景可使用 `--force` 或 `-y` 跳过确认。）_
 
 **Docker 部署**（支持 `amd64` 与 `arm64`，主机配对身份保存在 `kettu` 卷，代码挂载于 `/workspace`）：
 
@@ -92,6 +85,8 @@ docker run -d --name kettu -p 4567:4567 -v kettu:/home/node -v ~/code:/workspace
 docker exec kettu kettu direct add <服务器地址>:4567
 docker exec -it kettu kettu pair
 ```
+
+_（在无头 NAS 或 Docker 主机上，可通过 `-e KETTU_WEB_REMOTE_ADMIN=1` 或运行 `kettu web-admin on` 显式授权已认证网页客户端在「设置 › 远程访问」管理中继、设备发现开关与添加设备。）_
 
 **私有化自建中继**（[`KettuAI/relay`](https://github.com/KettuAI/relay) —— 在你自己的服务器上运行端到端加密中继与网页版，无需 Kettu 账号）：
 
@@ -103,86 +98,85 @@ curl -fsSL https://kettu.sh/relay/install | sudo sh -s -- --domain relay.example
 
 ## 核心体验
 
-### 多 Agent 并排调度，一切尽在掌控
+- **49 款 Agent 同窗协作**：直接复用本机 CLI、订阅与自定义模型服务商；支持最多九分屏、自动 Git Worktree 隔离、跨 Agent 交接、分叉（Fork）与运行中插话。
+- **透明审批与结构化决策**：改动前先看语法高亮 Diff 与风险命令标记，一键放行或拒绝；多步提问收纳于选项卡片作答。
 
-- **直接复用你本机的 Agent**：原生接入 Claude Code、Codex、OpenCode、Pi、Cline、DeepSeek、Google Antigravity 等 48 款编码 Agent，沿用你已有的安装、订阅账号与配置；暂不使用的 Agent 可随时关闭而不丢失历史会话。
-- **最多九分屏与 Git Worktree 隔离**：多个会话并行推进，Kettu 可自动为各会话创建和清理独立 Git Worktree，避免改动互相冲突；侧边栏实时标出哪个会话正在运行、哪个在等你拍板、哪个已经完成。
-- **跨 Agent 无缝交接与中途引导**：两轮对话之间可将上下文完整移交另一个 Agent（例如让 Claude Code 编写实现，再交给 Codex 做审查），支持从任意回复分叉（Fork）、运行中消息排队或即时插话。
-- **清晰透明的审批与提问卡片**：修改文件前先看语法高亮 Diff，高风险命令明确标注，按一个键即可允许或拒绝；Agent 的多项提问收纳在同一张结构化选项卡片中逐步作答，执行计划常驻顶栏实时更新。
-
-### 就在会话旁的一体化研发工作台
+### 就在会话旁的一体化工作台
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/workbench-dark.webp">
-    <img src="./assets/workbench-light.webp" width="100%" alt="Kettu 会话旁侧的统一单行胶囊标签栏，集中打开 Artifact 页面、项目文件树、代码 Diff 与 Git 状态">
+    <img src="./assets/workbench-light.webp" width="100%" alt="Kettu 会话旁侧的统一侧边面板，实时预览 Q4 Retention Deck 幻灯片，并与文件树、Git 标签页共享顶栏">
   </picture>
 </p>
 
-- **统一单行侧边面板**：文件树、代码 Diff、Git 分支与检查、每会话独立终端、后台任务面板（Board）、旁路问答（Side Chat）与 Artifacts 全部收纳在会话右侧的一排清爽标签页里，即点即开。
-- **Artifacts 预览、批注与发布**：Agent 生成的网页、文档、幻灯片与画布直接在会话旁实时渲染。你可以圈选元素留言给 Agent、直接动手编辑、导出为 Word 或 PowerPoint，或一键发布到 `kettu.page`（支持仅自己可见、访问码保护或公开访问）。
-- **代码、PDF 与 Office 原生预览**：多标签页阅读和编辑项目源码，直接预览 PDF、Word 与 Excel 文件；对话回复中的 GitHub PR 与 Issue 链接会实时同步最新状态。
-- **内置浏览器、移动设备联调与电脑操控**：Agent 可驱动内置浏览器打开本地服务测试截图，也可直接操控同屏展示的 iOS 模拟器、Android 模拟器、手机真机乃至桌面应用（Computer Use），而你随时可以一键接管。
+- **统一单行侧边面板**：文件树、Diff、Git 状态、每会话终端、任务面板、旁路问答与 Artifacts 全部收纳于右侧一排清爽标签页。
+- **实时 Artifacts 与内置工具**：预览网页、文档、幻灯片、PDF 与 Office 文件，支持圈选批注、导出 Word / PowerPoint 或一键发布到 `kettu.page`；内置浏览器、iOS / Android 设备与桌面操控随时可一键接管。
 
-### 多阶段可视化工作流、跨 Agent 插件市场与额度洞察
+### 工作流与插件市场
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/workflows-dark.webp">
-    <img src="./assets/workflows-light.webp" width="100%" alt="Kettu 可视化工作流流程图：按调研、设计、计划、开发、Codex 交叉代码审查与发布自动推进任务">
-  </picture>
-</p>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/marketplace-dark.webp">
-    <img src="./assets/marketplace-light.webp" width="100%" alt="Kettu Marketplace 插件市场：展示带真实图标的 Linear、飞书/Lark、ntfy、Sentry 官方沙箱插件及 Skills、MCP 服务器与工作流">
-  </picture>
-</p>
-
-- **Workflows 多 Agent 流水线**：按可视化流程图一步步推进调研、设计、计划、开发与异构 Agent 交叉代码审查，在需要人工把关的节点自动停下等你审阅，并在 **总览（Overview）** 页集中掌控全部任务进度。
-- **装一次、所有 Agent 通用的插件体系**：内置 **Marketplace** 汇集运行在独立 WebAssembly 沙箱中的 Kettu 插件（如 Linear、飞书 / Lark 通知、Sentry、ntfy 等）、Skills、工作流以及一键 OAuth 授权连接的 MCP 服务器——安装一次，即可赋能你使用的全部 Agent。
-- **Routines 定时运行与套餐额度圆环**：按时间表自动运行巡检或日报任务；在 **用量（Usage）** 页以紧凑网格与同心圆环实时查看各账号的 5 小时 / 周套餐余量、Token 消耗与费用趋势。
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="./assets/workflows-dark.webp">
+        <img src="./assets/workflows-light.webp" width="100%" alt="Kettu 可视化工作流流程图：按调研、设计、计划、开发、Codex 交叉审查与发布自动推进任务">
+      </picture>
+      <br><br>
+      <b>可视化工作流、定时任务与用量</b><br>
+      用流程图编排异构 Agent 流水线并设人工把关节点；用 <b>Routines</b> 定时巡检，在 <b>Usage</b> 实时查看各账号套餐额度圆环与费用。
+    </td>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="./assets/marketplace-dark.webp">
+        <img src="./assets/marketplace-light.webp" width="100%" alt="Kettu Marketplace 插件市场：展示官方插件、Skills、MCP 服务器与工作流">
+      </picture>
+      <br><br>
+      <b>跨 Agent 插件市场与 Bots</b><br>
+      一次安装沙箱插件（Linear、飞书 / Lark、Sentry、GitHub）、Skills、工作流、一键 OAuth MCP 与聊天频道 <b>Bots</b>，全部 Agent 通用共享。
+    </td>
+  </tr>
+</table>
 
 ### 离开电脑也能随时接力，全程端到端加密
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/mobile-dark.webp">
-    <img src="./assets/mobile-light.webp" width="100%" alt="原生运行在 iOS 与 Android 上的 Kettu：多电脑聚合会话收件箱、会话内代码 Diff 审批与移动端提问卡片">
+    <img src="./assets/mobile-light.webp" width="100%" alt="原生运行在移动端的 Kettu：多电脑聚合收件箱、会话内代码 Diff 审批与结构化提问卡片">
   </picture>
 </p>
 
-- **原生 iOS 与原生 Android 应用**：将名下所有电脑与开发机的会话装进口袋，待你处理的请求自动置顶；支持锁屏通知提醒，随时随地审批命令、回答问题、查阅 Artifacts 或发起新任务。
-- **任意浏览器、局域网直连或 SSH**：打开 [`app.kettu.sh`](https://app.kettu.sh) 无需公网端口或 VPN 即可连回电脑；也支持在同一局域网 / Tailscale / SSH 转发下免账号扫码直连，或在多台电脑的 Kettu 之间互连。
-- **支持私有化自建中继**：团队有内网合规要求或希望完全自主可控？只需一条命令即可在自有服务器上部署开源的 [`kettu-relay`](https://github.com/KettuAI/relay)（单个 Go 程序或 Docker 镜像，同时托管网页版客户端）。
-- **本地优先与隐私保护**：会话、代码、文件与 Agent 凭据始终留在你自己的电脑上，Kettu 不收集任何对话内容或使用行为；所有远程连接均采用端到端加密，无论官方还是自建中继都只转发无法解密的密文。_（下载服务仅记录下载与更新检查的版本、系统、地区和 IP 以统计下载量；如需关闭，可在「设置 › 关于 › 下载来源」切换为「仅 GitHub」。）_
+- **原生移动端与 Web 客户端**：iOS、Android、HarmonyOS 与 [`app.kettu.sh`](https://app.kettu.sh) 随时连回你的电脑，待处理请求置顶，随时审批 Diff、回答提问或发起任务。
+- **局域网、SSH 或自建中继**：局域网 / Tailscale / SSH 免账号扫码直连，或用开源 [`kettu-relay`](https://github.com/KettuAI/relay) 一条命令私有化部署。
+- **本地优先与端到端加密**：代码、会话与凭据始终留在本地、零对话遥测；远程连接与可选工作区配置同步均采用端到端加密。_（下载服务仅记录版本、系统、地区和 IP 用于统计；可在「设置 › 关于 › 下载来源」切为「仅 GitHub」关闭。）_
 
 <a id="支持的-agent"></a>
 
 ## 支持的 Agent
 
-Kettu 通过官方原生 SDK 或专属服务接口深度驱动 Claude Code、Codex、OpenCode、Pi、Cline 与 DeepSeek Harness，并通过 Agent Client Protocol (ACP) 完整支持其余 42 款编码 Agent。
+原生驱动 **Claude Code、Codex、OpenCode、Pi、Cline、DeepSeek Harness 与 ZCode**，并通过 Agent Client Protocol (ACP) 完整支持其余 **42 款**编码 Agent。
 
 <details>
-<summary><b>查看全部 48 款支持的 Agent</b></summary>
+<summary><b>查看全部 49 款支持的 Agent</b></summary>
 
 <br>
 
-|                                                                     |                                                                             |                                                       |                                                                                     |
-| :------------------------------------------------------------------ | :-------------------------------------------------------------------------- | :---------------------------------------------------- | :---------------------------------------------------------------------------------- |
-| [Claude Code](https://github.com/anthropics/claude-code)            | [Codex](https://github.com/openai/codex)                                    | [OpenCode](https://opencode.ai)                       | [Pi](https://pi.dev)                                                                |
-| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | [fast-agent](https://fast-agent.ai)                                         | [Minion Code](https://github.com/femto/minion-code)   | [Auggie CLI](https://github.com/augmentcode/auggie)                                 |
-| [Codebuddy Code](https://www.codebuddy.cn/cli/)                     | [DeepAgents](https://docs.langchain.com/oss/javascript/deepagents/overview) | [DimCode](https://dimagent.cn/)                       | [Dirac](https://dirac.run)                                                          |
-| [GLM Agent](https://github.com/stefandevo/glm-acp-agent)            | [Nova](https://www.compassap.ai/portfolio/nova.html)                        | [Qoder CLI](https://qoder.com)                        | [siGit Code](https://github.com/getsigit/sigit)                                     |
-| [Agoragentic](https://agoragentic.com)                              | [Autohand Code](https://www.autohand.ai/cli/)                               | [Cursor](https://cursor.com/docs/cli/acp)             | [Kimi Code CLI](https://moonshotai.github.io/kimi-cli/)                             |
-| [Amp](https://ampcode.com)                                          | [goose](https://block.github.io/goose/)                                     | [Kilo Code](https://kilo.ai)                          | [Gemini CLI](https://github.com/google-gemini/gemini-cli)                           |
-| [GitHub Copilot](https://github.com/github/copilot-cli)             | [Qwen Code](https://github.com/QwenLM/qwen-code)                            | [Grok](https://x.ai/cli)                              | [Cline](https://cline.bot/cli)                                                      |
-| [Factory Droid](https://factory.ai/product/cli)                     | [OMP (Oh My Pi)](https://omp.sh)                                            | [Hermes Agent](https://hermes-agent.nousresearch.com) | [Muse Code](https://dev.meta.ai)                                                    |
-| [CodeWhale](https://codewhale.net)                                  | [Bob](https://bob.ibm.com)                                                  | [MiniMax Code](https://agent.minimax.io)              | [Harn](https://harnlang.com)                                                        |
-| [Kimchi](https://kimchi.dev)                                        | [Google Antigravity](https://antigravity.google)                            | [Devin](https://docs.devin.ai/cli)                    | [Cortex Code](https://docs.snowflake.com/en/user-guide/cortex-code/cortex-code-cli) |
-| [Corust Agent](https://corust.ai)                                   | [crow-cli](https://github.com/crow-cli/crow-cli)                            | [Junie](https://junie.jetbrains.com)                  | [Mistral Vibe](https://github.com/mistralai/mistral-vibe)                           |
-| [Poolside](https://poolside.ai)                                     | [Stakpak](https://stakpak.dev)                                              | [VT Code](https://github.com/vinhnx/VTCode)           | [Qoder CN](https://qoder.cn)                                                        |
+|                                                                     |                                                                             |                                                           |                                                                                     |
+| :------------------------------------------------------------------ | :-------------------------------------------------------------------------- | :-------------------------------------------------------- | :---------------------------------------------------------------------------------- |
+| [Claude Code](https://github.com/anthropics/claude-code)            | [Codex](https://github.com/openai/codex)                                    | [OpenCode](https://opencode.ai)                           | [Pi](https://pi.dev)                                                                |
+| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | [ZCode](https://github.com/zai-org/ZCode)                                   | [Cline](https://cline.bot/cli)                            | [Google Antigravity](https://antigravity.google)                                    |
+| [Cursor](https://cursor.com/docs/cli/acp)                           | [Gemini CLI](https://github.com/google-gemini/gemini-cli)                   | [GitHub Copilot](https://github.com/github/copilot-cli)   | [Amp](https://ampcode.com)                                                          |
+| [Kimi Code CLI](https://moonshotai.github.io/kimi-cli/)             | [Qwen Code](https://github.com/QwenLM/qwen-code)                            | [Grok](https://x.ai/cli)                                  | [MiniMax Code](https://agent.minimax.io)                                            |
+| [GLM Agent](https://github.com/stefandevo/glm-acp-agent)            | [Qoder CLI](https://qoder.com)                                              | [Qoder CN](https://qoder.cn)                              | [Codebuddy Code](https://www.codebuddy.cn/cli/)                                     |
+| [Factory Droid](https://factory.ai/product/cli)                     | [Devin](https://docs.devin.ai/cli)                                          | [Auggie CLI](https://github.com/augmentcode/auggie)       | [Kilo Code](https://kilo.ai)                                                        |
+| [goose](https://block.github.io/goose/)                             | [Junie](https://junie.jetbrains.com)                                        | [Mistral Vibe](https://github.com/mistralai/mistral-vibe) | [Cortex Code](https://docs.snowflake.com/en/user-guide/cortex-code/cortex-code-cli) |
+| [OMP (Oh My Pi)](https://omp.sh)                                    | [Hermes Agent](https://hermes-agent.nousresearch.com)                       | [Muse Code](https://dev.meta.ai)                          | [Bob](https://bob.ibm.com)                                                          |
+| [fast-agent](https://fast-agent.ai)                                 | [DeepAgents](https://docs.langchain.com/oss/javascript/deepagents/overview) | [Minion Code](https://github.com/femto/minion-code)       | [Autohand Code](https://www.autohand.ai/cli/)                                       |
+| [Agoragentic](https://agoragentic.com)                              | [CodeWhale](https://codewhale.net)                                          | [Corust Agent](https://corust.ai)                         | [crow-cli](https://github.com/crow-cli/crow-cli)                                    |
+| [DimCode](https://dimagent.cn/)                                     | [Dirac](https://dirac.run)                                                  | [Harn](https://harnlang.com)                              | [Kimchi](https://kimchi.dev)                                                        |
+| [Nova](https://www.compassap.ai/portfolio/nova.html)                | [Poolside](https://poolside.ai)                                             | [siGit Code](https://github.com/getsigit/sigit)           | [Stakpak](https://stakpak.dev)                                                      |
+| [VT Code](https://github.com/vinhnx/VTCode)                         |                                                                             |                                                           |                                                                                     |
 
 </details>
 
@@ -195,7 +189,7 @@ Kettu 通过官方原生 SDK 或专属服务接口深度驱动 Claude Code、Cod
 | [**KettuAI/Kettu**](https://github.com/KettuAI/Kettu)         | 桌面工作台（macOS、Windows、Linux）、服务端无头 Daemon 与 Web 客户端 |
 | [**KettuAI/ios**](https://github.com/KettuAI/ios)             | 原生 SwiftUI iPhone & iPad 应用（iOS 18+）                           |
 | [**KettuAI/android**](https://github.com/KettuAI/android)     | 原生 Kotlin & Jetpack Compose Android 应用（Android 8.0+）           |
-| [**KettuAI/harmonyos**](https://github.com/KettuAI/harmonyos) | 社区共建纯血鸿蒙原生 ArkTS & ArkUI 应用（HarmonyOS NEXT）            |
+| [**KettuAI/harmonyos**](https://github.com/KettuAI/harmonyos) | 社区共建原生 ArkTS & ArkUI 应用（HarmonyOS NEXT，API 23+）           |
 | [**KettuAI/relay**](https://github.com/KettuAI/relay)         | 轻量级 Go 自建中继服务（`kettu-relay`），用于端到端加密远程连接      |
 | [**KettuAI/plugins**](https://github.com/KettuAI/plugins)     | 发布于 Kettu Marketplace（`@kettu-labs`）的官方沙箱插件源码          |
 | [**KettuAI/workflows**](https://github.com/KettuAI/workflows) | 发布于 Kettu Marketplace 的官方多 Agent 工作流模板                   |
@@ -216,123 +210,208 @@ Kettu 通过官方原生 SDK 或专属服务接口深度驱动 Claude Code、Cod
   <a href="https://github.com/Ne1ther" title="@Ne1ther"><img src="https://avatars.githubusercontent.com/u/62560461?v=4&amp;s=96" width="48" height="48" alt="@Ne1ther"></a>
   <a href="https://github.com/matrixc7" title="@matrixc7"><img src="https://avatars.githubusercontent.com/u/65941302?v=4&amp;s=96" width="48" height="48" alt="@matrixc7"></a>
   <a href="https://github.com/uzxz" title="@uzxz"><img src="https://avatars.githubusercontent.com/u/37916737?v=4&amp;s=96" width="48" height="48" alt="@uzxz"></a>
+  <a href="https://github.com/Elliotwu-7" title="@Elliotwu-7"><img src="https://avatars.githubusercontent.com/u/112760141?v=4&amp;s=96" width="48" height="48" alt="@Elliotwu-7"></a>
+  <a href="https://github.com/novcky" title="@novcky"><img src="https://avatars.githubusercontent.com/u/3379345?v=4&amp;s=96" width="48" height="48" alt="@novcky"></a>
   <a href="https://github.com/akatsukiro" title="@akatsukiro"><img src="https://avatars.githubusercontent.com/u/69096852?v=4&amp;s=96" width="48" height="48" alt="@akatsukiro"></a>
   <a href="https://github.com/kinhangliew-debug" title="@kinhangliew-debug"><img src="https://avatars.githubusercontent.com/u/278300695?v=4&amp;s=96" width="48" height="48" alt="@kinhangliew-debug"></a>
   <a href="https://github.com/jintongxu" title="@jintongxu"><img src="https://avatars.githubusercontent.com/u/103946808?v=4&amp;s=96" width="48" height="48" alt="@jintongxu"></a>
-  <a href="https://github.com/4xian" title="@4xian"><img src="https://avatars.githubusercontent.com/u/31609500?v=4&amp;s=96" width="48" height="48" alt="@4xian"></a>
   <a href="https://github.com/hsjgsjs" title="@hsjgsjs"><img src="https://avatars.githubusercontent.com/u/79089421?v=4&amp;s=96" width="48" height="48" alt="@hsjgsjs"></a>
+  <a href="https://github.com/4xian" title="@4xian"><img src="https://avatars.githubusercontent.com/u/31609500?v=4&amp;s=96" width="48" height="48" alt="@4xian"></a>
+  <a href="https://github.com/deepfry666" title="@deepfry666"><img src="https://avatars.githubusercontent.com/u/70996072?v=4&amp;s=96" width="48" height="48" alt="@deepfry666"></a>
   <a href="https://github.com/ShaoClean" title="@ShaoClean"><img src="https://avatars.githubusercontent.com/u/98806795?v=4&amp;s=96" width="48" height="48" alt="@ShaoClean"></a>
-  <a href="https://github.com/novcky" title="@novcky"><img src="https://avatars.githubusercontent.com/u/3379345?v=4&amp;s=96" width="48" height="48" alt="@novcky"></a>
+  <a href="https://github.com/yepyeel" title="@yepyeel"><img src="https://avatars.githubusercontent.com/u/46668343?v=4&amp;s=96" width="48" height="48" alt="@yepyeel"></a>
+  <a href="https://github.com/KevinXC5" title="@KevinXC5"><img src="https://avatars.githubusercontent.com/u/27657061?v=4&amp;s=96" width="48" height="48" alt="@KevinXC5"></a>
+  <a href="https://github.com/isleep-59" title="@isleep-59"><img src="https://avatars.githubusercontent.com/u/105900355?v=4&amp;s=96" width="48" height="48" alt="@isleep-59"></a>
+  <a href="https://github.com/Luckyfengfeng" title="@Luckyfengfeng"><img src="https://avatars.githubusercontent.com/u/48051030?v=4&amp;s=96" width="48" height="48" alt="@Luckyfengfeng"></a>
+  <a href="https://github.com/echogyf" title="@echogyf"><img src="https://avatars.githubusercontent.com/u/64719947?v=4&amp;s=96" width="48" height="48" alt="@echogyf"></a>
   <a href="https://github.com/isyuah" title="@isyuah"><img src="https://avatars.githubusercontent.com/u/75621475?v=4&amp;s=96" width="48" height="48" alt="@isyuah"></a>
-  <a href="https://github.com/Elliotwu-7" title="@Elliotwu-7"><img src="https://avatars.githubusercontent.com/u/112760141?v=4&amp;s=96" width="48" height="48" alt="@Elliotwu-7"></a>
+  <a href="https://github.com/GaryLee271" title="@GaryLee271"><img src="https://avatars.githubusercontent.com/u/24451501?v=4&amp;s=96" width="48" height="48" alt="@GaryLee271"></a>
   <a href="https://github.com/liuchaowei666" title="@liuchaowei666"><img src="https://avatars.githubusercontent.com/u/50174024?v=4&amp;s=96" width="48" height="48" alt="@liuchaowei666"></a>
   <a href="https://github.com/urzeye" title="@urzeye"><img src="https://avatars.githubusercontent.com/u/20869204?v=4&amp;s=96" width="48" height="48" alt="@urzeye"></a>
-  <a href="https://github.com/Luckyfengfeng" title="@Luckyfengfeng"><img src="https://avatars.githubusercontent.com/u/48051030?v=4&amp;s=96" width="48" height="48" alt="@Luckyfengfeng"></a>
-  <a href="https://github.com/TinyTigerPan" title="@TinyTigerPan"><img src="https://avatars.githubusercontent.com/u/32625100?v=4&amp;s=96" width="48" height="48" alt="@TinyTigerPan"></a>
-  <a href="https://github.com/KevinXC5" title="@KevinXC5"><img src="https://avatars.githubusercontent.com/u/27657061?v=4&amp;s=96" width="48" height="48" alt="@KevinXC5"></a>
-  <a href="https://github.com/Michael-yeichen" title="@Michael-yeichen"><img src="https://avatars.githubusercontent.com/u/54233943?v=4&amp;s=96" width="48" height="48" alt="@Michael-yeichen"></a>
-  <a href="https://github.com/Leochens" title="@Leochens"><img src="https://avatars.githubusercontent.com/u/30434852?v=4&amp;s=96" width="48" height="48" alt="@Leochens"></a>
-  <a href="https://github.com/echogyf" title="@echogyf"><img src="https://avatars.githubusercontent.com/u/64719947?v=4&amp;s=96" width="48" height="48" alt="@echogyf"></a>
-  <a href="https://github.com/Frank-whw" title="@Frank-whw"><img src="https://avatars.githubusercontent.com/u/145589197?v=4&amp;s=96" width="48" height="48" alt="@Frank-whw"></a>
-  <a href="https://github.com/isleep-59" title="@isleep-59"><img src="https://avatars.githubusercontent.com/u/105900355?v=4&amp;s=96" width="48" height="48" alt="@isleep-59"></a>
+  <a href="https://github.com/SghSean" title="@SghSean"><img src="https://avatars.githubusercontent.com/u/52789933?v=4&amp;s=96" width="48" height="48" alt="@SghSean"></a>
+  <a href="https://github.com/anzhiyu-c" title="@anzhiyu-c"><img src="https://avatars.githubusercontent.com/u/73864136?v=4&amp;s=96" width="48" height="48" alt="@anzhiyu-c"></a>
+  <a href="https://github.com/SuperCC25513" title="@SuperCC25513"><img src="https://avatars.githubusercontent.com/u/57086694?v=4&amp;s=96" width="48" height="48" alt="@SuperCC25513"></a>
   <a href="https://github.com/mikezhuo1022" title="@mikezhuo1022"><img src="https://avatars.githubusercontent.com/u/25361510?v=4&amp;s=96" width="48" height="48" alt="@mikezhuo1022"></a>
-  <a href="https://github.com/bigapuyo98-crypto" title="@bigapuyo98-crypto"><img src="https://avatars.githubusercontent.com/u/246049112?v=4&amp;s=96" width="48" height="48" alt="@bigapuyo98-crypto"></a>
-  <a href="https://github.com/0xmatrix-io" title="@0xmatrix-io"><img src="https://avatars.githubusercontent.com/u/210509820?v=4&amp;s=96" width="48" height="48" alt="@0xmatrix-io"></a>
-  <a href="https://github.com/kcyu1010" title="@kcyu1010"><img src="https://avatars.githubusercontent.com/u/61038643?v=4&amp;s=96" width="48" height="48" alt="@kcyu1010"></a>
-  <a href="https://github.com/maysilence" title="@maysilence"><img src="https://avatars.githubusercontent.com/u/16949593?v=4&amp;s=96" width="48" height="48" alt="@maysilence"></a>
-  <a href="https://github.com/NKUlpj" title="@NKUlpj"><img src="https://avatars.githubusercontent.com/u/33405631?v=4&amp;s=96" width="48" height="48" alt="@NKUlpj"></a>
+  <a href="https://github.com/TinyTigerPan" title="@TinyTigerPan"><img src="https://avatars.githubusercontent.com/u/32625100?v=4&amp;s=96" width="48" height="48" alt="@TinyTigerPan"></a>
   <a href="https://github.com/xhbs" title="@xhbs"><img src="https://avatars.githubusercontent.com/u/46599615?v=4&amp;s=96" width="48" height="48" alt="@xhbs"></a>
-  <a href="https://github.com/xiaoyou222" title="@xiaoyou222"><img src="https://avatars.githubusercontent.com/u/13612796?v=4&amp;s=96" width="48" height="48" alt="@xiaoyou222"></a>
+  <a href="https://github.com/PowerDi" title="@PowerDi"><img src="https://avatars.githubusercontent.com/u/15917030?v=4&amp;s=96" width="48" height="48" alt="@PowerDi"></a>
+  <a href="https://github.com/0xlic" title="@0xlic"><img src="https://avatars.githubusercontent.com/u/19141867?v=4&amp;s=96" width="48" height="48" alt="@0xlic"></a>
+  <a href="https://github.com/Michael-yeichen" title="@Michael-yeichen"><img src="https://avatars.githubusercontent.com/u/54233943?v=4&amp;s=96" width="48" height="48" alt="@Michael-yeichen"></a>
+  <a href="https://github.com/bigapuyo98-crypto" title="@bigapuyo98-crypto"><img src="https://avatars.githubusercontent.com/u/246049112?v=4&amp;s=96" width="48" height="48" alt="@bigapuyo98-crypto"></a>
   <a href="https://github.com/EthanMYX" title="@EthanMYX"><img src="https://avatars.githubusercontent.com/u/55939705?v=4&amp;s=96" width="48" height="48" alt="@EthanMYX"></a>
   <a href="https://github.com/kajhsdr" title="@kajhsdr"><img src="https://avatars.githubusercontent.com/u/15523469?v=4&amp;s=96" width="48" height="48" alt="@kajhsdr"></a>
-  <a href="https://github.com/gaoao-3" title="@gaoao-3"><img src="https://avatars.githubusercontent.com/u/140887777?v=4&amp;s=96" width="48" height="48" alt="@gaoao-3"></a>
+  <a href="https://github.com/maysilence" title="@maysilence"><img src="https://avatars.githubusercontent.com/u/16949593?v=4&amp;s=96" width="48" height="48" alt="@maysilence"></a>
+  <a href="https://github.com/scutken" title="@scutken"><img src="https://avatars.githubusercontent.com/u/38615478?v=4&amp;s=96" width="48" height="48" alt="@scutken"></a>
+  <a href="https://github.com/Leochens" title="@Leochens"><img src="https://avatars.githubusercontent.com/u/30434852?v=4&amp;s=96" width="48" height="48" alt="@Leochens"></a>
+  <a href="https://github.com/nianlee-official" title="@nianlee-official"><img src="https://avatars.githubusercontent.com/u/98574014?v=4&amp;s=96" width="48" height="48" alt="@nianlee-official"></a>
+  <a href="https://github.com/Frank-whw" title="@Frank-whw"><img src="https://avatars.githubusercontent.com/u/145589197?v=4&amp;s=96" width="48" height="48" alt="@Frank-whw"></a>
+  <a href="https://github.com/Oct1AtJoe" title="@Oct1AtJoe"><img src="https://avatars.githubusercontent.com/u/140482860?v=4&amp;s=96" width="48" height="48" alt="@Oct1AtJoe"></a>
+  <a href="https://github.com/0xmatrix-io" title="@0xmatrix-io"><img src="https://avatars.githubusercontent.com/u/210509820?v=4&amp;s=96" width="48" height="48" alt="@0xmatrix-io"></a>
+  <a href="https://github.com/BOBO1105" title="@BOBO1105"><img src="https://avatars.githubusercontent.com/u/54705716?v=4&amp;s=96" width="48" height="48" alt="@BOBO1105"></a>
+  <a href="https://github.com/caqingtgas" title="@caqingtgas"><img src="https://avatars.githubusercontent.com/u/124357396?v=4&amp;s=96" width="48" height="48" alt="@caqingtgas"></a>
+  <a href="https://github.com/kcyu1010" title="@kcyu1010"><img src="https://avatars.githubusercontent.com/u/61038643?v=4&amp;s=96" width="48" height="48" alt="@kcyu1010"></a>
+  <a href="https://github.com/NKUlpj" title="@NKUlpj"><img src="https://avatars.githubusercontent.com/u/33405631?v=4&amp;s=96" width="48" height="48" alt="@NKUlpj"></a>
+  <a href="https://github.com/xiaoyou222" title="@xiaoyou222"><img src="https://avatars.githubusercontent.com/u/13612796?v=4&amp;s=96" width="48" height="48" alt="@xiaoyou222"></a>
+  <a href="https://github.com/mjnhmd" title="@mjnhmd"><img src="https://avatars.githubusercontent.com/u/17866590?v=4&amp;s=96" width="48" height="48" alt="@mjnhmd"></a>
+  <a href="https://github.com/yihan-shen" title="@yihan-shen"><img src="https://avatars.githubusercontent.com/u/201600711?v=4&amp;s=96" width="48" height="48" alt="@yihan-shen"></a>
   <a href="https://github.com/sunCloud998" title="@sunCloud998"><img src="https://avatars.githubusercontent.com/u/9360490?v=4&amp;s=96" width="48" height="48" alt="@sunCloud998"></a>
-  <a href="https://github.com/PowerDi" title="@PowerDi"><img src="https://avatars.githubusercontent.com/u/15917030?v=4&amp;s=96" width="48" height="48" alt="@PowerDi"></a>
-  <a href="https://github.com/jkoe86710" title="@jkoe86710"><img src="https://avatars.githubusercontent.com/u/64240991?v=4&amp;s=96" width="48" height="48" alt="@jkoe86710"></a>
-  <a href="https://github.com/javalover123" title="@javalover123"><img src="https://avatars.githubusercontent.com/u/9191388?v=4&amp;s=96" width="48" height="48" alt="@javalover123"></a>
-  <a href="https://github.com/Az0809" title="@Az0809"><img src="https://avatars.githubusercontent.com/u/108621454?v=4&amp;s=96" width="48" height="48" alt="@Az0809"></a>
+  <a href="https://github.com/why-miss" title="@why-miss"><img src="https://avatars.githubusercontent.com/u/143689458?v=4&amp;s=96" width="48" height="48" alt="@why-miss"></a>
+  <a href="https://github.com/boitar" title="@boitar"><img src="https://avatars.githubusercontent.com/u/49229338?v=4&amp;s=96" width="48" height="48" alt="@boitar"></a>
+  <a href="https://github.com/gaoao-3" title="@gaoao-3"><img src="https://avatars.githubusercontent.com/u/140887777?v=4&amp;s=96" width="48" height="48" alt="@gaoao-3"></a>
+  <a href="https://github.com/MoForgt" title="@MoForgt"><img src="https://avatars.githubusercontent.com/u/115863677?v=4&amp;s=96" width="48" height="48" alt="@MoForgt"></a>
+  <a href="https://github.com/ceozero" title="@ceozero"><img src="https://avatars.githubusercontent.com/u/22513657?v=4&amp;s=96" width="48" height="48" alt="@ceozero"></a>
+  <a href="https://github.com/wxyhgk" title="@wxyhgk"><img src="https://avatars.githubusercontent.com/u/37659181?v=4&amp;s=96" width="48" height="48" alt="@wxyhgk"></a>
+  <a href="https://github.com/v1rtuous3zzZ" title="@v1rtuous3zzZ"><img src="https://avatars.githubusercontent.com/u/207826615?v=4&amp;s=96" width="48" height="48" alt="@v1rtuous3zzZ"></a>
   <a href="https://github.com/chiamsun" title="@chiamsun"><img src="https://avatars.githubusercontent.com/u/77107215?v=4&amp;s=96" width="48" height="48" alt="@chiamsun"></a>
+  <a href="https://github.com/jhs1873" title="@jhs1873"><img src="https://avatars.githubusercontent.com/u/11732611?v=4&amp;s=96" width="48" height="48" alt="@jhs1873"></a>
+  <a href="https://github.com/jkoe86710" title="@jkoe86710"><img src="https://avatars.githubusercontent.com/u/64240991?v=4&amp;s=96" width="48" height="48" alt="@jkoe86710"></a>
+  <a href="https://github.com/Seed680" title="@Seed680"><img src="https://avatars.githubusercontent.com/u/10334189?v=4&amp;s=96" width="48" height="48" alt="@Seed680"></a>
+  <a href="https://github.com/Zinc-ion" title="@Zinc-ion"><img src="https://avatars.githubusercontent.com/u/96803357?v=4&amp;s=96" width="48" height="48" alt="@Zinc-ion"></a>
+  <a href="https://github.com/javalover123" title="@javalover123"><img src="https://avatars.githubusercontent.com/u/9191388?v=4&amp;s=96" width="48" height="48" alt="@javalover123"></a>
+  <a href="https://github.com/TerrySiu98" title="@TerrySiu98"><img src="https://avatars.githubusercontent.com/u/126069380?v=4&amp;s=96" width="48" height="48" alt="@TerrySiu98"></a>
+  <a href="https://github.com/Vindia9" title="@Vindia9"><img src="https://avatars.githubusercontent.com/u/9072630?v=4&amp;s=96" width="48" height="48" alt="@Vindia9"></a>
+  <a href="https://github.com/capton586" title="@capton586"><img src="https://avatars.githubusercontent.com/u/35288356?v=4&amp;s=96" width="48" height="48" alt="@capton586"></a>
+  <a href="https://github.com/Az0809" title="@Az0809"><img src="https://avatars.githubusercontent.com/u/108621454?v=4&amp;s=96" width="48" height="48" alt="@Az0809"></a>
+  <a href="https://github.com/chaofanx" title="@chaofanx"><img src="https://avatars.githubusercontent.com/u/60053994?v=4&amp;s=96" width="48" height="48" alt="@chaofanx"></a>
   <a href="https://github.com/Elijah-s" title="@Elijah-s"><img src="https://avatars.githubusercontent.com/u/37809294?v=4&amp;s=96" width="48" height="48" alt="@Elijah-s"></a>
   <a href="https://github.com/hanpiye" title="@hanpiye"><img src="https://avatars.githubusercontent.com/u/65448147?v=4&amp;s=96" width="48" height="48" alt="@hanpiye"></a>
+  <a href="https://github.com/kasuha07" title="@kasuha07"><img src="https://avatars.githubusercontent.com/u/95362537?v=4&amp;s=96" width="48" height="48" alt="@kasuha07"></a>
   <a href="https://github.com/kinhangliew" title="@kinhangliew"><img src="https://avatars.githubusercontent.com/u/51354130?v=4&amp;s=96" width="48" height="48" alt="@kinhangliew"></a>
+  <a href="https://github.com/OceanLcJ" title="@OceanLcJ"><img src="https://avatars.githubusercontent.com/u/78355727?v=4&amp;s=96" width="48" height="48" alt="@OceanLcJ"></a>
   <a href="https://github.com/pipixia0603" title="@pipixia0603"><img src="https://avatars.githubusercontent.com/u/35631481?v=4&amp;s=96" width="48" height="48" alt="@pipixia0603"></a>
   <a href="https://github.com/wddclass" title="@wddclass"><img src="https://avatars.githubusercontent.com/u/10113276?v=4&amp;s=96" width="48" height="48" alt="@wddclass"></a>
-  <a href="https://github.com/jhs1873" title="@jhs1873"><img src="https://avatars.githubusercontent.com/u/11732611?v=4&amp;s=96" width="48" height="48" alt="@jhs1873"></a>
-  <a href="https://github.com/Seed680" title="@Seed680"><img src="https://avatars.githubusercontent.com/u/10334189?v=4&amp;s=96" width="48" height="48" alt="@Seed680"></a>
+  <a href="https://github.com/willow-god" title="@willow-god"><img src="https://avatars.githubusercontent.com/u/93815242?v=4&amp;s=96" width="48" height="48" alt="@willow-god"></a>
+  <a href="https://github.com/AceCandy" title="@AceCandy"><img src="https://avatars.githubusercontent.com/u/6278583?v=4&amp;s=96" width="48" height="48" alt="@AceCandy"></a>
   <a href="https://github.com/zenlingwong" title="@zenlingwong"><img src="https://avatars.githubusercontent.com/u/332372334?v=4&amp;s=96" width="48" height="48" alt="@zenlingwong"></a>
+  <a href="https://github.com/wgytcdx" title="@wgytcdx"><img src="https://avatars.githubusercontent.com/u/22367355?v=4&amp;s=96" width="48" height="48" alt="@wgytcdx"></a>
+  <a href="https://github.com/edisonluc" title="@edisonluc"><img src="https://avatars.githubusercontent.com/u/46243214?v=4&amp;s=96" width="48" height="48" alt="@edisonluc"></a>
+  <a href="https://github.com/huakaibanxia8" title="@huakaibanxia8"><img src="https://avatars.githubusercontent.com/u/280303949?v=4&amp;s=96" width="48" height="48" alt="@huakaibanxia8"></a>
   <a href="https://github.com/KirishimaRin" title="@KirishimaRin"><img src="https://avatars.githubusercontent.com/u/68804229?v=4&amp;s=96" width="48" height="48" alt="@KirishimaRin"></a>
+  <a href="https://github.com/XideaDev" title="@XideaDev"><img src="https://avatars.githubusercontent.com/u/184178491?v=4&amp;s=96" width="48" height="48" alt="@XideaDev"></a>
+  <a href="https://github.com/ykrank" title="@ykrank"><img src="https://avatars.githubusercontent.com/u/6565673?v=4&amp;s=96" width="48" height="48" alt="@ykrank"></a>
   <a href="https://github.com/abarto666" title="@abarto666"><img src="https://avatars.githubusercontent.com/u/275587408?v=4&amp;s=96" width="48" height="48" alt="@abarto666"></a>
   <a href="https://github.com/admzem" title="@admzem"><img src="https://avatars.githubusercontent.com/u/251426146?v=4&amp;s=96" width="48" height="48" alt="@admzem"></a>
   <a href="https://github.com/AlkaidSTART" title="@AlkaidSTART"><img src="https://avatars.githubusercontent.com/u/187945480?v=4&amp;s=96" width="48" height="48" alt="@AlkaidSTART"></a>
-  <a href="https://github.com/caqingtgas" title="@caqingtgas"><img src="https://avatars.githubusercontent.com/u/124357396?v=4&amp;s=96" width="48" height="48" alt="@caqingtgas"></a>
-  <a href="https://github.com/huakaibanxia8" title="@huakaibanxia8"><img src="https://avatars.githubusercontent.com/u/280303949?v=4&amp;s=96" width="48" height="48" alt="@huakaibanxia8"></a>
-  <a href="https://github.com/kasuha07" title="@kasuha07"><img src="https://avatars.githubusercontent.com/u/95362537?v=4&amp;s=96" width="48" height="48" alt="@kasuha07"></a>
-  <a href="https://github.com/RainGoal" title="@RainGoal"><img src="https://avatars.githubusercontent.com/u/60003677?v=4&amp;s=96" width="48" height="48" alt="@RainGoal"></a>
-  <a href="https://github.com/w-bytes" title="@w-bytes"><img src="https://avatars.githubusercontent.com/u/85439665?v=4&amp;s=96" width="48" height="48" alt="@w-bytes"></a>
-  <a href="https://github.com/why-miss" title="@why-miss"><img src="https://avatars.githubusercontent.com/u/143689458?v=4&amp;s=96" width="48" height="48" alt="@why-miss"></a>
-  <a href="https://github.com/boitar" title="@boitar"><img src="https://avatars.githubusercontent.com/u/49229338?v=4&amp;s=96" width="48" height="48" alt="@boitar"></a>
-  <a href="https://github.com/Xicrosoft" title="@Xicrosoft"><img src="https://avatars.githubusercontent.com/u/90536984?v=4&amp;s=96" width="48" height="48" alt="@Xicrosoft"></a>
-  <a href="https://github.com/Zinc-ion" title="@Zinc-ion"><img src="https://avatars.githubusercontent.com/u/96803357?v=4&amp;s=96" width="48" height="48" alt="@Zinc-ion"></a>
-  <a href="https://github.com/chaofanx" title="@chaofanx"><img src="https://avatars.githubusercontent.com/u/60053994?v=4&amp;s=96" width="48" height="48" alt="@chaofanx"></a>
-  <a href="https://github.com/lan134342" title="@lan134342"><img src="https://avatars.githubusercontent.com/u/155812105?v=4&amp;s=96" width="48" height="48" alt="@lan134342"></a>
   <a href="https://github.com/oDaiSuno" title="@oDaiSuno"><img src="https://avatars.githubusercontent.com/u/157346420?v=4&amp;s=96" width="48" height="48" alt="@oDaiSuno"></a>
-  <a href="https://github.com/willow-god" title="@willow-god"><img src="https://avatars.githubusercontent.com/u/93815242?v=4&amp;s=96" width="48" height="48" alt="@willow-god"></a>
+  <a href="https://github.com/PPKunOfficial" title="@PPKunOfficial"><img src="https://avatars.githubusercontent.com/u/40565728?v=4&amp;s=96" width="48" height="48" alt="@PPKunOfficial"></a>
+  <a href="https://github.com/RainGoal" title="@RainGoal"><img src="https://avatars.githubusercontent.com/u/60003677?v=4&amp;s=96" width="48" height="48" alt="@RainGoal"></a>
+  <a href="https://github.com/Sixus" title="@Sixus"><img src="https://avatars.githubusercontent.com/u/15783503?v=4&amp;s=96" width="48" height="48" alt="@Sixus"></a>
+  <a href="https://github.com/StreamMao" title="@StreamMao"><img src="https://avatars.githubusercontent.com/u/35943954?v=4&amp;s=96" width="48" height="48" alt="@StreamMao"></a>
+  <a href="https://github.com/w-bytes" title="@w-bytes"><img src="https://avatars.githubusercontent.com/u/85439665?v=4&amp;s=96" width="48" height="48" alt="@w-bytes"></a>
   <a href="https://github.com/wjhere2024" title="@wjhere2024"><img src="https://avatars.githubusercontent.com/u/157949732?v=4&amp;s=96" width="48" height="48" alt="@wjhere2024"></a>
-  <a href="https://github.com/XideaDev" title="@XideaDev"><img src="https://avatars.githubusercontent.com/u/184178491?v=4&amp;s=96" width="48" height="48" alt="@XideaDev"></a>
-  <a href="https://github.com/MoForgt" title="@MoForgt"><img src="https://avatars.githubusercontent.com/u/115863677?v=4&amp;s=96" width="48" height="48" alt="@MoForgt"></a>
-  <a href="https://github.com/BOBO1105" title="@BOBO1105"><img src="https://avatars.githubusercontent.com/u/54705716?v=4&amp;s=96" width="48" height="48" alt="@BOBO1105"></a>
-  <a href="https://github.com/ceozero" title="@ceozero"><img src="https://avatars.githubusercontent.com/u/22513657?v=4&amp;s=96" width="48" height="48" alt="@ceozero"></a>
+  <a href="https://github.com/Wwwinner" title="@Wwwinner"><img src="https://avatars.githubusercontent.com/u/32580813?v=4&amp;s=96" width="48" height="48" alt="@Wwwinner"></a>
+  <a href="https://github.com/Xicrosoft" title="@Xicrosoft"><img src="https://avatars.githubusercontent.com/u/90536984?v=4&amp;s=96" width="48" height="48" alt="@Xicrosoft"></a>
+  <a href="https://github.com/xing-skyline" title="@xing-skyline"><img src="https://avatars.githubusercontent.com/u/38876141?v=4&amp;s=96" width="48" height="48" alt="@xing-skyline"></a>
+  <a href="https://github.com/yuukana1" title="@yuukana1"><img src="https://avatars.githubusercontent.com/u/70445143?v=4&amp;s=96" width="48" height="48" alt="@yuukana1"></a>
+  <a href="https://github.com/yreidev" title="@yreidev"><img src="https://avatars.githubusercontent.com/u/54203072?v=4&amp;s=96" width="48" height="48" alt="@yreidev"></a>
+  <a href="https://github.com/ji233-Sun" title="@ji233-Sun"><img src="https://avatars.githubusercontent.com/u/178685169?v=4&amp;s=96" width="48" height="48" alt="@ji233-Sun"></a>
+  <a href="https://github.com/keleus" title="@keleus"><img src="https://avatars.githubusercontent.com/u/38204020?v=4&amp;s=96" width="48" height="48" alt="@keleus"></a>
+  <a href="https://github.com/acm-py" title="@acm-py"><img src="https://avatars.githubusercontent.com/u/44019185?v=4&amp;s=96" width="48" height="48" alt="@acm-py"></a>
+  <a href="https://github.com/CrazyFigure" title="@CrazyFigure"><img src="https://avatars.githubusercontent.com/u/102232448?v=4&amp;s=96" width="48" height="48" alt="@CrazyFigure"></a>
+  <a href="https://github.com/cyl-ly" title="@cyl-ly"><img src="https://avatars.githubusercontent.com/u/99932923?v=4&amp;s=96" width="48" height="48" alt="@cyl-ly"></a>
+  <a href="https://github.com/dongkeren0501-glitch" title="@dongkeren0501-glitch"><img src="https://avatars.githubusercontent.com/u/234368165?v=4&amp;s=96" width="48" height="48" alt="@dongkeren0501-glitch"></a>
+  <a href="https://github.com/lan134342" title="@lan134342"><img src="https://avatars.githubusercontent.com/u/155812105?v=4&amp;s=96" width="48" height="48" alt="@lan134342"></a>
+  <a href="https://github.com/love8868" title="@love8868"><img src="https://avatars.githubusercontent.com/u/271185080?v=4&amp;s=96" width="48" height="48" alt="@love8868"></a>
+  <a href="https://github.com/numens" title="@numens"><img src="https://avatars.githubusercontent.com/u/13229304?v=4&amp;s=96" width="48" height="48" alt="@numens"></a>
+  <a href="https://github.com/ShawEw" title="@ShawEw"><img src="https://avatars.githubusercontent.com/u/27984290?v=4&amp;s=96" width="48" height="48" alt="@ShawEw"></a>
+  <a href="https://github.com/why680" title="@why680"><img src="https://avatars.githubusercontent.com/u/305317828?v=4&amp;s=96" width="48" height="48" alt="@why680"></a>
+  <a href="https://github.com/Shyuren" title="@Shyuren"><img src="https://avatars.githubusercontent.com/u/153308115?v=4&amp;s=96" width="48" height="48" alt="@Shyuren"></a>
+  <a href="https://github.com/882cherry" title="@882cherry"><img src="https://avatars.githubusercontent.com/u/23493581?v=4&amp;s=96" width="48" height="48" alt="@882cherry"></a>
+  <a href="https://github.com/alexlee020730-cyber" title="@alexlee020730-cyber"><img src="https://avatars.githubusercontent.com/u/305949385?v=4&amp;s=96" width="48" height="48" alt="@alexlee020730-cyber"></a>
+  <a href="https://github.com/Alone-Dog" title="@Alone-Dog"><img src="https://avatars.githubusercontent.com/u/82711708?v=4&amp;s=96" width="48" height="48" alt="@Alone-Dog"></a>
+  <a href="https://github.com/B-22" title="@B-22"><img src="https://avatars.githubusercontent.com/u/68846704?v=4&amp;s=96" width="48" height="48" alt="@B-22"></a>
+  <a href="https://github.com/BigKunLun" title="@BigKunLun"><img src="https://avatars.githubusercontent.com/u/4444998?v=4&amp;s=96" width="48" height="48" alt="@BigKunLun"></a>
+  <a href="https://github.com/by-guci" title="@by-guci"><img src="https://avatars.githubusercontent.com/u/246800910?v=4&amp;s=96" width="48" height="48" alt="@by-guci"></a>
+  <a href="https://github.com/chengongliang" title="@chengongliang"><img src="https://avatars.githubusercontent.com/u/3961960?v=4&amp;s=96" width="48" height="48" alt="@chengongliang"></a>
+  <a href="https://github.com/Clowrain" title="@Clowrain"><img src="https://avatars.githubusercontent.com/u/224916996?v=4&amp;s=96" width="48" height="48" alt="@Clowrain"></a>
   <a href="https://github.com/Couleur-debug" title="@Couleur-debug"><img src="https://avatars.githubusercontent.com/u/249223755?v=4&amp;s=96" width="48" height="48" alt="@Couleur-debug"></a>
   <a href="https://github.com/FESSXX" title="@FESSXX"><img src="https://avatars.githubusercontent.com/u/61973690?v=4&amp;s=96" width="48" height="48" alt="@FESSXX"></a>
-  <a href="https://github.com/GaryLee271" title="@GaryLee271"><img src="https://avatars.githubusercontent.com/u/24451501?v=4&amp;s=96" width="48" height="48" alt="@GaryLee271"></a>
   <a href="https://github.com/Ghost-HJL" title="@Ghost-HJL"><img src="https://avatars.githubusercontent.com/u/55697223?v=4&amp;s=96" width="48" height="48" alt="@Ghost-HJL"></a>
+  <a href="https://github.com/icefox21" title="@icefox21"><img src="https://avatars.githubusercontent.com/u/19381802?v=4&amp;s=96" width="48" height="48" alt="@icefox21"></a>
   <a href="https://github.com/Kongbai333" title="@Kongbai333"><img src="https://avatars.githubusercontent.com/u/37366340?v=4&amp;s=96" width="48" height="48" alt="@Kongbai333"></a>
   <a href="https://github.com/KubaZzZo" title="@KubaZzZo"><img src="https://avatars.githubusercontent.com/u/166571178?v=4&amp;s=96" width="48" height="48" alt="@KubaZzZo"></a>
+  <a href="https://github.com/Kurisu1129" title="@Kurisu1129"><img src="https://avatars.githubusercontent.com/u/38887744?v=4&amp;s=96" width="48" height="48" alt="@Kurisu1129"></a>
+  <a href="https://github.com/laddieyao" title="@laddieyao"><img src="https://avatars.githubusercontent.com/u/37179852?v=4&amp;s=96" width="48" height="48" alt="@laddieyao"></a>
   <a href="https://github.com/lalysbevill-sudo" title="@lalysbevill-sudo"><img src="https://avatars.githubusercontent.com/u/257458137?v=4&amp;s=96" width="48" height="48" alt="@lalysbevill-sudo"></a>
   <a href="https://github.com/Lamb-Yang" title="@Lamb-Yang"><img src="https://avatars.githubusercontent.com/u/9063628?v=4&amp;s=96" width="48" height="48" alt="@Lamb-Yang"></a>
-  <a href="https://github.com/love8868" title="@love8868"><img src="https://avatars.githubusercontent.com/u/271185080?v=4&amp;s=96" width="48" height="48" alt="@love8868"></a>
+  <a href="https://github.com/LeonJI545" title="@LeonJI545"><img src="https://avatars.githubusercontent.com/u/294093118?v=4&amp;s=96" width="48" height="48" alt="@LeonJI545"></a>
+  <a href="https://github.com/Leroyha" title="@Leroyha"><img src="https://avatars.githubusercontent.com/u/69573937?v=4&amp;s=96" width="48" height="48" alt="@Leroyha"></a>
+  <a href="https://github.com/miracloon" title="@miracloon"><img src="https://avatars.githubusercontent.com/u/93526366?v=4&amp;s=96" width="48" height="48" alt="@miracloon"></a>
+  <a href="https://github.com/moliyadi" title="@moliyadi"><img src="https://avatars.githubusercontent.com/u/811357?v=4&amp;s=96" width="48" height="48" alt="@moliyadi"></a>
+  <a href="https://github.com/MuChengZJU" title="@MuChengZJU"><img src="https://avatars.githubusercontent.com/u/120104537?v=4&amp;s=96" width="48" height="48" alt="@MuChengZJU"></a>
+  <a href="https://github.com/onlunar" title="@onlunar"><img src="https://avatars.githubusercontent.com/u/21257369?v=4&amp;s=96" width="48" height="48" alt="@onlunar"></a>
+  <a href="https://github.com/orangestar0829" title="@orangestar0829"><img src="https://avatars.githubusercontent.com/u/129471060?v=4&amp;s=96" width="48" height="48" alt="@orangestar0829"></a>
+  <a href="https://github.com/py2815" title="@py2815"><img src="https://avatars.githubusercontent.com/u/31871503?v=4&amp;s=96" width="48" height="48" alt="@py2815"></a>
+  <a href="https://github.com/qianzxueji-cyber" title="@qianzxueji-cyber"><img src="https://avatars.githubusercontent.com/u/340418420?v=4&amp;s=96" width="48" height="48" alt="@qianzxueji-cyber"></a>
   <a href="https://github.com/qinye6" title="@qinye6"><img src="https://avatars.githubusercontent.com/u/120546997?v=4&amp;s=96" width="48" height="48" alt="@qinye6"></a>
+  <a href="https://github.com/qybgh" title="@qybgh"><img src="https://avatars.githubusercontent.com/u/40812571?v=4&amp;s=96" width="48" height="48" alt="@qybgh"></a>
   <a href="https://github.com/ravenstern" title="@ravenstern"><img src="https://avatars.githubusercontent.com/u/362636236?v=4&amp;s=96" width="48" height="48" alt="@ravenstern"></a>
+  <a href="https://github.com/shenkegs" title="@shenkegs"><img src="https://avatars.githubusercontent.com/u/24503843?v=4&amp;s=96" width="48" height="48" alt="@shenkegs"></a>
   <a href="https://github.com/SivanLaai" title="@SivanLaai"><img src="https://avatars.githubusercontent.com/u/33414148?v=4&amp;s=96" width="48" height="48" alt="@SivanLaai"></a>
+  <a href="https://github.com/Soullqs" title="@Soullqs"><img src="https://avatars.githubusercontent.com/u/79903705?v=4&amp;s=96" width="48" height="48" alt="@Soullqs"></a>
+  <a href="https://github.com/taohaoran123" title="@taohaoran123"><img src="https://avatars.githubusercontent.com/u/269167888?v=4&amp;s=96" width="48" height="48" alt="@taohaoran123"></a>
   <a href="https://github.com/tingyuxuan123" title="@tingyuxuan123"><img src="https://avatars.githubusercontent.com/u/57853494?v=4&amp;s=96" width="48" height="48" alt="@tingyuxuan123"></a>
   <a href="https://github.com/TruElysia0" title="@TruElysia0"><img src="https://avatars.githubusercontent.com/u/75627753?v=4&amp;s=96" width="48" height="48" alt="@TruElysia0"></a>
+  <a href="https://github.com/usercnmd" title="@usercnmd"><img src="https://avatars.githubusercontent.com/u/134825373?v=4&amp;s=96" width="48" height="48" alt="@usercnmd"></a>
   <a href="https://github.com/xianyun07" title="@xianyun07"><img src="https://avatars.githubusercontent.com/u/360207734?v=4&amp;s=96" width="48" height="48" alt="@xianyun07"></a>
   <a href="https://github.com/xiaofanqiejiang" title="@xiaofanqiejiang"><img src="https://avatars.githubusercontent.com/u/26168166?v=4&amp;s=96" width="48" height="48" alt="@xiaofanqiejiang"></a>
-  <a href="https://github.com/xing-skyline" title="@xing-skyline"><img src="https://avatars.githubusercontent.com/u/38876141?v=4&amp;s=96" width="48" height="48" alt="@xing-skyline"></a>
+  <a href="https://github.com/xiaopalu-max" title="@xiaopalu-max"><img src="https://avatars.githubusercontent.com/u/57695499?v=4&amp;s=96" width="48" height="48" alt="@xiaopalu-max"></a>
   <a href="https://github.com/YeahItsMeAgain" title="@YeahItsMeAgain"><img src="https://avatars.githubusercontent.com/u/69431152?v=4&amp;s=96" width="48" height="48" alt="@YeahItsMeAgain"></a>
-  <a href="https://github.com/Alone-Dog" title="@Alone-Dog"><img src="https://avatars.githubusercontent.com/u/82711708?v=4&amp;s=96" width="48" height="48" alt="@Alone-Dog"></a>
-  <a href="https://github.com/anzhiyu-c" title="@anzhiyu-c"><img src="https://avatars.githubusercontent.com/u/73864136?v=4&amp;s=96" width="48" height="48" alt="@anzhiyu-c"></a>
-  <a href="https://github.com/chengongliang" title="@chengongliang"><img src="https://avatars.githubusercontent.com/u/3961960?v=4&amp;s=96" width="48" height="48" alt="@chengongliang"></a>
-  <a href="https://github.com/cwjcharles" title="@cwjcharles"><img src="https://avatars.githubusercontent.com/u/26603277?v=4&amp;s=96" width="48" height="48" alt="@cwjcharles"></a>
-  <a href="https://github.com/ddxxxdd" title="@ddxxxdd"><img src="https://avatars.githubusercontent.com/u/152780030?v=4&amp;s=96" width="48" height="48" alt="@ddxxxdd"></a>
-  <a href="https://github.com/jingyan-x" title="@jingyan-x"><img src="https://avatars.githubusercontent.com/u/95037758?v=4&amp;s=96" width="48" height="48" alt="@jingyan-x"></a>
-  <a href="https://github.com/JTAIGO" title="@JTAIGO"><img src="https://avatars.githubusercontent.com/u/29428461?v=4&amp;s=96" width="48" height="48" alt="@JTAIGO"></a>
-  <a href="https://github.com/lghosth" title="@lghosth"><img src="https://avatars.githubusercontent.com/u/57317236?v=4&amp;s=96" width="48" height="48" alt="@lghosth"></a>
-  <a href="https://github.com/menhouran" title="@menhouran"><img src="https://avatars.githubusercontent.com/u/226764400?v=4&amp;s=96" width="48" height="48" alt="@menhouran"></a>
-  <a href="https://github.com/moliyadi" title="@moliyadi"><img src="https://avatars.githubusercontent.com/u/811357?v=4&amp;s=96" width="48" height="48" alt="@moliyadi"></a>
-  <a href="https://github.com/orangestar0829" title="@orangestar0829"><img src="https://avatars.githubusercontent.com/u/129471060?v=4&amp;s=96" width="48" height="48" alt="@orangestar0829"></a>
-  <a href="https://github.com/qq410350809" title="@qq410350809"><img src="https://avatars.githubusercontent.com/u/254642637?v=4&amp;s=96" width="48" height="48" alt="@qq410350809"></a>
-  <a href="https://github.com/Soullqs" title="@Soullqs"><img src="https://avatars.githubusercontent.com/u/79903705?v=4&amp;s=96" width="48" height="48" alt="@Soullqs"></a>
-  <a href="https://github.com/YanleiZhao-lab" title="@YanleiZhao-lab"><img src="https://avatars.githubusercontent.com/u/176263247?v=4&amp;s=96" width="48" height="48" alt="@YanleiZhao-lab"></a>
-  <a href="https://github.com/yreidev" title="@yreidev"><img src="https://avatars.githubusercontent.com/u/54203072?v=4&amp;s=96" width="48" height="48" alt="@yreidev"></a>
+  <a href="https://github.com/yxn3hc" title="@yxn3hc"><img src="https://avatars.githubusercontent.com/u/47709776?v=4&amp;s=96" width="48" height="48" alt="@yxn3hc"></a>
   <a href="https://github.com/Zhuuuxc" title="@Zhuuuxc"><img src="https://avatars.githubusercontent.com/u/141298221?v=4&amp;s=96" width="48" height="48" alt="@Zhuuuxc"></a>
   <a href="https://github.com/zxxvGW" title="@zxxvGW"><img src="https://avatars.githubusercontent.com/u/51041769?v=4&amp;s=96" width="48" height="48" alt="@zxxvGW"></a>
+  <a href="https://github.com/Anthony2cc" title="@Anthony2cc"><img src="https://avatars.githubusercontent.com/u/20686706?v=4&amp;s=96" width="48" height="48" alt="@Anthony2cc"></a>
+  <a href="https://github.com/ddxxxdd" title="@ddxxxdd"><img src="https://avatars.githubusercontent.com/u/152780030?v=4&amp;s=96" width="48" height="48" alt="@ddxxxdd"></a>
+  <a href="https://github.com/mlosun" title="@mlosun"><img src="https://avatars.githubusercontent.com/u/7459954?v=4&amp;s=96" width="48" height="48" alt="@mlosun"></a>
+  <a href="https://github.com/15230130368" title="@15230130368"><img src="https://avatars.githubusercontent.com/u/34763573?v=4&amp;s=96" width="48" height="48" alt="@15230130368"></a>
+  <a href="https://github.com/Amzyyg" title="@Amzyyg"><img src="https://avatars.githubusercontent.com/u/171654778?v=4&amp;s=96" width="48" height="48" alt="@Amzyyg"></a>
+  <a href="https://github.com/cwjcharles" title="@cwjcharles"><img src="https://avatars.githubusercontent.com/u/26603277?v=4&amp;s=96" width="48" height="48" alt="@cwjcharles"></a>
+  <a href="https://github.com/detail47" title="@detail47"><img src="https://avatars.githubusercontent.com/u/106437788?v=4&amp;s=96" width="48" height="48" alt="@detail47"></a>
+  <a href="https://github.com/ey09" title="@ey09"><img src="https://avatars.githubusercontent.com/u/187499265?v=4&amp;s=96" width="48" height="48" alt="@ey09"></a>
+  <a href="https://github.com/gyyst" title="@gyyst"><img src="https://avatars.githubusercontent.com/u/90693546?v=4&amp;s=96" width="48" height="48" alt="@gyyst"></a>
+  <a href="https://github.com/hongwenhe" title="@hongwenhe"><img src="https://avatars.githubusercontent.com/u/282173582?v=4&amp;s=96" width="48" height="48" alt="@hongwenhe"></a>
+  <a href="https://github.com/jingyan-x" title="@jingyan-x"><img src="https://avatars.githubusercontent.com/u/95037758?v=4&amp;s=96" width="48" height="48" alt="@jingyan-x"></a>
+  <a href="https://github.com/JoeX0714" title="@JoeX0714"><img src="https://avatars.githubusercontent.com/u/199632781?v=4&amp;s=96" width="48" height="48" alt="@JoeX0714"></a>
+  <a href="https://github.com/JTAIGO" title="@JTAIGO"><img src="https://avatars.githubusercontent.com/u/29428461?v=4&amp;s=96" width="48" height="48" alt="@JTAIGO"></a>
+  <a href="https://github.com/lghosth" title="@lghosth"><img src="https://avatars.githubusercontent.com/u/57317236?v=4&amp;s=96" width="48" height="48" alt="@lghosth"></a>
+  <a href="https://github.com/Luojqq" title="@Luojqq"><img src="https://avatars.githubusercontent.com/u/76481462?v=4&amp;s=96" width="48" height="48" alt="@Luojqq"></a>
+  <a href="https://github.com/menhouran" title="@menhouran"><img src="https://avatars.githubusercontent.com/u/226764400?v=4&amp;s=96" width="48" height="48" alt="@menhouran"></a>
+  <a href="https://github.com/meny2333" title="@meny2333"><img src="https://avatars.githubusercontent.com/u/220040994?v=4&amp;s=96" width="48" height="48" alt="@meny2333"></a>
+  <a href="https://github.com/Neptune-steaf" title="@Neptune-steaf"><img src="https://avatars.githubusercontent.com/u/233672191?v=4&amp;s=96" width="48" height="48" alt="@Neptune-steaf"></a>
+  <a href="https://github.com/OwerA2Z" title="@OwerA2Z"><img src="https://avatars.githubusercontent.com/u/2224237?v=4&amp;s=96" width="48" height="48" alt="@OwerA2Z"></a>
+  <a href="https://github.com/qq410350809" title="@qq410350809"><img src="https://avatars.githubusercontent.com/u/254642637?v=4&amp;s=96" width="48" height="48" alt="@qq410350809"></a>
+  <a href="https://github.com/Sagecheni" title="@Sagecheni"><img src="https://avatars.githubusercontent.com/u/113398362?v=4&amp;s=96" width="48" height="48" alt="@Sagecheni"></a>
+  <a href="https://github.com/sopping" title="@sopping"><img src="https://avatars.githubusercontent.com/u/2561470?v=4&amp;s=96" width="48" height="48" alt="@sopping"></a>
+  <a href="https://github.com/TalexCK" title="@TalexCK"><img src="https://avatars.githubusercontent.com/u/84849086?v=4&amp;s=96" width="48" height="48" alt="@TalexCK"></a>
+  <a href="https://github.com/Victor-Zhao7" title="@Victor-Zhao7"><img src="https://avatars.githubusercontent.com/u/361987642?v=4&amp;s=96" width="48" height="48" alt="@Victor-Zhao7"></a>
+  <a href="https://github.com/XingXiaoWu" title="@XingXiaoWu"><img src="https://avatars.githubusercontent.com/u/22769131?v=4&amp;s=96" width="48" height="48" alt="@XingXiaoWu"></a>
+  <a href="https://github.com/YanleiZhao-lab" title="@YanleiZhao-lab"><img src="https://avatars.githubusercontent.com/u/176263247?v=4&amp;s=96" width="48" height="48" alt="@YanleiZhao-lab"></a>
+  <a href="https://github.com/yiyyiyyiy" title="@yiyyiyyiy"><img src="https://avatars.githubusercontent.com/u/77224773?v=4&amp;s=96" width="48" height="48" alt="@yiyyiyyiy"></a>
+  <a href="https://github.com/zhheo" title="@zhheo"><img src="https://avatars.githubusercontent.com/u/33177975?v=4&amp;s=96" width="48" height="48" alt="@zhheo"></a>
+  <a href="https://github.com/zxn091651" title="@zxn091651"><img src="https://avatars.githubusercontent.com/u/64999856?v=4&amp;s=96" width="48" height="48" alt="@zxn091651"></a>
 </p>
 
 <!-- contributors:end -->
 
-## 社区与参与贡献
+[前往 kettu.sh 查看完整互动贡献墙 →](https://www.kettu.sh/zh-CN/contributors/)
 
-- **问题反馈**：欢迎用任意语言提交 [Issue](https://github.com/KettuAI/Kettu/issues/new/choose)，或在应用内通过「帮助 › 报告问题…」直接发送诊断报告。
-- **用户交流群**：加入 [Discord（`kettu.sh/discord`）](https://kettu.sh/discord)、[Telegram 群（`@KettuAI`）](https://t.me/KettuAI)，或访问 [kettu.sh/zh-CN/community](https://www.kettu.sh/zh-CN/community/) 获取最新微信交流群二维码。
-- **源码构建与安全报告**：从源码构建请参阅 [CONTRIBUTING.md](./CONTRIBUTING.md)，安全漏洞请按 [SECURITY.md](./SECURITY.md) 私密上报。
+<a id="社区与支持"></a>
 
-## 支持项目
+## 社区与支持
 
-Kettu 的桌面端、移动端与自建中继全部开源免费。如果 Kettu 帮到了你的日常开发，欢迎支持项目的持续迭代与官方中继服务器开销：
+- **反馈与交流群**：欢迎用任意语言提交 [Issue](https://github.com/KettuAI/Kettu/issues/new/choose)，加入 [Discord](https://kettu.sh/discord) / [Telegram（`@KettuAI`）](https://t.me/KettuAI)，或访问 [kettu.sh/zh-CN/community](https://www.kettu.sh/zh-CN/community/) 获取最新微信群二维码。
+- **参与共建**：参阅 [ROADMAP.zh-CN.md](./ROADMAP.zh-CN.md)、[CONTRIBUTING.md](./CONTRIBUTING.md) 与 [SECURITY.md](./SECURITY.md)。
+- **支持项目**：微信赞赏与支持者墙见 [kettu.sh/zh-CN/sponsor](https://www.kettu.sh/zh-CN/sponsor/)；中继节点或企业赞助欢迎联系 [hello@kettu.sh](mailto:hello@kettu.sh)。
 
-- **微信赞赏**：访问 [kettu.sh/zh-CN/sponsor](https://www.kettu.sh/zh-CN/sponsor/) 查看赞赏码、心意回馈与支持者鸣谢墙。
-- **中继节点 / 企业赞助**：欢迎联系 [hello@kettu.sh](mailto:hello@kettu.sh) 沟通合作。
+## Star History
+
+<a href="https://www.star-history.com/?repos=kettuai%2Fkettu&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=kettuai/kettu&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=kettuai/kettu&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=kettuai/kettu&type=date&legend=top-left" />
+ </picture>
+</a>
 
 ## 许可证
 

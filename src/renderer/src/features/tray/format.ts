@@ -1,7 +1,7 @@
 // The panel's words for times, windows and amounts, in the language it shows.
 
 import type { PlanLimit } from '@shared/agent-host'
-import { windowParts } from '@shared/plan-limits'
+import { formatCompactWindowLabel, windowParts, type WindowKind } from '@shared/plan-limits'
 import type { TokenUnit } from '@shared/settings'
 import { panelI18n, t } from './i18n'
 
@@ -11,16 +11,30 @@ const DAY = 24 * HOUR
 
 const locale = (): string => panelI18n.language
 
+function windowName(
+  table: 'window' | 'windowCompact',
+  kind: WindowKind,
+  count: number | null,
+): string {
+  return count === null ? t(`${table}.${kind}`) : t(`${table}.${kind}`, { count })
+}
+
 /** A window's name: Kettu's for the windows it knows, else the agent's own. */
 export function windowLabel(limit: Pick<PlanLimit, 'window' | 'label'>): string {
   const parts = windowParts(limit)
   if (!parts.kind) return limit.label
-  const name =
-    parts.count === null
-      ? t(`window.${parts.kind}`)
-      : t(`window.${parts.kind}`, { count: parts.count })
+  const name = windowName('window', parts.kind, parts.count)
   const scoped = parts.scope ? t('window.scoped', { window: name, scope: parts.scope }) : name
   return parts.provider ? `${parts.provider} · ${scoped}` : scoped
+}
+
+/** Compact window label for narrow 2-column plan-limit cards so model group names stay readable. */
+export function compactWindowLabel(limit: Pick<PlanLimit, 'window' | 'label'>): string {
+  return formatCompactWindowLabel(limit, {
+    windowName: (kind, count) => windowName('window', kind, count),
+    compactWindowName: (kind, count) => windowName('windowCompact', kind, count),
+    compactScoped: (window, scope) => t('windowCompact.scoped', { window, scope }),
+  })
 }
 
 /** When `at` comes: its time today, its weekday within a week, else its date. */
@@ -55,13 +69,23 @@ export function agoText(at: number, now: number): string {
   return t('ago.minutes', { count: Math.max(1, Math.floor(past / MINUTE)) })
 }
 
-/** An amount of money, or of a unit of the provider's own. */
+/** 安全格式化托盘金额或自定义计费单位，对非法或空货币码自动回退，避免抛出 RangeError。 */
 export function amountText(amount: number, currency: string): string {
-  if (/^[A-Z]{3}$/.test(currency)) {
-    return new Intl.NumberFormat(locale(), { style: 'currency', currency }).format(amount)
+  const loc = locale()
+  const trimmed = typeof currency === 'string' ? currency.trim() : ''
+  const formatPlain = (): string =>
+    new Intl.NumberFormat(loc, { maximumFractionDigits: 2 }).format(amount)
+  if (!trimmed) return formatPlain()
+
+  const upper = trimmed.toUpperCase()
+  if (/^[A-Z]{3}$/.test(upper)) {
+    try {
+      return new Intl.NumberFormat(loc, { style: 'currency', currency: upper }).format(amount)
+    } catch {
+      return `${formatPlain()} ${upper}`
+    }
   }
-  const number = new Intl.NumberFormat(locale(), { maximumFractionDigits: 2 }).format(amount)
-  return `${number} ${currency}`
+  return `${formatPlain()} ${trimmed}`
 }
 
 const kmbCompact = new Intl.NumberFormat('en-US', {

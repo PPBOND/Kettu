@@ -12,6 +12,7 @@ import {
   BOT_WORKSPACE_READ_MAX_BYTES,
   DEFAULT_BOT_LIMITS,
   groupBotAttempts,
+  type Bot,
   type BotChangeOutcome,
   type BotHostTarget,
   type BotRemoteAnswer,
@@ -142,6 +143,7 @@ function makeFakeSessionBridge() {
   const releasedBots: string[] = []
   const detached: string[] = []
   const reboundHomes: Array<{ botId: string; hostId: string }> = []
+  const syncedIdentities: Array<{ botId: string; botName: string; botHandle: string }> = []
   const createdMainTitles: Array<{ sessionId: string; title: string }> = []
   const handoffs: Array<{
     sessionId: string
@@ -245,6 +247,9 @@ function makeFakeSessionBridge() {
       detached.push(sessionId)
       return true
     }),
+    syncBotIdentity: vi.fn((botId, identity) => {
+      syncedIdentities.push({ botId, ...identity })
+    }),
     rebindBotSessionsHome: vi.fn(async (botId, hostId) => {
       reboundHomes.push({ botId, hostId })
       const removed: string[] = []
@@ -307,6 +312,7 @@ function makeFakeSessionBridge() {
     releasedBots,
     detached,
     reboundHomes,
+    syncedIdentities,
     createdMainTitles,
     handoffs,
     repliesBySession,
@@ -429,6 +435,37 @@ describe('BotManager & BotTools', () => {
     expect(updated.avatar.kind).toBe('image')
     const dataUrl = await manager.readAvatar(bot.id)
     expect(dataUrl?.dataUrl).toMatch(/^data:image\/png;base64,/)
+  })
+
+  it('syncs existing session identity snapshots when renaming a Bot or changing its handle', async () => {
+    const bot = await manager.create({
+      name: 'OldBot',
+      handle: 'oldbot',
+      agentId: 'claude-code',
+    })
+    expect(sessions.syncedIdentities).toEqual([])
+
+    // 修改名称触发 syncBotIdentity，并广播带有新名称的 bot.changed。
+    await manager.update(bot.id, { name: 'NewBot' })
+    expect(sessions.syncedIdentities).toEqual([
+      { botId: bot.id, botName: 'NewBot', botHandle: 'oldbot' },
+    ])
+    expect(events.at(-1)).toMatchObject({
+      type: 'bot.changed',
+      bot: { id: bot.id, name: 'NewBot', handle: 'oldbot' },
+    })
+
+    // 修改 handle 同样触发 syncBotIdentity。
+    await manager.update(bot.id, { handle: 'newbot' })
+    expect(sessions.syncedIdentities).toEqual([
+      { botId: bot.id, botName: 'NewBot', botHandle: 'oldbot' },
+      { botId: bot.id, botName: 'NewBot', botHandle: 'newbot' },
+    ])
+
+    // 仅修改非身份字段或传入相同名称/handle 时，不重复触发同步。
+    await manager.update(bot.id, { description: 'Only description changed' })
+    await manager.update(bot.id, { name: 'NewBot', handle: 'newbot' })
+    expect(sessions.syncedIdentities).toHaveLength(2)
   })
 
   it('dedupes, queues, keeps work for an offline host, starts it on reconnect and merges reports', async () => {
@@ -1304,12 +1341,21 @@ describe('BotManager & BotTools', () => {
     )
     expect(await readFile(path.join(outsideDir, 'secret.txt'), 'utf8')).toBe('TOP_SECRET')
 
-    // 4. workspaceReveal: folders and files told apart; { ok: false } without a callback.
+    // 4. workspaceReveal: folders and files told apart; { ok: false } without a callback or for remote callers.
     expect(await manager.revealWorkspace(bot.id)).toEqual({ ok: true })
     expect(revealed.at(-1)?.isDirectory).toBe(true)
     expect(await manager.revealWorkspace(bot.id, 'notes.md')).toEqual({ ok: true })
     expect(revealed.at(-1)?.isDirectory).toBe(false)
     expect(revealed.at(-1)?.targetPath).toMatch(/notes\.md$/)
+
+    const beforeRemoteCount = revealed.length
+    expect(await manager.revealWorkspace(bot.id, 'notes.md', { remote: true })).toEqual({
+      ok: false,
+    })
+    expect(revealed).toHaveLength(beforeRemoteCount)
+    await expect(manager.revealWorkspace(bot.id, '../bot.json', { remote: true })).rejects.toThrow(
+      /workspace|"\.\."/i,
+    )
 
     const headlessManager = new BotManager({
       userDataPath: tmpDir,
@@ -1326,6 +1372,107 @@ describe('BotManager & BotTools', () => {
       expect(await headlessManager.revealWorkspace(bot.id)).toEqual({ ok: false })
     } finally {
       await headlessManager.dispose()
+    }
+
+    // 4b. workspaceRead media grants (local) vs mediaFile descriptors (paired remote device).
+    const { MediaService } = await import('../media')
+    const grantedRecords: { token: string; path: string; mimeType: string }[] = []
+    const mediaService = new MediaService({
+      platform: 'darwin',
+      homeDir: tmpDir,
+      names: async () => false,
+      grant: (record) => grantedRecords.push(record),
+    })
+    const validPng = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+      0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03,
+    ])
+    const validSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>'
+    const validPdf = '%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n'
+    await writeFile(path.join(workspaceRoot, 'inbox', 'real.png'), validPng)
+    await writeFile(path.join(workspaceRoot, 'notes', 'diagram.svg'), validSvg, 'utf8')
+    await writeFile(path.join(workspaceRoot, 'notes', 'report.pdf'), validPdf, 'latin1')
+
+    const mediaManager = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MediaHost',
+      settings: () => settings,
+      projects: () => [],
+      agents: () => [],
+      sessions: sessions.bridge,
+      media: (real, info) => mediaService.grantFile(real, info, null, true),
+      describeMedia: (real, info) => mediaService.describe(real, info, true),
+      emit: () => {},
+      log: () => {},
+    })
+    try {
+      const localPng = await mediaManager.readWorkspaceFile(bot.id, 'inbox/real.png', false)
+      expect(localPng).toMatchObject({
+        path: 'inbox/real.png',
+        content: '',
+        binary: true,
+        truncated: false,
+        workspacePath: canonicalWorkspace,
+        media: {
+          kind: 'image',
+          mimeType: 'image/png',
+          width: 2,
+          height: 3,
+          size: validPng.length,
+        },
+      })
+      expect('media' in localPng && localPng.media?.url).toMatch(
+        /^kettu-media:\/\/[a-z2-7]{26}\/real\.png\?v=\d+$/,
+      )
+      expect(grantedRecords).toHaveLength(1)
+
+      const localSvg = await mediaManager.readWorkspaceFile(bot.id, 'notes/diagram.svg', false)
+      expect(localSvg).toMatchObject({
+        path: 'notes/diagram.svg',
+        binary: true,
+        workspacePath: canonicalWorkspace,
+        media: { kind: 'image', mimeType: 'image/svg+xml' },
+      })
+
+      const localPdf = await mediaManager.readWorkspaceFile(bot.id, 'notes/report.pdf', false)
+      expect(localPdf).toMatchObject({
+        path: 'notes/report.pdf',
+        binary: true,
+        workspacePath: canonicalWorkspace,
+        media: { kind: 'document', mimeType: 'application/pdf' },
+      })
+
+      // Paired remote device gets `mediaFile` descriptor without registering any local main grant.
+      const grantsBeforeRemote = grantedRecords.length
+      const remotePng = await mediaManager.readWorkspaceFile(bot.id, 'inbox/real.png', true)
+      expect(remotePng).toMatchObject({
+        path: 'inbox/real.png',
+        content: '',
+        binary: true,
+        truncated: false,
+        workspacePath: canonicalWorkspace,
+        mediaFile: {
+          name: 'real.png',
+          kind: 'image',
+          mimeType: 'image/png',
+          width: 2,
+          height: 3,
+        },
+      })
+      expect('media' in remotePng).toBe(false)
+      expect(grantedRecords).toHaveLength(grantsBeforeRemote)
+
+      // Fake 4-byte PNG still falls back to binary without media grant.
+      const fakePng = await mediaManager.readWorkspaceFile(bot.id, 'photo.png', false)
+      expect(fakePng).toMatchObject({
+        path: 'photo.png',
+        binary: true,
+        workspacePath: canonicalWorkspace,
+      })
+      expect('media' in fakePng).toBe(false)
+    } finally {
+      await mediaManager.dispose()
     }
 
     // 5. workspaceClean: removing a link leaves its target alone; removing a file or emptying the
@@ -2642,6 +2789,268 @@ describe('BotManager & BotTools', () => {
     }
   })
 
+  it('upgrades lower grant levels (read -> full, commands -> full), expands project scope, and avoids already_authorized false positives (#4272)', async () => {
+    const base = await realpath(tmpDir)
+    const appDir = path.join(base, 'app')
+    const apiDir = path.join(base, 'api')
+    const extraDir = path.join(base, 'notes-dir')
+    await mkdir(appDir, { recursive: true })
+    await mkdir(apiDir, { recursive: true })
+    await mkdir(extraDir, { recursive: true })
+
+    const remotes: BotHostTarget[] = [
+      {
+        hostId: 'host-win',
+        name: 'Win11 Box',
+        platform: 'win32',
+        online: true,
+        self: false,
+        projects: [
+          { path: 'C:\\repo\\alpha', name: 'alpha' },
+          { path: 'C:\\repo\\beta', name: 'beta' },
+        ],
+        agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+        load: { cpuPct: 10, memPct: 30, workingSessions: 0 },
+      },
+    ]
+    const projects: Project[] = [
+      { path: appDir, name: 'app', missing: false, lastOpenedAt: 1000 },
+      { path: apiDir, name: 'api', missing: false, lastOpenedAt: 1000 },
+    ]
+
+    const upgradeMgr = new BotManager({
+      userDataPath: path.join(base, 'upgrade-data'),
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => settings,
+      projects: () => projects,
+      agents: () => [
+        fakeAgent('claude-code', 'Claude Code', true),
+        fakeAgent('codex', 'Codex', true),
+      ],
+      sessions: sessions.bridge,
+      remote: async (call): Promise<BotRemoteAnswer> => {
+        if (call.kind === 'list_targets') return { ok: true, data: remotes }
+        if (call.kind === 'dispatch_session') {
+          return { ok: true, data: { sessionId: 'remote-upgrade-1', branch: null } }
+        }
+        return { ok: true, data: null }
+      },
+      emit: (event) => events.push(event),
+      log: () => {},
+      reportDebounceMs: 10,
+    })
+
+    try {
+      await upgradeMgr.load()
+      // 初始授权：本地整机 read、本地普通文件夹 extraDir read、远端 Win11 项目 alpha（小写路径）commands
+      const bot = await upgradeMgr.create({
+        name: 'Upgrade Bot',
+        handle: 'upgradebot',
+        agentId: 'claude-code',
+        grants: [
+          { kind: 'computer', hostId: null, hostName: 'MacBook Pro', level: 'read' },
+          { kind: 'folder', hostId: null, path: extraDir, name: 'notes-dir', level: 'read' },
+          {
+            kind: 'project',
+            hostId: 'host-win',
+            hostName: 'Win11 Box',
+            path: 'c:\\repo\\alpha',
+            name: 'alpha',
+            level: 'commands',
+          },
+        ],
+      })
+      const mainSessionId = await upgradeMgr.ensureMainSession(bot.id)
+      const askedCards: BotTargetAccessAsk[] = []
+      let nextAnswer: BotTargetAccessAnswer = { decision: 'decline' }
+      const tools = new BotTools({
+        list: () => upgradeMgr.list(),
+        get: (id) => upgradeMgr.get(id),
+        findByHandle: () => null,
+        create: (d) => upgradeMgr.create(d),
+        update: (id, c) => upgradeMgr.update(id, c),
+        delete: (id) => upgradeMgr.delete(id),
+        inspectTargetAccess: (p) => upgradeMgr.inspectTargetAccess(p),
+        applyTargetAccessGrant: (p) => upgradeMgr.applyTargetAccessGrant(p),
+        workOf: (id) => upgradeMgr.workOf(id),
+        handoff: (p) => upgradeMgr.handoff(p),
+        countSessions: (id) => upgradeMgr.countSessions(id),
+        allowAgentHandoff: () => true,
+        botIdOfSession: (sid) => (sid === mainSessionId ? bot.id : null),
+        sessionAgent: () => 'claude-code',
+        agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+        ask: () => null,
+        settle: () => {},
+        askTargetAccess: (_sessionId, ask) => {
+          askedCards.push(ask)
+          return { entryId: `card-${askedCards.length}`, answer: Promise.resolve(nextAnswer) }
+        },
+      })
+      const caller = { sessionId: mainSessionId, project: '/tmp' }
+
+      // 1. 已有等级已满足（read >= read）：直接返回 already_authorized 且不弹卡
+      const satisfiedRead = await tools.call(caller, REQUEST_BOT_TARGET_ACCESS, {
+        hostId: null,
+        level: 'read',
+        reason: '读取本地项目文件',
+      })
+      expect(satisfiedRead.isError).toBeUndefined()
+      expect(askedCards).toHaveLength(0)
+      expect(satisfiedRead.structuredContent).toMatchObject({
+        outcome: 'already_authorized',
+        level: 'read',
+      })
+
+      // 2. read -> full（本地整机升级）：不得返回 already_authorized，且卡片中低权限项目不应被标记为已授权
+      nextAnswer = {
+        decision: 'allow_permanent',
+        projectMode: 'all_projects',
+        projectPaths: [],
+        level: 'full',
+      }
+      const upgradedComputer = await tools.call(caller, REQUEST_BOT_TARGET_ACCESS, {
+        hostId: null,
+        level: 'full',
+        reason: '需要完整权限执行派活构建',
+      })
+      expect(upgradedComputer.isError).toBeUndefined()
+      expect(askedCards).toHaveLength(1)
+      expect(askedCards[0]).toMatchObject({
+        hostId: null,
+        level: 'full',
+        existingProjects: [],
+      })
+      expect(upgradedComputer.structuredContent).toMatchObject({
+        outcome: 'allow_permanent',
+        projectMode: 'all_projects',
+        level: 'full',
+      })
+
+      // 升级完成后，再次请求 full 应返回 already_authorized，且实际 dispatch 以 full 权限启动
+      const afterComputerUpgrade = await tools.call(caller, REQUEST_BOT_TARGET_ACCESS, {
+        hostId: null,
+        level: 'full',
+        reason: '复核完整权限',
+      })
+      expect(askedCards).toHaveLength(1)
+      expect(afterComputerUpgrade.structuredContent).toMatchObject({
+        outcome: 'already_authorized',
+        level: 'full',
+      })
+      const dispatched = await upgradeMgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: appDir,
+        title: 'Run full task',
+        prompt: 'Verify full level dispatch',
+        source: { kind: 'main', sessionId: mainSessionId, hostId: null },
+      })
+      expect(dispatched.level).toBe('full')
+
+      // 3. 本地整机已为 full，但普通文件夹 extraDir 仍只有 read：请求 extraDir full 不得被整机授权误判为 already_authorized
+      nextAnswer = {
+        decision: 'allow_permanent',
+        projectMode: 'selected_projects',
+        projectPaths: [extraDir],
+        level: 'full',
+      }
+      const upgradedFolder = await tools.call(caller, REQUEST_BOT_TARGET_ACCESS, {
+        hostId: null,
+        projectPath: extraDir,
+        level: 'full',
+        reason: '需要升级普通文件夹权限为完整访问',
+      })
+      expect(upgradedFolder.isError).toBeUndefined()
+      expect(askedCards).toHaveLength(2)
+      expect(askedCards[1]).toMatchObject({
+        requestedFolder: true,
+        requestedProjectPath: extraDir,
+        level: 'full',
+      })
+      expect(upgradedFolder.structuredContent).toMatchObject({
+        outcome: 'allow_permanent',
+        level: 'full',
+      })
+      // 升级普通文件夹后请求 commands（full >= commands）应返回 already_authorized
+      const satisfiedFolder = await tools.call(caller, REQUEST_BOT_TARGET_ACCESS, {
+        hostId: null,
+        projectPath: extraDir,
+        level: 'commands',
+        reason: '复核普通文件夹命令权限',
+      })
+      expect(askedCards).toHaveLength(2)
+      expect(satisfiedFolder.structuredContent).toMatchObject({
+        outcome: 'already_authorized',
+        level: 'full',
+      })
+
+      // 4. commands -> full（远端 Win11 单项目升级，含路径大小写差异去重）与项目范围扩大
+      const satisfiedAlphaCmd = await tools.call(caller, REQUEST_BOT_TARGET_ACCESS, {
+        hostId: 'host-win',
+        projectPath: 'C:\\repo\\alpha',
+        level: 'commands',
+        reason: '复核 alpha 命令权限',
+      })
+      expect(askedCards).toHaveLength(2)
+      expect(satisfiedAlphaCmd.structuredContent).toMatchObject({
+        outcome: 'already_authorized',
+        level: 'commands',
+      })
+
+      nextAnswer = {
+        decision: 'allow_permanent',
+        projectMode: 'selected_projects',
+        projectPaths: ['C:\\repo\\alpha'],
+        level: 'full',
+      }
+      const upgradedAlpha = await tools.call(caller, REQUEST_BOT_TARGET_ACCESS, {
+        hostId: 'host-win',
+        projectPath: 'C:\\repo\\alpha',
+        level: 'full',
+        reason: '需要将 alpha 从 commands 升级为 full',
+      })
+      expect(upgradedAlpha.isError).toBeUndefined()
+      expect(askedCards).toHaveLength(3)
+      expect(askedCards[2]).toMatchObject({
+        hostId: 'host-win',
+        requestedProjectPath: 'C:\\repo\\alpha',
+        level: 'full',
+        existingProjects: [],
+      })
+      // 确认持久化中按 win32 路径规则替换了旧的小写 read/commands 条目，仅保留一条 full 授权
+      const winAlphaGrants = (await upgradeMgr.get(bot.id)).grants.filter(
+        (g) => g.kind === 'project' && g.hostId === 'host-win',
+      )
+      expect(winAlphaGrants).toHaveLength(1)
+      expect(winAlphaGrants[0]).toMatchObject({
+        kind: 'project',
+        hostId: 'host-win',
+        path: 'C:\\repo\\alpha',
+        level: 'full',
+      })
+
+      // 5. 请求扩大项目范围（未指定 projectPath、要求 full）：已满足 full 的 alpha 在 existingProjects 中，未授权的 beta 保持可选
+      nextAnswer = { decision: 'decline' }
+      const expandScope = await tools.call(caller, REQUEST_BOT_TARGET_ACCESS, {
+        hostId: 'host-win',
+        level: 'full',
+        reason: '扩大到 Win11 主机上的其他项目',
+      })
+      expect(expandScope.isError).toBeUndefined()
+      expect(askedCards).toHaveLength(4)
+      expect(askedCards[3]).toMatchObject({
+        hostId: 'host-win',
+        requestedProjectPath: null,
+        level: 'full',
+        existingProjects: ['C:\\repo\\alpha'],
+      })
+      expect(expandScope.structuredContent).toMatchObject({ outcome: 'decline', authorized: false })
+    } finally {
+      await upgradeMgr.dispose()
+    }
+  })
+
   it('matches a local target typed through a symlink against registered projects and grants', async () => {
     const base = await realpath(tmpDir)
     const realProj = path.join(base, 'real', 'proj')
@@ -2835,6 +3244,131 @@ describe('BotManager & BotTools', () => {
       expect(await start(path.join(base, 'missing'))).toMatchObject({ ok: false })
       expect(await start('/etc')).toMatchObject({ ok: false })
       expect(cards.length).toBe(asked)
+    } finally {
+      await mgr.dispose()
+    }
+  })
+
+  it('dispatches workspace and own-workspace-path ops requests into Bot space without attaching to unrelated sidebar projects (#5016)', async () => {
+    const base = await realpath(tmpDir)
+    const userDataPath = path.join(base, 'ops-data')
+    const firstProject = path.join(base, 'first-sidebar-project')
+    const secondProject = path.join(base, 'second-project')
+    await mkdir(firstProject, { recursive: true })
+    await mkdir(secondProject, { recursive: true })
+    const projects: Project[] = [
+      { path: firstProject, name: 'first-sidebar-project', missing: false, lastOpenedAt: 2 },
+      { path: secondProject, name: 'second-project', missing: false, lastOpenedAt: 1 },
+    ]
+    const mgr = new BotManager({
+      userDataPath,
+      platform: 'darwin',
+      hostName: () => 'Test Mac',
+      settings: () => settings,
+      projects: () => projects,
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: sessions.bridge,
+      remote: async (): Promise<BotRemoteAnswer> => ({ ok: true, data: [] }),
+      emit: (event) => events.push(event),
+      log: () => {},
+      reportDebounceMs: 10,
+    })
+    try {
+      await mgr.load()
+      const bot = await mgr.create({
+        name: 'Ops Assistant',
+        handle: 'ops',
+        agentId: 'claude-code',
+        grants: [
+          { kind: 'project', hostId: null, path: firstProject, level: 'commands' },
+          { kind: 'project', hostId: null, path: secondProject, level: 'commands' },
+        ],
+      })
+      const peerBot = await mgr.create({
+        name: 'Peer Bot',
+        handle: 'peer',
+        agentId: 'claude-code',
+        grants: [],
+      })
+      const sent = await mgr.sendMain({ botId: bot.id, text: 'Check docker containers on prod' })
+      const mainSessionId = sent.sessionId
+      const ownWorkspace = path.join(userDataPath, 'bots', bot.id, 'workspace')
+      const peerWorkspace = path.join(userDataPath, 'bots', peerBot.id, 'workspace')
+      await mkdir(peerWorkspace, { recursive: true })
+      const ask = vi.fn(async () => ({
+        kind: 'not_granted' as const,
+        message: 'should not prompt for Bot workspace',
+        waiting: false,
+      }))
+
+      // 1. Explicit workspace: true runs in Bot workspace with registerProject: false and no grant card.
+      const viaWorkspaceFlag = await mgr.dispatchAsking(
+        {
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: '',
+          workspace: true,
+          title: 'Docker health check',
+          prompt: 'Inspect Docker containers via SSH',
+          source: { kind: 'main', sessionId: mainSessionId, hostId: null },
+        },
+        mainSessionId,
+        ask,
+      )
+      expect(viaWorkspaceFlag.ok).toBe(true)
+      if (viaWorkspaceFlag.ok) {
+        expect(viaWorkspaceFlag.request.workspace).toBe(true)
+        expect(viaWorkspaceFlag.request.projectPath).toBe(ownWorkspace)
+        expect(viaWorkspaceFlag.request.projectPath).not.toBe(firstProject)
+        expect(viaWorkspaceFlag.request.worktree).toBe(false)
+      }
+      expect(ask).not.toHaveBeenCalled()
+      expect(sessions.bridge.createWorkSession).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          projectPath: ownWorkspace,
+          registerProject: false,
+        }),
+      )
+
+      // 2. Passing the Bot's own workspace directory path as projectPath also routes to workspace without prompting.
+      const viaOwnPath = await mgr.dispatchAsking(
+        {
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: ownWorkspace,
+          title: 'SSH log sweep',
+          prompt: 'Collect container logs via SSH',
+          source: { kind: 'main', sessionId: mainSessionId, hostId: null },
+        },
+        mainSessionId,
+        ask,
+      )
+      expect(viaOwnPath.ok).toBe(true)
+      if (viaOwnPath.ok) {
+        expect(viaOwnPath.request.workspace).toBe(true)
+        expect(viaOwnPath.request.projectPath).toBe(ownWorkspace)
+      }
+      expect(ask).not.toHaveBeenCalled()
+
+      // 3. Passing another Bot's workspace path stays refused (preserves Bot isolation).
+      const viaPeerPath = await mgr.dispatchAsking(
+        {
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: peerWorkspace,
+          title: 'Cross-bot probe',
+          prompt: 'Should fail',
+          source: { kind: 'main', sessionId: mainSessionId, hostId: null },
+        },
+        mainSessionId,
+        ask,
+      )
+      expect(viaPeerPath.ok).toBe(false)
+
+      // 4. Main context preamble explicitly guides non-project tasks to omit project / pass null.
+      const preamble = (await mgr.mainContextPreamble(bot.id, mainSessionId)) ?? ''
+      expect(preamble).toContain('project: null')
+      expect(preamble).toMatch(/unrelated project/i)
     } finally {
       await mgr.dispose()
     }
@@ -4097,6 +4631,43 @@ describe('BotManager & BotTools', () => {
       rawBot.grants.push({ kind: 'folder', hostId: null, path: '/etc', level: 'full' })
       await writeFile(botJsonPath, JSON.stringify(rawBot, null, 2), 'utf8')
 
+      // 12. Granted folder subdirectories dispatch cleanly and readRoots/writeRoots include them,
+      //     while symlink escapes outside the granted folder are blocked (#4281).
+      const subDataDir = path.join(dataDir, 'nested', 'ideas')
+      const outsideSecretDir = path.join(fakeHome, 'outside-secret')
+      const escapeLink = path.join(dataDir, 'escape-link')
+      await mkdir(subDataDir, { recursive: true })
+      await mkdir(outsideSecretDir, { recursive: true })
+      await symlink(outsideSecretDir, escapeLink)
+
+      expect(extraMgr.readRoots(bot.id, 'main-1')).toContain(docsDir)
+      expect(extraMgr.readRoots(bot.id, 'main-1')).toContain(dataDir)
+      expect(extraMgr.writeRoots(bot.id, 'main-1')).toContain(dataDir)
+      expect(extraMgr.writeRoots(bot.id, 'main-1')).not.toContain(docsDir)
+
+      const subReq = await extraMgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: subDataDir,
+        title: 'Work in nested granted folder',
+        prompt: 'Process nested ideas',
+        source: { kind: 'main' },
+      })
+      expect(subReq.extraFolder).toBe(true)
+      expect(subReq.worktree).toBe(false)
+      expect(subReq.status).toBe('running')
+
+      await expect(
+        extraMgr.dispatch({
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: escapeLink,
+          title: 'Symlink escape',
+          prompt: 'Try to escape granted folder',
+          source: { kind: 'main' },
+        }),
+      ).rejects.toThrow()
+
       const reloadedMgr = makeExtraManager()
       try {
         await reloadedMgr.load()
@@ -5133,6 +5704,119 @@ describe('Bot topics and grouped retries (#3696)', () => {
     await expect(
       manager.dispatch({ botId: bot.id, ...work('Review', 'req-unknown') }),
     ).rejects.toThrow(/retry_of/)
+  })
+
+  it('同一任务多次失败后通过 retry_of 重试并最终成功时，旧失败尝试不计入 needsYouCount 且重启后仍归零', async () => {
+    const bot = await makeBot()
+    await manager.sendMain({ botId: bot.id, text: 'Run deploy checks' })
+
+    // 第 1 次尝试当日失败：未被取代时应正常计入 needsYouCount。
+    const r1 = await manager.dispatch({ botId: bot.id, ...work('Deploy check') })
+    await manager.onLocalSessionUpdate({
+      sessionId: r1.sessionId!,
+      status: 'failed',
+      permissionCount: 0,
+      error: 'Network timeout #1',
+    })
+    let view = await manager.get(bot.id)
+    expect(view.needsYouCount).toBe(1)
+    expect(view.status).toBe('needs_you')
+
+    // 通过 retry_of 发起第 2 次尝试：r1 已被取代，运行中不应继续残留 needs_you。
+    const r2 = await manager.dispatch({ botId: bot.id, ...work('Deploy check', r1.id) })
+    view = await manager.get(bot.id)
+    expect(view.needsYouCount).toBe(0)
+    expect(view.status).toBe('running')
+
+    // 第 2 次尝试再次失败：仅最新失败尝试计 1，不累加已被取代的 r1。
+    await manager.onLocalSessionUpdate({
+      sessionId: r2.sessionId!,
+      status: 'failed',
+      permissionCount: 0,
+      error: 'Network timeout #2',
+    })
+    view = await manager.get(bot.id)
+    expect(view.needsYouCount).toBe(1)
+    expect(view.status).toBe('needs_you')
+
+    // 第 3 次尝试最终成功交付：所有旧失败尝试均带 supersededBy，needsYouCount 归 0 且无 needs_you 残留。
+    const r3 = await manager.dispatch({ botId: bot.id, ...work('Deploy check', r2.id) })
+    await manager.onLocalSessionUpdate({
+      sessionId: r3.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: Date.now(),
+    })
+    view = await manager.get(bot.id)
+    expect(view.needsYouCount).toBe(0)
+    expect(view.activeCount).toBe(0)
+    expect(view.status).toBe('idle')
+
+    // 同期另有一条未被取代的当日失败任务，仍应正常计入 needsYouCount。
+    const unretried = await manager.dispatch({ botId: bot.id, ...work('Unretried task') })
+    await manager.onLocalSessionUpdate({
+      sessionId: unretried.sessionId!,
+      status: 'failed',
+      permissionCount: 0,
+      error: 'Still broken',
+    })
+    view = await manager.get(bot.id)
+    expect(view.needsYouCount).toBe(1)
+    expect(view.status).toBe('needs_you')
+
+    // 重启恢复后，持久化账本中旧失败尝试依然带 supersededBy，仅保留未取代的那 1 条。
+    await manager.dispose()
+    manager = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: sessions.bridge,
+      remote: async (): Promise<BotRemoteAnswer> => ({ ok: true, data: [] }),
+      emit: () => {},
+      log: () => {},
+      reportDebounceMs: 5,
+    })
+    await manager.load()
+    view = await manager.get(bot.id)
+    expect(view.needsYouCount).toBe(1)
+    expect(view.status).toBe('needs_you')
+
+    // 当未取代的失败任务也被重试并最终成功后，needsYouCount 彻底归 0，重启后亦不反弹。
+    const fixed = await manager.dispatch({
+      botId: bot.id,
+      ...work('Unretried task', unretried.id),
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: fixed.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: Date.now(),
+    })
+    view = await manager.get(bot.id)
+    expect(view.needsYouCount).toBe(0)
+    expect(view.status).toBe('idle')
+
+    await manager.dispose()
+    manager = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: sessions.bridge,
+      remote: async (): Promise<BotRemoteAnswer> => ({ ok: true, data: [] }),
+      emit: () => {},
+      log: () => {},
+      reportDebounceMs: 5,
+    })
+    await manager.load()
+    view = await manager.get(bot.id)
+    expect(view.needsYouCount).toBe(0)
+    expect(view.status).toBe('idle')
   })
 })
 
@@ -8297,6 +8981,7 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
     sessions: ReturnType<typeof makeFakeSessionBridge>,
     options: {
       remote?: BotManagerDeps['remote']
+      log?: BotManagerDeps['log']
     } = {},
   ): BotManager {
     const manager = new BotManager({
@@ -8310,7 +8995,7 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
       ...(options.remote ? { remote: options.remote } : {}),
       emit: () => {},
       notify: () => {},
-      log: () => {},
+      log: options.log ?? (() => {}),
       now: () => clock,
       reportDebounceMs: 10,
     })
@@ -8742,5 +9427,1168 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
     const retriedCancelled = await manager.retryPending('req-cancelled-job')
     expect(retriedCancelled.status).toBe('running')
     expect(retriedCancelled.archivedAt).toBeNull()
+  })
+
+  it('重启恢复时已被 supersededBy 取代的旧失败、审批超时、等待审批与待确认交付均不计入 needsYouCount', async () => {
+    const sessions = makeFakeSessionBridge()
+    const setup = makeRecoveryManager(sessions)
+    const bot = await setup.create({
+      name: 'Ops',
+      handle: 'ops-superseded',
+      agentId: 'claude-code',
+    })
+    const storage = new BotStorage(tmpDir, () => {})
+    const base: BotRequest = {
+      id: 'req-chain-1',
+      botId: bot.id,
+      title: 'Sync release',
+      prompt: 'Sync release',
+      source: { kind: 'main' },
+      targetHostId: 'remote-linux',
+      targetHostName: 'Linux Box',
+      targetPlatform: 'linux',
+      projectPath: '/srv/app',
+      projectName: 'app',
+      agentId: 'claude-code',
+      model: null,
+      scope: { level: 'commands', web: true },
+      worktree: false,
+      branch: null,
+      sessionId: 'work-chain-1',
+      status: 'failed',
+      summary: null,
+      error: 'Transient failure',
+      dedupKey: null,
+      createdAt: clock - 30_000,
+      updatedAt: clock - 20_000,
+      startedAt: clock - 29_000,
+      endedAt: clock - 20_000,
+      archivedAt: null,
+    }
+    await storage.saveRequests([
+      // 已被取代的当日 failed
+      { ...base, id: 'req-chain-1', supersededBy: 'req-chain-2' },
+      // 已被取代的 approval_timeout
+      {
+        ...base,
+        id: 'req-chain-2',
+        taskId: 'req-chain-1',
+        attempt: 2,
+        sessionId: 'work-chain-2',
+        status: 'approval_timeout',
+        error: null,
+        endedAt: null,
+        supersededBy: 'req-chain-3',
+      },
+      // 已被取代的 waiting_user
+      {
+        ...base,
+        id: 'req-chain-3',
+        taskId: 'req-chain-1',
+        attempt: 3,
+        sessionId: 'work-chain-3',
+        status: 'waiting_user',
+        error: null,
+        endedAt: null,
+        supersededBy: 'req-chain-4',
+      },
+      // 已被取代的待确认交付 delivered
+      {
+        ...base,
+        id: 'req-chain-4',
+        taskId: 'req-chain-1',
+        attempt: 4,
+        sessionId: 'work-chain-4',
+        status: 'delivered',
+        error: null,
+        summary: 'Ready',
+        delivery: {
+          summary: 'Ready',
+          checks: [],
+          checksMs: null,
+          rule: null,
+          steps: [],
+          base: 'dev',
+          added: 2,
+          removed: 0,
+          files: 1,
+          reportedAt: clock - 10_000,
+        },
+        supersededBy: 'req-chain-5',
+      },
+      // 最终成功交付的最新尝试（无 supersededBy）
+      {
+        ...base,
+        id: 'req-chain-5',
+        taskId: 'req-chain-1',
+        attempt: 5,
+        sessionId: 'work-chain-5',
+        status: 'delivered',
+        error: null,
+        summary: 'All done',
+        endedAt: clock - 1_000,
+        updatedAt: clock - 1_000,
+      },
+    ])
+    await setup.dispose()
+
+    const manager = makeRecoveryManager(sessions)
+    await manager.load()
+
+    const cleanView = await manager.get(bot.id)
+    expect(cleanView.needsYouCount).toBe(0)
+    expect(cleanView.status).toBe('idle')
+
+    // 再额外写入一条未被取代的当日失败，应正常计入 needsYouCount=1 且状态为 needs_you。
+    await manager.dispose()
+    await storage.saveRequests([
+      ...(await storage.loadRequests()),
+      {
+        ...base,
+        id: 'req-real-fail',
+        title: 'Real failure',
+        sessionId: 'work-real-fail',
+        status: 'failed',
+        endedAt: clock - 500,
+        updatedAt: clock - 500,
+      },
+    ])
+    const reloaded = makeRecoveryManager(sessions)
+    await reloaded.load()
+    const failedView = await reloaded.get(bot.id)
+    expect(failedView.needsYouCount).toBe(1)
+    expect(failedView.status).toBe('needs_you')
+  })
+
+  it('readWorkStateProbe 与 resumeInterruptedWaiting 严格区分 offline 与非离线 failed，绝不误报主机离线', async () => {
+    const sessions = makeFakeSessionBridge()
+    const setup = makeRecoveryManager(sessions)
+    const bot = await setup.create({ name: 'Ops', handle: 'ops-probe', agentId: 'claude-code' })
+    const storage = new BotStorage(tmpDir, () => {})
+
+    const remoteWaiting: BotRequest = {
+      id: 'req-remote-waiting',
+      botId: bot.id,
+      title: 'Remote waiting job',
+      prompt: 'Remote waiting job',
+      source: { kind: 'main' },
+      targetHostId: 'host-mac',
+      targetHostName: 'Mac Studio',
+      targetPlatform: 'darwin',
+      projectPath: '/Users/dev/app',
+      projectName: 'app',
+      agentId: 'claude-code',
+      model: null,
+      scope: { level: 'commands', web: true },
+      worktree: false,
+      branch: null,
+      sessionId: 'work-remote-1',
+      status: 'waiting_user',
+      summary: null,
+      error: null,
+      dedupKey: null,
+      createdAt: clock - 60_000,
+      updatedAt: clock - 30_000,
+      startedAt: clock - 50_000,
+      endedAt: null,
+      archivedAt: null,
+    }
+    await storage.saveRequests([remoteWaiting])
+    await setup.dispose()
+
+    let sessionStateAnswer: BotRemoteAnswer = {
+      ok: false,
+      code: 'failed',
+      message: 'Unknown remote Bot call',
+    }
+    const warnings: string[] = []
+    const manager = makeRecoveryManager(sessions, {
+      remote: async (call) => {
+        if (call.kind === 'session_state') return sessionStateAnswer
+        return { ok: true, data: null }
+      },
+      log: (level, message) => {
+        if (level === 'warn') warnings.push(message)
+      },
+    })
+    await manager.load()
+
+    // 1. 远端返回 code: 'failed'（非离线失败）：透出可诊断错误，绝不误报 "is still offline."
+    const failedErr = await manager.retryPending('req-remote-waiting').catch((e: unknown) => e)
+    expect(failedErr).toMatchObject({ code: 'unavailable' })
+    expect(String((failedErr as Error).message)).toContain('Unknown remote Bot call')
+    expect(String((failedErr as Error).message)).not.toContain('is still offline.')
+
+    // 2. 远端返回畸形 ok 响应（data 非对象）：同样视为协议失败，绝不误报离线
+    sessionStateAnswer = { ok: true, data: null }
+    const malformedErr = await manager.retryPending('req-remote-waiting').catch((e: unknown) => e)
+    expect(malformedErr).toMatchObject({ code: 'unavailable' })
+    expect(String((malformedErr as Error).message)).toContain('Invalid session state response')
+    expect(String((malformedErr as Error).message)).not.toContain('is still offline.')
+
+    // 3. 仅当远端明确返回 code: 'offline' 时，才抛出 conflict 且提示 "<host> is still offline."
+    sessionStateAnswer = {
+      ok: false,
+      code: 'offline',
+      message: 'Host host-mac is offline.',
+    }
+    await expect(manager.retryPending('req-remote-waiting')).rejects.toMatchObject({
+      code: 'conflict',
+      message: 'Mac Studio is still offline.',
+    })
+
+    // 4. 启动对账（settleCutWork）遇到 code: 'failed' 时，保留任务不误杀为 missing，并记录 warn 日志
+    await manager.dispose()
+    await storage.saveRequests([
+      {
+        ...remoteWaiting,
+        id: 'req-remote-cut-failed',
+        status: 'running',
+        cutAt: clock - 10_000,
+      },
+    ])
+    const cutWarnings: string[] = []
+    const cutManager = makeRecoveryManager(sessions, {
+      remote: async (call) => {
+        if (call.kind === 'session_state') {
+          return { ok: false, code: 'failed', message: 'Remote RPC protocol error' }
+        }
+        return { ok: true, data: null }
+      },
+      log: (level, message) => {
+        if (level === 'warn') cutWarnings.push(message)
+      },
+    })
+    await cutManager.load()
+    await vi.waitFor(() => {
+      expect(cutWarnings.some((m) => m.includes('Remote RPC protocol error'))).toBe(true)
+    })
+    const stillRunning = (await cutManager.list()).requests.find(
+      (r) => r.id === 'req-remote-cut-failed',
+    )
+    expect(stillRunning?.status).toBe('running')
+    expect(stillRunning?.sessionId).toBe('work-remote-1')
+    expect(warnings).toEqual([])
+  })
+
+  it('跨机工作会话进入 awaiting_permission 时拉取 read_work_requests 生成审批卡并通过 respond_permission 转发审批', async () => {
+    const sessions = makeFakeSessionBridge()
+    const escalatedCards: { chatSessionId: string; card: unknown }[] = []
+    sessions.bridge.addBotWorkRequestEntry = async (chatSessionId, card) => {
+      escalatedCards.push({ chatSessionId, card })
+      return 'card-entry-1'
+    }
+
+    const remoteCalls: BotRemoteCall[] = []
+    const manager = makeRecoveryManager(sessions, {
+      remote: async (call) => {
+        remoteCalls.push(call)
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'host-mac',
+                name: 'Mac Studio',
+                platform: 'darwin',
+                online: true,
+                self: false,
+                projects: [{ path: '/Users/dev/app', name: 'app' }],
+                agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+                load: { cpuPct: null, memPct: null, workingSessions: 0 },
+              },
+            ],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          return { ok: true, data: { sessionId: 'work-remote-perm', branch: null } }
+        }
+        if (call.kind === 'read_work_requests') {
+          return {
+            ok: true,
+            data: [
+              {
+                kind: 'tool',
+                id: 'tool-entry-bash',
+                toolCallId: 'call-1',
+                title: 'Run shell command',
+                toolKind: 'execute',
+                status: 'pending',
+                locations: [],
+                permission: {
+                  requestId: 'perm-remote-1',
+                  options: [
+                    { id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+                    { id: 'reject-once', name: 'Deny', kind: 'reject_once' },
+                  ],
+                },
+              },
+            ],
+          }
+        }
+        if (call.kind === 'respond_permission') {
+          return {
+            ok: true,
+            data: { permissionResult: { optionId: 'allow-once', kind: 'allow_once' } },
+          }
+        }
+        return { ok: true, data: null }
+      },
+    })
+    await manager.load()
+
+    const bot = await manager.create({
+      name: 'Ops',
+      handle: 'ops-remote-perm',
+      agentId: 'claude-code',
+      grants: [{ kind: 'computer', hostId: 'host-mac', level: 'write' }],
+    })
+    const { sessionId: mainId } = await manager.sendMain({ botId: bot.id, text: 'Deploy' })
+    const req = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'host-mac',
+      projectPath: '/Users/dev/app',
+      title: 'Run remote check',
+      prompt: 'Run remote check',
+    })
+    expect(req.status).toBe('running')
+    expect(req.sessionId).toBe('work-remote-perm')
+
+    // 远端进入 awaiting_permission -> 触发 read_work_requests 并唤醒 Bot 主对话
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-mac',
+      sessionId: 'work-remote-perm',
+      status: 'awaiting_permission',
+      permissionCount: 1,
+    })
+
+    await vi.waitFor(() => {
+      expect(remoteCalls.some((c) => c.kind === 'read_work_requests')).toBe(true)
+      expect(sessions.sent.some((s) => s.sessionId === mainId)).toBe(true)
+    })
+
+    // Bot 升级该远端权限请求 -> 主对话生成审批卡且任务进入带审批卡的 waiting_user
+    await manager.escalateWorkRequestFromBot({
+      botId: bot.id,
+      workSessionId: 'work-remote-perm',
+      requestId: 'perm-remote-1',
+    })
+    const escalated = (await manager.list()).requests.find((r) => r.id === req.id)
+    expect(escalated?.status).toBe('waiting_user')
+    expect(escalated?.escalatedEntryId).toBe('card-entry-1')
+    expect(escalated?.waitingTitle).toBeTruthy()
+    expect(escalated?.askedAt).toBeDefined()
+    expect(escalatedCards).toHaveLength(1)
+    expect(escalatedCards[0]?.chatSessionId).toBe(mainId)
+
+    // 用户批准审批卡 -> 通过 respond_permission 转发回远端主机
+    const result = await manager.answerEscalatedWorkRequest(mainId, 'perm-remote-1', {
+      optionId: 'allow-once',
+    })
+    expect(result).toEqual({ optionId: 'allow-once', kind: 'allow_once' })
+    expect(remoteCalls).toContainEqual({
+      kind: 'respond_permission',
+      hostId: 'host-mac',
+      sessionId: 'work-remote-perm',
+      requestId: 'perm-remote-1',
+      answer: { optionId: 'allow-once' },
+    })
+  })
+
+  it('caches Bot memoryCount across repeated list() calls and clips oversized request fields in client projections', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-perf-'))
+    const sessions = makeFakeSessionBridge()
+    let memoryReads = 0
+    let currentMemories = 3
+    const emitted: HostEvent[] = []
+    const manager = new BotManager({
+      userDataPath: dir,
+      platform: 'darwin',
+      hostName: () => 'My Mac',
+      settings: () => makeHostSettings({ bots: { maxConcurrent: 4, allowAgentHandoff: true } }),
+      sessions: sessions.bridge,
+      agents: () => [fakeAgent('claude-code', 'Claude Code')],
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 0 }],
+      memoryCount: async () => {
+        memoryReads++
+        return currentMemories
+      },
+      emit: (e) => emitted.push(e),
+      notify: () => {},
+      log: () => {},
+    })
+    try {
+      await manager.load()
+
+      const bot = await manager.create({
+        name: 'PerfBot',
+        handle: 'perf-bot',
+        agentId: 'claude-code',
+        grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'write' }],
+      })
+      // create() 触发一次 toView 读取记忆计数
+      const readsAfterCreate = memoryReads
+      expect(readsAfterCreate).toBe(1)
+
+      // 连续多次 list() 必须直接命中 memoryCount 缓存，零额外扫盘
+      const firstList = await manager.list()
+      const secondList = await manager.list()
+      expect(firstList.bots[0]?.memoryCount).toBe(3)
+      expect(secondList.bots[0]?.memoryCount).toBe(3)
+      expect(memoryReads).toBe(readsAfterCreate)
+
+      // 记忆发生变更后缓存失效并重算
+      currentMemories = 5
+      await manager.onBotMemoryChanged(bot.id)
+      expect(memoryReads).toBe(readsAfterCreate + 1)
+      expect((await manager.list()).bots[0]?.memoryCount).toBe(5)
+
+      // 超长 prompt / summary 在下发给客户端的 list() 与 bot.request 事件中被裁剪为预览，宿主内部仍保留原文
+      const hugePrompt = `PROMPT_HEAD_${'P'.repeat(2500)}_PROMPT_TAIL`
+      const hugeSummary = `SUMMARY_HEAD_${'S'.repeat(3000)}_SUMMARY_TAIL`
+      const req = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Huge payload task',
+        prompt: hugePrompt,
+      })
+      sessions.repliesBySession.set(req.sessionId!, hugeSummary)
+      await manager.onLocalSessionUpdate({
+        sessionId: req.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+      })
+
+      const listedReq = (await manager.list()).requests.find((item) => item.id === req.id)
+      expect(listedReq).toBeDefined()
+      expect(listedReq!.prompt.length).toBeLessThanOrEqual(512)
+      expect(listedReq!.prompt.startsWith('PROMPT_HEAD_')).toBe(true)
+      expect(listedReq!.prompt.endsWith('…')).toBe(true)
+      expect(listedReq!.summary!.length).toBeLessThanOrEqual(1024)
+      expect(listedReq!.summary!.endsWith('…')).toBe(true)
+
+      const broadcastReq = emitted
+        .filter((e): e is Extract<HostEvent, { type: 'bot.request' }> => e.type === 'bot.request')
+        .at(-1)?.request
+      expect(broadcastReq?.prompt.length).toBeLessThanOrEqual(512)
+      expect((broadcastReq?.summary ?? '').length).toBeLessThanOrEqual(1024)
+
+      // 通过 readRequestReply 读取仍能完整取回未经裁剪的答复原文
+      const fullReply = await manager.readRequestReply(bot.id, req.id)
+      expect(fullReply).toBe(hugeSummary)
+    } finally {
+      await manager.dispose()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('carries owner personal Bot chat live permissions (Full access / Auto / Accept edits) into local, remote, queued, two-hop folder work, and userSessionLevel while keeping external entries strictly capped', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-owner-inherit-'))
+    const userDataDir = path.join(dir, 'userdata')
+    const homeDir = path.join(dir, 'home')
+    const extraDir = path.join(homeDir, 'notes')
+    await mkdir(userDataDir, { recursive: true })
+    await mkdir(extraDir, { recursive: true })
+    const sessions = makeFakeSessionBridge()
+    const ranks = new Map<string, 1 | 2 | 3 | 4>()
+    sessions.bridge.starterRank = (sessionId) => ranks.get(sessionId) ?? null
+    const remoteCalls: BotRemoteCall[] = []
+    let remoteSeq = 1
+    let remoteOnline = true
+    const manager = new BotManager({
+      userDataPath: userDataDir,
+      platform: 'darwin',
+      homeDir,
+      hostName: () => 'My Mac',
+      settings: () => makeHostSettings({ bots: { maxConcurrent: 50, allowAgentHandoff: true } }),
+      sessions: sessions.bridge,
+      agents: () => [
+        fakeAgent('claude-code', 'Claude Code', true),
+        fakeAgent('codex', 'Codex', true),
+      ],
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 0 }],
+      remote: async (call) => {
+        remoteCalls.push(call)
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'host-linux',
+                name: 'Linux Box',
+                platform: 'linux',
+                online: remoteOnline,
+                self: false,
+                projects: [{ path: '/srv/api', name: 'api' }],
+                agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+                load: { cpuPct: null, memPct: null, workingSessions: 0 },
+              },
+            ] satisfies BotHostTarget[],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          return { ok: true, data: { sessionId: `remote-work-${remoteSeq++}`, branch: 'feat/r' } }
+        }
+        return { ok: true, data: null }
+      },
+      webhooks: {
+        secret: () => null,
+        setSecret: async () => {},
+        baseUrl: () => 'https://relay.example/hooks/',
+        changed: () => {},
+        fetch: globalThis.fetch,
+      },
+      emit: () => {},
+      log: () => {},
+    })
+    managers.push(manager)
+    try {
+      await manager.load()
+      const bot = await manager.create({
+        name: 'AutoBot',
+        handle: 'autobot',
+        agentId: 'claude-code',
+        grants: [
+          { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'read' },
+          { kind: 'folder', hostId: null, path: extraDir, level: 'read' },
+          { kind: 'project', hostId: 'host-linux', path: '/srv/api', level: 'read' },
+        ],
+      })
+      const mainId = await manager.ensureMainSession(bot.id)
+
+      // 1. Personal main chat in Full access (rank 4) lifts authorized read-only project & folder to 'full'
+      //    locally and forwards permissionMode: 'full-access' remotely.
+      ranks.set(mainId, 4)
+      const localFull = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Local full work',
+        prompt: 'Fix tests',
+        source: { kind: 'main', sessionId: mainId, hostId: null },
+      })
+      expect(localFull.level).toBe('full')
+      expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+        level: 'full',
+        bot: expect.objectContaining({ sourceKind: 'main' }),
+      })
+
+      const folderFull = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: extraDir,
+        title: 'Folder full work',
+        prompt: 'Update notes',
+        source: { kind: 'main', sessionId: mainId, hostId: null },
+      })
+      expect(folderFull.level).toBe('full')
+
+      const remoteFull = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/api',
+        title: 'Remote full work',
+        prompt: 'Fix remote tests',
+        source: { kind: 'main', sessionId: mainId, hostId: null },
+      })
+      expect(remoteFull.level).toBe('full')
+      expect(
+        remoteCalls.find(
+          (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
+            c.kind === 'dispatch_session' && c.title === 'Remote full work',
+        ),
+      ).toMatchObject({ permissionMode: 'full-access' })
+
+      // Explicit narrowing via params.level still lowers below full and omits remote permissionMode for 'read'.
+      const narrowed = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/api',
+        title: 'Explicit read',
+        prompt: 'Inspect only',
+        level: 'read',
+        source: { kind: 'main', sessionId: mainId, hostId: null },
+      })
+      expect(narrowed.level).toBe('read')
+      const narrowedCall = remoteCalls.find(
+        (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
+          c.kind === 'dispatch_session' && c.title === 'Explicit read',
+      )
+      expect(narrowedCall?.permissionMode).toBeUndefined()
+
+      // userSessionLevel lifts authorized read-only project to 'full' for Full-access personal main chat.
+      expect(
+        manager.userSessionLevel(bot.id, mainId, null, {
+          hostId: null,
+          projectPath: '/Users/dev/app',
+        }),
+      ).toBe('full')
+
+      // Queued / offline waiting_host request keeps level 'full' across retryPending while main stays Full access.
+      remoteOnline = false
+      const heldFull = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/api',
+        title: 'Held full work',
+        prompt: 'Run when online',
+        source: { kind: 'main', sessionId: mainId, hostId: null },
+      })
+      expect(heldFull.status).toBe('waiting_host')
+      expect(heldFull.level).toBe('full')
+      remoteOnline = true
+      const retriedFull = await manager.retryPending(heldFull.id)
+      expect(retriedFull.level).toBe('full')
+      expect(
+        remoteCalls.find(
+          (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
+            c.kind === 'dispatch_session' && c.title === 'Held full work',
+        ),
+      ).toMatchObject({ permissionMode: 'full-access' })
+
+      // 2. Two-hop owner folder-work (full) -> local & remote project dispatch inherits 'full'.
+      const wsFull = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        title: 'Owner folder orchestrator',
+        prompt: 'Coordinate project work',
+        source: { kind: 'main', sessionId: mainId, hostId: null },
+      })
+      expect(wsFull.level).toBe('full')
+      const twoHopLocal = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Two-hop local',
+        prompt: 'Execute in repo',
+        parentSessionId: wsFull.sessionId!,
+      })
+      expect(twoHopLocal.level).toBe('full')
+      const twoHopRemote = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/api',
+        title: 'Two-hop remote',
+        prompt: 'Execute remotely',
+        parentSessionId: wsFull.sessionId!,
+      })
+      expect(twoHopRemote.level).toBe('full')
+      expect(
+        remoteCalls.find(
+          (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
+            c.kind === 'dispatch_session' && c.title === 'Two-hop remote',
+        ),
+      ).toMatchObject({ permissionMode: 'full-access' })
+
+      // 3. Personal main chat in Auto (rank 3) and Accept edits (rank 2) lifts to commands / write
+      //    and forwards permissionMode: 'auto' / 'accept-edits' remotely.
+      ranks.set(mainId, 3)
+      const remoteAuto = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/api',
+        title: 'Remote auto work',
+        prompt: 'Run tests',
+        source: { kind: 'main', sessionId: mainId, hostId: null },
+      })
+      expect(remoteAuto.level).toBe('commands')
+      expect(
+        remoteCalls.find(
+          (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
+            c.kind === 'dispatch_session' && c.title === 'Remote auto work',
+        ),
+      ).toMatchObject({ permissionMode: 'auto' })
+
+      ranks.set(mainId, 2)
+      const remoteWrite = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/api',
+        title: 'Remote write work',
+        prompt: 'Edit docs',
+        source: { kind: 'main', sessionId: mainId, hostId: null },
+      })
+      expect(remoteWrite.level).toBe('write')
+      expect(
+        remoteCalls.find(
+          (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
+            c.kind === 'dispatch_session' && c.title === 'Remote write work',
+        ),
+      ).toMatchObject({ permissionMode: 'accept-edits' })
+
+      // 4. External channel, webhook, and external group chat stay strictly capped even while mainId is Full access.
+      ranks.set(mainId, 4)
+      await manager.update(bot.id, {
+        grants: [
+          { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' },
+          { kind: 'project', hostId: 'host-linux', path: '/srv/api', level: 'commands' },
+        ],
+      })
+      const extChannel = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'External channel job',
+        prompt: 'Check PR',
+        source: { kind: 'channel', channelKey: 'slack', channelTitle: 'Slack' },
+      })
+      expect(extChannel.level).toBe('read')
+
+      const hook = await manager.createWebhook(bot.id, {
+        name: 'CI Hook',
+        instruction: 'Inspect failure',
+        maxLevel: 'write',
+      })
+      const extWebhook = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Webhook job',
+        prompt: 'Check build',
+        source: { kind: 'webhook', webhookId: hook.webhookId },
+      })
+      expect(extWebhook.level).toBe('write')
+
+      // External group chat (outside chat) stays capped at channel maxLevel and tags bot_work as sourceKind: 'channel'.
+      const tgChannelKey = 'plugin:telegram-plugin:telegram'
+      await manager.bindChannel(bot.id, tgChannelKey, {
+        enabled: true,
+        maxLevel: 'commands',
+      })
+      const rawBot = (manager as unknown as { bots: Map<string, Bot> }).bots.get(bot.id)!
+      const groupSessionId = 'group-chat-session-1'
+      rawBot.chats = [
+        ...(rawBot.chats ?? []),
+        {
+          id: 'chat-group-1',
+          kind: 'channel',
+          sessionId: groupSessionId,
+          title: 'Team Group',
+          archived: false,
+          createdAt: 1,
+          updatedAt: 1,
+          channel: {
+            channelKey: tgChannelKey,
+            chatId: 'tg-group-1',
+          },
+        },
+      ]
+      ranks.set(groupSessionId, 4)
+      const groupReq = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Group job',
+        prompt: 'Run check',
+        source: { kind: 'main', sessionId: groupSessionId, hostId: null },
+      })
+      expect(groupReq.status).toBe('running')
+      expect(groupReq.level).toBe('commands')
+      expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+        level: 'commands',
+        bot: expect.objectContaining({ sourceKind: 'channel' }),
+      })
+      expect(
+        manager.userSessionLevel(bot.id, groupSessionId, null, {
+          hostId: null,
+          projectPath: '/Users/dev/app',
+        }),
+      ).toBe('commands')
+
+      // Unauthorized target is still rejected even when personal main chat is in Full access.
+      await expect(
+        manager.dispatch({
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: '/Users/dev/secret',
+          title: 'Secret job',
+          prompt: 'Read secret',
+          source: { kind: 'main', sessionId: mainId, hostId: null },
+        }),
+      ).rejects.toThrow()
+    } finally {
+      await manager.dispose()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('Bot cross-agent model fallback guard (#5092)', () => {
+  it('guards bot.model fallback on cross-agent project, remote, workspace, and chat starts', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-model-guard-'))
+    const userDataDir = path.join(dir, 'user-data')
+    const homeDir = path.join(dir, 'home')
+    await mkdir(userDataDir, { recursive: true })
+    await mkdir(homeDir, { recursive: true })
+
+    const sessions = makeFakeSessionBridge()
+    const remoteCalls: BotRemoteCall[] = []
+    let remoteSeq = 1
+    const manager = new BotManager({
+      userDataPath: userDataDir,
+      platform: 'darwin',
+      homeDir,
+      hostName: () => 'My Mac',
+      settings: () => makeHostSettings({ bots: { maxConcurrent: 20, allowAgentHandoff: true } }),
+      sessions: sessions.bridge,
+      agents: () => [
+        fakeAgent('claude-code', 'Claude Code', true),
+        fakeAgent('codex', 'Codex', true),
+      ],
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 0 }],
+      remote: async (call) => {
+        remoteCalls.push(call)
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'host-linux',
+                name: 'Linux Box',
+                platform: 'linux',
+                online: true,
+                self: false,
+                projects: [{ path: '/srv/api', name: 'api' }],
+                agents: [
+                  { id: 'claude-code', name: 'Claude Code', ready: true, mcp: true },
+                  { id: 'codex', name: 'Codex', ready: true, mcp: true },
+                ],
+                load: { cpuPct: null, memPct: null, workingSessions: 0 },
+              },
+            ] satisfies BotHostTarget[],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          return { ok: true, data: { sessionId: `remote-work-${remoteSeq++}`, branch: 'feat/r' } }
+        }
+        return { ok: true, data: null }
+      },
+      emit: () => {},
+      log: () => {},
+    })
+    try {
+      await manager.load()
+      const bot = await manager.create({
+        name: 'ClaudeBot',
+        handle: 'claudebot',
+        agentId: 'claude-code',
+        model: 'claude-opus-4-6',
+        effort: 'high',
+        grants: [
+          { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' },
+          { kind: 'project', hostId: 'host-linux', path: '/srv/api', level: 'commands' },
+        ],
+      })
+
+      // 1. Project-bound cross-agent dispatch with omitted model/effort does not leak bot.model/bot.effort.
+      const crossProject = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Cross-agent project',
+        prompt: 'Inspect project with Codex',
+        agentId: 'codex',
+      })
+      expect(crossProject.agentId).toBe('codex')
+      expect(crossProject.model).toBeNull()
+      expect(crossProject.effort).toBeUndefined()
+      const crossProjectCall = vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]
+      expect(crossProjectCall).toMatchObject({ agentId: 'codex', model: null })
+      expect(crossProjectCall?.effort).toBeUndefined()
+
+      // 2. Remote project-bound cross-agent dispatch also guards bot.model/bot.effort.
+      const crossRemote = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/api',
+        title: 'Cross-agent remote',
+        prompt: 'Inspect remote repo with Codex',
+        agentId: 'codex',
+      })
+      expect(crossRemote.agentId).toBe('codex')
+      expect(crossRemote.model).toBeNull()
+      expect(crossRemote.effort).toBeUndefined()
+      const crossRemoteCall = remoteCalls.find(
+        (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
+          c.kind === 'dispatch_session' && c.title === 'Cross-agent remote',
+      )
+      expect(crossRemoteCall).toMatchObject({ agentId: 'codex', model: null })
+      expect(crossRemoteCall?.effort).toBeUndefined()
+
+      // 3. Project-bound cross-agent dispatch honors explicit model and effort.
+      const crossProjectExplicit = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Cross-agent explicit',
+        prompt: 'Inspect with explicit model',
+        agentId: 'codex',
+        model: '  gpt-5.4  ',
+        effort: 'xhigh',
+      })
+      expect(crossProjectExplicit.model).toBe('gpt-5.4')
+      expect(crossProjectExplicit.effort).toBe('xhigh')
+      expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+        agentId: 'codex',
+        model: 'gpt-5.4',
+        effort: 'xhigh',
+      })
+
+      // 4. Project-bound same-agent dispatch preserves bot.model/bot.effort when omitted,
+      //    and respects explicit null or blank string without falling back.
+      const sameProject = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Same-agent default',
+        prompt: 'Inspect with default agent',
+      })
+      expect(sameProject.agentId).toBe('claude-code')
+      expect(sameProject.model).toBe('claude-opus-4-6')
+      expect(sameProject.effort).toBe('high')
+      expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+        agentId: 'claude-code',
+        model: 'claude-opus-4-6',
+        effort: 'high',
+      })
+
+      const sameProjectNull = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Same-agent explicit null',
+        prompt: 'Use harness default model',
+        agentId: 'claude-code',
+        model: null,
+        effort: null,
+      })
+      expect(sameProjectNull.model).toBeNull()
+      expect(sameProjectNull.effort).toBeUndefined()
+      expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+        agentId: 'claude-code',
+        model: null,
+      })
+
+      const sameProjectBlank = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Same-agent blank model',
+        prompt: 'Blank model string clears fallback',
+        model: '   ',
+        effort: '   ',
+      })
+      expect(sameProjectBlank.model).toBeNull()
+      expect(sameProjectBlank.effort).toBeUndefined()
+      expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+        agentId: 'claude-code',
+        model: null,
+      })
+
+      // 5. Workspace cross-agent dispatch with omitted model/effort does not leak bot.model/bot.effort.
+      const crossWorkspace = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        title: 'Cross-agent workspace',
+        prompt: 'Work in Bot folder with Codex',
+        agentId: 'codex',
+      })
+      expect(crossWorkspace.agentId).toBe('codex')
+      expect(crossWorkspace.model).toBeNull()
+      expect(crossWorkspace.effort).toBeUndefined()
+      const crossWorkspaceCall = vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]
+      expect(crossWorkspaceCall).toMatchObject({ agentId: 'codex', model: null })
+      expect(crossWorkspaceCall?.effort).toBeUndefined()
+
+      // 6. Workspace cross-agent dispatch honors explicit model and effort.
+      const crossWorkspaceExplicit = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        title: 'Cross-agent workspace explicit',
+        prompt: 'Work in Bot folder with explicit Codex model',
+        agentId: 'codex',
+        model: 'gpt-5.4',
+        effort: 'medium',
+      })
+      expect(crossWorkspaceExplicit.model).toBe('gpt-5.4')
+      expect(crossWorkspaceExplicit.effort).toBe('medium')
+      expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+        agentId: 'codex',
+        model: 'gpt-5.4',
+        effort: 'medium',
+      })
+
+      // 7. Workspace same-agent dispatch preserves bot.model/bot.effort when omitted, and
+      //    normalizes explicit null/blank string to null.
+      const sameWorkspace = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        title: 'Same-agent workspace',
+        prompt: 'Work in Bot folder with default agent',
+      })
+      expect(sameWorkspace.agentId).toBe('claude-code')
+      expect(sameWorkspace.model).toBe('claude-opus-4-6')
+      expect(sameWorkspace.effort).toBe('high')
+      expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+        agentId: 'claude-code',
+        model: 'claude-opus-4-6',
+        effort: 'high',
+      })
+
+      const sameWorkspaceBlank = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        title: 'Same-agent workspace blank',
+        prompt: 'Blank model clears fallback',
+        model: '  ',
+      })
+      expect(sameWorkspaceBlank.model).toBeNull()
+      expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+        agentId: 'claude-code',
+        model: null,
+      })
+
+      // 8. Main/extra chat start via chatStartBot guards cross-agent fallback and normalizes blank strings.
+      await manager.sendMain({
+        botId: bot.id,
+        text: 'Start main chat on Codex without explicit model',
+        start: { agentId: 'codex' },
+      })
+      expect(
+        vi.mocked(sessions.bridge.createMainSession).mock.calls.at(-1)?.[0]?.bot,
+      ).toMatchObject({
+        agentId: 'codex',
+        model: null,
+        effort: null,
+      })
+
+      const { chatId } = await manager.newChat(bot.id)
+      await manager.sendChat({
+        botId: bot.id,
+        chatId,
+        text: 'Start extra chat with blank model string',
+        start: { model: '   ', effort: '   ' },
+      })
+      expect(
+        vi.mocked(sessions.bridge.createMainSession).mock.calls.at(-1)?.[0]?.bot,
+      ).toMatchObject({
+        agentId: 'claude-code',
+        model: null,
+        effort: null,
+      })
+    } finally {
+      await manager.dispose()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('invalidates remoteTargetsCache, dirties open Bot chats, and emits bot.targetsChanged on host_renamed (#5101)', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-5101-'))
+    const localSessions = makeFakeSessionBridge()
+    let listTargetsCalls = 0
+    let nowMs = 20_000
+    let remoteMode: 'fast' | 'hang' = 'fast'
+    let remoteHostName = 'mac'
+    const localEvents: HostEvent[] = []
+    const mgr = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'MacBook',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1000 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: localSessions.bridge,
+      remote: async (call) => {
+        if (call.kind === 'list_targets') {
+          listTargetsCalls += 1
+          if (remoteMode === 'hang') {
+            return new Promise<BotRemoteAnswer>(() => {})
+          }
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'remote-1',
+                name: remoteHostName,
+                platform: 'linux',
+                online: true,
+                self: false,
+                projects: [{ path: '/srv/app', name: 'app' }],
+                agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+                load: null,
+              } satisfies BotHostTarget,
+            ],
+          }
+        }
+        return { ok: true, data: null }
+      },
+      emit: (event) => {
+        localEvents.push(event)
+      },
+      log: () => {},
+      now: () => nowMs,
+      preambleRemoteTimeoutMs: 40,
+    })
+
+    try {
+      const bot = await mgr.create({
+        name: 'Ops Bot',
+        handle: 'opsbot',
+        agentId: 'claude-code',
+        grants: [
+          { kind: 'computer', hostId: null, level: 'write' },
+          { kind: 'computer', hostId: 'remote-1', level: 'write' },
+        ],
+      })
+      const mainSessionId = await mgr.ensureMainSession(bot.id, 'Hello')
+
+      // 1. Warm remoteTargetsCache with the initial name `mac`.
+      const initialPreamble = await mgr.mainContextPreamble(bot.id)
+      expect(initialPreamble).toContain('mac')
+      expect(listTargetsCalls).toBe(1)
+
+      // Within the 30s TTL, cache is reused without hitting remote list_targets.
+      nowMs += 5_000
+      const cachedPreamble = await mgr.mainContextPreamble(bot.id)
+      expect(cachedPreamble).toContain('mac')
+      expect(listTargetsCalls).toBe(1)
+
+      // 2. Rename the remote host to `wcc-dev` while still within the TTL.
+      localEvents.length = 0
+      localSessions.dirtyMainSessions.length = 0
+      remoteHostName = 'wcc-dev'
+      await mgr.onRemoteEvent({ kind: 'host_renamed', hostId: 'remote-1', hostName: 'wcc-dev' })
+
+      expect(localEvents).toContainEqual({ type: 'bot.targetsChanged' })
+      expect(localSessions.dirtyMainSessions).toContain(mainSessionId)
+
+      // 3. Even if the remote probe times out right after rename, cached fallback already holds `wcc-dev`.
+      remoteMode = 'hang'
+      const fallbackPreamble = await mgr.mainContextPreamble(bot.id)
+      expect(listTargetsCalls).toBe(2)
+      expect(fallbackPreamble).toContain('wcc-dev')
+      expect(fallbackPreamble).not.toContain('- mac (linux')
+
+      // 4. When the remote probe succeeds, the invalidated cache refreshes cleanly with the new name.
+      remoteMode = 'fast'
+      const refreshedPreamble = await mgr.mainContextPreamble(bot.id)
+      expect(listTargetsCalls).toBe(3)
+      expect(refreshedPreamble).toContain('wcc-dev')
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
   })
 })

@@ -1,5 +1,5 @@
-// Settings › Agents › Sessions agents start: how many sessions one session's agent may have
-// working at once, start in a day, and be woken by reports. All are the host's.
+// Settings > Agents > Sessions agents start: optional host-wide limits on concurrent working
+// child sessions, reports per user message, and unarchived child sessions (empty = unlimited).
 
 import { useTranslation } from 'react-i18next'
 import type { StartedLimitKey } from '@shared/started-sessions'
@@ -10,8 +10,8 @@ import { LimitField } from './started-rows'
 
 const ROWS: readonly { key: StartedLimitKey; setting: SettingId }[] = [
   { key: 'working', setting: 'agents.started-working' },
-  { key: 'daily', setting: 'agents.started-daily' },
   { key: 'reports', setting: 'agents.started-reports' },
+  { key: 'unarchived', setting: 'agents.started-unarchived' },
 ]
 
 /** The group of limits, under Idle sessions. */

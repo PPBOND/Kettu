@@ -20,6 +20,13 @@ import {
 } from 'node:fs/promises'
 import path from 'node:path'
 import {
+  normalizeLocalCustomSkillId,
+  type HostSyncAppliedCustomSkill,
+  type HostSyncCustomSkillFile,
+  type HostSyncCustomSkillInput,
+  type HostSyncCustomSkillItem,
+} from '@shared/config-sync-bridge'
+import {
   MARKET_KEPT_MS,
   SKILL_NAME,
   catalogSkillId,
@@ -47,7 +54,8 @@ import type { SkillsListResponse } from '../codex/protocol'
 import type { SessionOptions } from '../connection'
 import { HostError } from '../errors'
 import type { Env } from '../find-command'
-import { allKettuSkills, type GuideFlags } from '../guide/guide'
+import { BUILTIN_SKILL_GROUP } from '@shared/kettu-builtin'
+import { allKettuSkills, isSkillDisabledByGroup, type GuideFlags } from '../guide/guide'
 import { kettuSkillDirs, kettuSkillRoot, writeKettuSkills } from '../guide/skill-files'
 import { t } from '../i18n'
 import { JsonFile, type LogFn } from '../storage'
@@ -94,11 +102,90 @@ const TAR_LIMITS: TarLimits = {
   timeoutMs: 120_000,
 }
 const SKILL_LIMITS: FolderLimits = { files: 1_000, bytes: 50 * 1024 * 1024 }
+/** Reinstallable dependency, VCS, and cache directories skipped when scanning or copying skills. */
+export const SKILL_IGNORED_DIRS: ReadonlySet<string> = new Set([
+  'node_modules',
+  '.git',
+  '.hg',
+  '.svn',
+  '__pycache__',
+  '.venv',
+  'venv',
+  '.pytest_cache',
+  '.mypy_cache',
+  '.ruff_cache',
+])
+/** OS metadata files skipped when scanning or copying skills. */
+export const SKILL_IGNORED_FILES: ReadonlySet<string> = new Set([
+  '.ds_store',
+  'thumbs.db',
+  'desktop.ini',
+])
+const MAX_CHILD_SKILL_SCAN = 256
 const PARTIAL = '.partial-'
 const MAX_PATH = 512
 const MAX_LICENSE = 512
 const MAX_TOOLS = 64
 const MAX_TOOL = 200
+/** 自建纯文本 Skill 云同步单文件体积上限（与主进程 provider.ts 对齐：128 KB）。 */
+const SYNC_CUSTOM_SKILL_MAX_FILE_BYTES = 128 * 1024
+/** 自建纯文本 Skill 云同步单目录总体积上限（与主进程 provider.ts 对齐：512 KB）。 */
+const SYNC_CUSTOM_SKILL_MAX_TOTAL_BYTES = 512 * 1024
+/** 自建 Skill 同步拒绝的二进制文件扩展名集合。 */
+const SYNC_BINARY_EXTENSIONS = new Set([
+  '.exe',
+  '.dll',
+  '.so',
+  '.dylib',
+  '.bin',
+  '.wasm',
+  '.node',
+  '.zip',
+  '.tar',
+  '.gz',
+  '.tgz',
+  '.7z',
+  '.rar',
+  '.dmg',
+  '.pkg',
+  '.msi',
+  '.app',
+  '.elf',
+  '.class',
+  '.jar',
+  '.pyc',
+  '.o',
+  '.a',
+  '.lib',
+])
+
+/** 校验自建 Skill 同步文件的相对路径是否绝对安全（严禁 `..`、绝对路径、盘符、反斜杠、空字节与控制字符）。 */
+function validateSyncSkillRelativePath(rawPath: string): string | null {
+  if (typeof rawPath !== 'string' || rawPath.length === 0 || rawPath.length > MAX_PATH) return null
+  // eslint-disable-next-line no-control-regex
+  if (rawPath.includes('\0') || rawPath.includes('\\') || /[\u0000-\u001f\u007f]/.test(rawPath)) {
+    return null
+  }
+  if (rawPath.startsWith('/') || /^[A-Za-z]:/.test(rawPath)) return null
+  const segments = rawPath.split('/')
+  if (segments.some((seg) => seg === '' || seg === '.' || seg === '..')) return null
+  return segments.join('/')
+}
+
+/** 检测相对路径扩展名或字节流是否属于二进制文件。 */
+function isSyncBinaryFile(relativePath: string, bytes: Buffer): boolean {
+  const lower = relativePath.toLowerCase()
+  const dot = lower.lastIndexOf('.')
+  if (dot >= 0 && SYNC_BINARY_EXTENSIONS.has(lower.slice(dot))) return true
+  return bytes.includes(0)
+}
+
+/** 清理用于写入 settings.marketplace.skills 的单行描述文本（无控制字符，长度 1..1024）。 */
+function cleanSyncedSkillDescription(raw: string, fallback: string): string {
+  // eslint-disable-next-line no-control-regex
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim()
+  return (cleaned || fallback).slice(0, 1024)
+}
 
 /** A repository's copy as last unpacked: its skills at one commit. */
 export interface RepositoryCopy {
@@ -381,6 +468,190 @@ export class MarketSkillsService {
     return path.join(this.store, skillFolder(skill.id), skill.name)
   }
 
+  /**
+   * 导出用户自建纯文本 Skill 目录（仅 `source === 'local'`，与 Marketplace 引用 `refs` 及插件技能彻底区分），
+   * 递归读取纯文本文件并跳过符号链接与二进制文件，交由主进程 provider.ts 做进一步脱敏与上限校验。
+   */
+  async exportCustomSkillsForSync(): Promise<HostSyncCustomSkillInput[]> {
+    const customSkills = this.deps.settings().filter((skill) => skill.source === 'local')
+    const out: HostSyncCustomSkillInput[] = []
+
+    for (const skill of customSkills) {
+      const dir = this.managedSkillDir(skill)
+      const rootInfo = await lstat(dir).catch(() => null)
+      if (!rootInfo || rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) continue
+
+      const files: HostSyncCustomSkillFile[] = []
+      let totalBytes = 0
+      const walk = async (currentDir: string, prefix: string, depth: number): Promise<void> => {
+        if (depth > 16) return
+        const entries = await readdir(currentDir, { withFileTypes: true }).catch(() => [])
+        for (const entry of entries) {
+          if (isIgnoredSkillEntry(entry)) continue
+          const full = path.join(currentDir, entry.name)
+          const info = await lstat(full).catch(() => null)
+          // 严禁跟随任何符号链接（包括目录与文件软链）
+          if (!info || info.isSymbolicLink()) continue
+          const relativePath = prefix === '' ? entry.name : `${prefix}/${entry.name}`
+          if (info.isDirectory()) {
+            await walk(full, relativePath, depth + 1)
+            continue
+          }
+          if (!info.isFile()) continue
+          if (info.size > SYNC_CUSTOM_SKILL_MAX_FILE_BYTES) continue
+          const safeRel = validateSyncSkillRelativePath(relativePath)
+          if (!safeRel) continue
+          const buf = await readFile(full).catch(() => null)
+          if (!buf || isSyncBinaryFile(safeRel, buf)) continue
+          if (totalBytes + buf.byteLength > SYNC_CUSTOM_SKILL_MAX_TOTAL_BYTES) continue
+          totalBytes += buf.byteLength
+          files.push({
+            relativePath: safeRel,
+            content: buf.toString('utf8'),
+          })
+        }
+      }
+
+      await walk(dir, '', 0)
+      if (files.length === 0 || !files.some((file) => file.relativePath === SKILL_FILE)) continue
+      files.sort((a, b) => a.relativePath.localeCompare(b.relativePath))
+      out.push({
+        id: skill.id,
+        name: skill.name,
+        description: skill.description,
+        agents: skill.agents === 'all' ? 'all' : [...skill.agents],
+        on: Boolean(skill.on),
+        files,
+      })
+    }
+
+    return out
+  }
+
+  /**
+   * 原子写入来自云同步的自建纯文本 Skill 目录：
+   * 严格拦截路径穿越（`..` / 绝对路径 / 空字节）、符号链接穿越、二进制文件与体积超限。
+   */
+  async syncUpsertCustomSkill(item: HostSyncCustomSkillItem): Promise<HostSyncAppliedCustomSkill> {
+    if (!SKILL_NAME.test(item.name)) {
+      throw new HostError('invalid_params', `Invalid synced custom skill name: ${item.name}`)
+    }
+    if (!Array.isArray(item.files) || item.files.length === 0) {
+      throw new HostError('invalid_params', `Synced custom skill "${item.id}" contains no files`)
+    }
+
+    const seenPaths = new Set<string>()
+    let totalBytes = 0
+    const skillFiles: SkillFiles = []
+
+    for (const file of item.files) {
+      const safeRel = validateSyncSkillRelativePath(file.relativePath)
+      if (!safeRel) {
+        throw new HostError(
+          'invalid_params',
+          `Rejected unsafe relativePath in synced custom skill "${item.id}": ${file.relativePath}`,
+        )
+      }
+      const dedupKey = safeRel.normalize('NFC').toLowerCase()
+      if (seenPaths.has(dedupKey)) {
+        throw new HostError(
+          'invalid_params',
+          `Duplicate path in synced custom skill "${item.id}": ${safeRel}`,
+        )
+      }
+      seenPaths.add(dedupKey)
+      if (typeof file.content !== 'string' || file.content.includes('\0')) {
+        throw new HostError(
+          'invalid_params',
+          `Rejected binary or invalid content in synced custom skill "${item.id}": ${safeRel}`,
+        )
+      }
+      const buf = Buffer.from(file.content, 'utf8')
+      if (isSyncBinaryFile(safeRel, buf)) {
+        throw new HostError(
+          'invalid_params',
+          `Rejected binary file in synced custom skill "${item.id}": ${safeRel}`,
+        )
+      }
+      if (buf.byteLength > SYNC_CUSTOM_SKILL_MAX_FILE_BYTES) {
+        throw new HostError(
+          'invalid_params',
+          `File "${safeRel}" in synced custom skill "${item.id}" exceeds size limit`,
+        )
+      }
+      totalBytes += buf.byteLength
+      if (totalBytes > SYNC_CUSTOM_SKILL_MAX_TOTAL_BYTES) {
+        throw new HostError(
+          'invalid_params',
+          `Synced custom skill "${item.id}" exceeds total size limit`,
+        )
+      }
+      skillFiles.push({ path: safeRel, data: buf, mode: 0o644 })
+    }
+
+    if (!skillFiles.some((file) => file.path === SKILL_FILE)) {
+      throw new HostError(
+        'invalid_params',
+        `Synced custom skill "${item.id}" is missing ${SKILL_FILE}`,
+      )
+    }
+
+    const parsedInfo = skillInfo(skillText(skillFiles), item.name)
+    const localId = normalizeLocalCustomSkillId(item.id)
+    const folderName = skillFolder(localId)
+    await mkdir(this.store, { recursive: true })
+    const storeReal = await realpath(this.store)
+    const partial = path.join(storeReal, `${PARTIAL}${randomUUID()}`)
+    const skillRoot = path.resolve(partial, item.name)
+
+    try {
+      await mkdir(skillRoot, { recursive: true })
+      for (const file of skillFiles) {
+        const target = path.resolve(skillRoot, ...file.path.split('/'))
+        if (!target.startsWith(skillRoot + path.sep)) {
+          throw new HostError('invalid_params', t('marketSkills.outside', { path: file.path }))
+        }
+        await mkdir(path.dirname(target), { recursive: true })
+        const parentReal = await realpath(path.dirname(target))
+        if (parentReal !== skillRoot && !parentReal.startsWith(skillRoot + path.sep)) {
+          throw new HostError('invalid_params', t('marketSkills.outside', { path: file.path }))
+        }
+        await writeFile(target, file.data, { mode: 0o644 })
+      }
+      const finalFolder = path.join(storeReal, folderName)
+      await rm(finalFolder, { recursive: true, force: true })
+      await rename(partial, finalFolder)
+    } catch (error) {
+      await rm(partial, { recursive: true, force: true }).catch(() => {})
+      throw error
+    }
+
+    this.present.add(folderName)
+    return {
+      originalId: item.id,
+      id: localId,
+      name: item.name,
+      description: cleanSyncedSkillDescription(
+        item.description || parsedInfo.description,
+        item.name,
+      ),
+      managedDir: path.join(this.store, folderName, item.name),
+      agents: item.agents === 'all' ? 'all' : [...item.agents],
+      on: Boolean(item.on),
+    }
+  }
+
+  /** 安全清理远端已删除的自建 Skill 托管目录。 */
+  async syncDeleteCustomSkill(rawId: string): Promise<boolean> {
+    const localId = normalizeLocalCustomSkillId(rawId)
+    const folderName = skillFolder(localId)
+    const targetFolder = path.join(this.store, folderName)
+    const existed = (await lstat(targetFolder).catch(() => null)) !== null
+    await rm(targetFolder, { recursive: true, force: true })
+    this.present.delete(folderName)
+    return existed
+  }
+
   /** Where Kettu's own skills are kept. */
   private get kettuRoot(): string {
     return path.join(this.root, 'kettu-skills')
@@ -414,11 +685,17 @@ export class MarketSkillsService {
     const flags = this.deps.ownSkills?.()
     const disabled = new Set(flags?.disabledSkills ?? [])
     const builtIn = flags
-      ? allKettuSkills(flags).map(({ name, description }) => ({
-          name,
-          description,
-          enabled: !disabled.has(name),
-        }))
+      ? allKettuSkills(flags).map(({ name, description }) => {
+          const group = BUILTIN_SKILL_GROUP[name]
+          const disabledByGroup = isSkillDisabledByGroup(name, flags)
+          return {
+            name,
+            description,
+            enabled: !disabledByGroup && !disabled.has(name),
+            ...(group ? { group } : {}),
+            ...(disabledByGroup ? { disabledByGroup: true } : {}),
+          }
+        })
       : []
     return { catalog, own, error, ...(cached && { stale }), repositories, builtIn }
   }
@@ -428,19 +705,25 @@ export class MarketSkillsService {
     const flags = this.deps.ownSkills?.()
     if (!flags) return { skills: [] }
     const disabled = new Set(flags.disabledSkills ?? [])
-    const skills: BuiltinSkillInfo[] = allKettuSkills(flags).map((skill) => ({
-      name: skill.name,
-      description: skill.description,
-      enabled: !disabled.has(skill.name),
-      skillMd: skill.text,
-      files: [
-        { path: SKILL_FILE, size: Buffer.byteLength(skill.text, 'utf8') },
-        ...skill.files.map((file) => ({
-          path: file.name,
-          size: Buffer.byteLength(file.text, 'utf8'),
-        })),
-      ],
-    }))
+    const skills: BuiltinSkillInfo[] = allKettuSkills(flags).map((skill) => {
+      const group = BUILTIN_SKILL_GROUP[skill.name]
+      const disabledByGroup = isSkillDisabledByGroup(skill.name, flags)
+      return {
+        name: skill.name,
+        description: skill.description,
+        enabled: !disabledByGroup && !disabled.has(skill.name),
+        ...(group ? { group } : {}),
+        ...(disabledByGroup ? { disabledByGroup: true } : {}),
+        skillMd: skill.text,
+        files: [
+          { path: SKILL_FILE, size: Buffer.byteLength(skill.text, 'utf8') },
+          ...skill.files.map((file) => ({
+            path: file.name,
+            size: Buffer.byteLength(file.text, 'utf8'),
+          })),
+        ],
+      }
+    })
     return { skills }
   }
 
@@ -515,6 +798,7 @@ export class MarketSkillsService {
    */
   async previewLocalSkill(folderInput: string): Promise<LocalSkillPreview> {
     const folder = await resolveSkillFolder(folderInput)
+    await ensureSkillRoot(folder)
     const files = await readFolder(folder)
     if (!files.some((file) => file.path === SKILL_FILE)) {
       throw new HostError(
@@ -570,14 +854,17 @@ export class MarketSkillsService {
     if (current.source === 'local') {
       const originInfo = await stat(current.origin).catch(() => null)
       if (originInfo?.isDirectory()) {
+        await ensureSkillRoot(current.origin)
         files = await readFolder(current.origin)
         fallbackName = path.basename(current.origin)
       } else {
         const storedDir = path.join(this.store, skillFolder(current.id), current.name)
+        await ensureSkillRoot(storedDir)
         files = await readFolder(storedDir)
       }
     } else {
       const storedDir = path.join(this.store, skillFolder(current.id), current.name)
+      await ensureSkillRoot(storedDir)
       files = await readFolder(storedDir)
     }
     if (!files.some((file) => file.path === SKILL_FILE)) {
@@ -603,6 +890,7 @@ export class MarketSkillsService {
     newName?: string
   }): Promise<ExternalSkillImportResult> {
     const folder = await resolveSkillFolder(params.path)
+    await ensureSkillRoot(folder)
     const files = await readFolder(folder)
     if (!files.some((file) => file.path === SKILL_FILE)) {
       throw new HostError(
@@ -662,8 +950,7 @@ export class MarketSkillsService {
     if (strategy === 'rename') {
       targetName = params.newName ?? uniqueSkillName(incoming.name, kept)
     }
-    const finalFiles =
-      targetName === incoming.name ? files : rewriteSkillName(files, targetName)
+    const finalFiles = targetName === incoming.name ? files : rewriteSkillName(files, targetName)
     const id = `local:${randomUUID()}`
     await this.keep(id, targetName, finalFiles)
     return {
@@ -901,6 +1188,18 @@ export class MarketSkillsService {
       description: skill.description,
       dir: path.join(this.store, skillFolder(skill.id), skill.name),
     }))
+  }
+
+  /** 返回所有已启用且已落盘的用户安装技能，供外部 MCP 客户端读取。 */
+  externalSkills(): SessionSkill[] {
+    return this.deps
+      .settings()
+      .filter((skill) => skill.on && this.present.has(skillFolder(skill.id)))
+      .map((skill) => ({
+        name: skill.name,
+        description: skill.description,
+        dir: path.join(this.store, skillFolder(skill.id), skill.name),
+      }))
   }
 
   /**
@@ -1212,6 +1511,7 @@ export class MarketSkillsService {
     if (!info?.isDirectory()) {
       throw new HostError('not_found', t('marketSkills.notFolder', { folder }))
     }
+    await ensureSkillRoot(folder)
     const files = await readFolder(folder)
     if (!files.some((file) => file.path === SKILL_FILE)) {
       throw new HostError(
@@ -1431,6 +1731,17 @@ export class MarketSkillsService {
           3,
           isManagedTarget,
         )
+      case 'zcode':
+        return readSkillFolders(
+          agentId,
+          [
+            ...(config ? [path.join(config, 'skills')] : []),
+            path.join(home, '.zcode', 'skills'),
+            agents,
+          ],
+          1,
+          isManagedTarget,
+        )
       default:
         return []
     }
@@ -1474,34 +1785,88 @@ async function resolveSkillFolder(inputPath: string): Promise<string> {
   return inputPath
 }
 
-/** 安全读取技能目录下的 SKILL.md 与文件清单，跳过符号链接并限制最大遍历文件数。 */
-async function readSkillTree(folder: string): Promise<SkillFilesResult> {
-  const files: SkillFileEntry[] = []
-  let truncated = false
-  const root = path.resolve(folder)
-  const walk = async (dir: string, prefix: string): Promise<void> => {
-    const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
-    for (const entry of entries) {
-      if (files.length >= MAX_TREE_FILES) {
-        truncated = true
-        return
-      }
-      if (entry.isSymbolicLink()) continue
-      const full = path.resolve(dir, entry.name)
-      if (!full.startsWith(root + path.sep)) continue
-      const relative = prefix === '' ? entry.name : `${prefix}/${entry.name}`
-      if (entry.isDirectory()) {
-        await walk(full, relative)
-        continue
-      }
-      if (!entry.isFile()) continue
-      const info = await lstat(full).catch(() => null)
-      if (!info) continue
-      files.push({ path: relative, size: info.size })
+/** Whether a directory entry is a reinstallable dependency/VCS dir or OS junk file to skip. */
+export function isIgnoredSkillEntry(entry: {
+  name: string
+  isDirectory(): boolean
+  isFile(): boolean
+  isSymbolicLink(): boolean
+}): boolean {
+  const lower = entry.name.toLowerCase()
+  // Skip ignored directories even when symlinked/junctioned (e.g. pnpm/workspace node_modules)
+  // without following or reading them.
+  if (SKILL_IGNORED_DIRS.has(lower) && (entry.isDirectory() || entry.isSymbolicLink())) {
+    return true
+  }
+  // Only skip ignored OS metadata entries when they are regular files so symlinks stay rejected.
+  if (SKILL_IGNORED_FILES.has(lower) && entry.isFile()) {
+    return true
+  }
+  return false
+}
+
+/**
+ * Checks that `folder` holds a regular top-level SKILL.md before scanning its full file tree.
+ * When missing, inspects immediate subfolders (and a nested `skills/` folder if present) so
+ * choosing a parent skills folder gives a clear subfolder prompt instead of file-count errors.
+ */
+async function ensureSkillRoot(folder: string): Promise<void> {
+  const entries = await readdir(folder, { withFileTypes: true })
+  const skillEntry = entries.find((entry) => entry.name === SKILL_FILE)
+  if (skillEntry) {
+    const info = await lstat(path.join(folder, SKILL_FILE))
+    if (info.isSymbolicLink()) {
+      throw new HostError('invalid_params', t('marketSkills.link', { path: SKILL_FILE }))
+    }
+    if (info.isFile()) return
+  }
+
+  const countChildSkills = async (
+    parent: string,
+    parentEntries: typeof entries,
+  ): Promise<number> => {
+    let found = 0
+    let scanned = 0
+    for (const entry of parentEntries) {
+      if (scanned >= MAX_CHILD_SKILL_SCAN) break
+      if (entry.name.startsWith('.') || SKILL_IGNORED_DIRS.has(entry.name.toLowerCase())) continue
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
+      scanned++
+      const childInfo = await stat(path.join(parent, entry.name, SKILL_FILE)).catch(() => null)
+      if (childInfo?.isFile()) found++
+    }
+    return found
+  }
+
+  let childSkills = await countChildSkills(folder, entries)
+  if (childSkills === 0) {
+    const skillsSubdir = entries.find(
+      (entry) =>
+        entry.name.toLowerCase() === 'skills' && (entry.isDirectory() || entry.isSymbolicLink()),
+    )
+    if (skillsSubdir) {
+      const subDirPath = path.join(folder, skillsSubdir.name)
+      const subEntries = await readdir(subDirPath, { withFileTypes: true }).catch(() => [])
+      childSkills = await countChildSkills(subDirPath, subEntries)
     }
   }
-  await walk(root, '')
-  files.sort((a, b) => a.path.localeCompare(b.path))
+
+  if (childSkills > 0) {
+    throw new HostError(
+      'invalid_params',
+      t('marketSkills.folderChildSkills', { folder, file: SKILL_FILE, count: childSkills }),
+    )
+  }
+
+  throw new HostError(
+    'invalid_params',
+    t('marketSkills.folderNoSkillFile', { folder, file: SKILL_FILE }),
+  )
+}
+
+/** 安全读取技能目录下的 SKILL.md 与文件清单，跳过符号链接并限制最大遍历文件数。 */
+async function readSkillTree(folder: string): Promise<SkillFilesResult> {
+  const root = path.resolve(folder)
   const skillMd = await readText(path.join(root, SKILL_FILE))
   if (skillMd === null) {
     throw new HostError(
@@ -1509,6 +1874,33 @@ async function readSkillTree(folder: string): Promise<SkillFilesResult> {
       t('marketSkills.folderNoSkillFile', { folder, file: SKILL_FILE }),
     )
   }
+  const files: SkillFileEntry[] = []
+  let truncated = false
+  const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep
+  const walk = async (dir: string, prefix: string): Promise<void> => {
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+    for (const entry of entries) {
+      if (files.length >= MAX_TREE_FILES) {
+        truncated = true
+        return
+      }
+      if (isIgnoredSkillEntry(entry)) continue
+      if (entry.isSymbolicLink()) continue
+      const full = path.resolve(dir, entry.name)
+      if (!full.startsWith(rootPrefix)) continue
+      const relative = prefix === '' ? entry.name : `${prefix}/${entry.name}`
+      if (entry.isDirectory()) {
+        await walk(full, relative)
+        continue
+      }
+      if (!entry.isFile()) continue
+      const info = await lstat(full).catch(() => null)
+      if (!info || info.isSymbolicLink() || !info.isFile()) continue
+      files.push({ path: relative, size: info.size })
+    }
+  }
+  await walk(root, '')
+  files.sort((a, b) => a.path.localeCompare(b.path))
   const fields = frontmatter(skillMd)
   const name = (fields.name ?? path.basename(root)).trim() || path.basename(root)
   const description = (fields.description ?? '').replace(/\s+/g, ' ').trim()
@@ -1555,9 +1947,10 @@ function rewriteSkillName(files: SkillFiles, nextName: string): SkillFiles {
 
 async function writeFiles(dir: string, files: SkillFiles): Promise<void> {
   const root = path.resolve(dir)
+  const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep
   for (const file of files) {
     const target = path.resolve(root, ...file.path.split('/'))
-    if (!target.startsWith(root + path.sep)) {
+    if (!target.startsWith(rootPrefix)) {
       throw new HostError('invalid_params', t('marketSkills.outside', { path: file.path }))
     }
     await mkdir(path.dirname(target), { recursive: true })
@@ -1566,12 +1959,15 @@ async function writeFiles(dir: string, files: SkillFiles): Promise<void> {
   }
 }
 
-/** A local folder's files, refusing a link and stopping at the limits. */
+/** A local folder's files, skipping ignored entries, refusing links, and stopping at the limits. */
 async function readFolder(root: string): Promise<SkillFiles> {
   const files: SkillFiles = []
   let bytes = 0
   const walk = async (dir: string, prefix: string): Promise<void> => {
-    for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const entries = await readdir(dir, { withFileTypes: true })
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    for (const entry of entries) {
+      if (isIgnoredSkillEntry(entry)) continue
       const full = path.join(dir, entry.name)
       const relative = prefix === '' ? entry.name : `${prefix}/${entry.name}`
       if (entry.isSymbolicLink()) {
@@ -1583,20 +1979,31 @@ async function readFolder(root: string): Promise<SkillFiles> {
       }
       if (!entry.isFile()) continue
       const info = await lstat(full)
-      bytes += info.size
+      if (info.isSymbolicLink()) {
+        throw new HostError('invalid_params', t('marketSkills.link', { path: relative }))
+      }
+      if (!info.isFile()) continue
       if (files.length >= SKILL_LIMITS.files) {
         throw new HostError(
           'invalid_params',
           t('marketSkills.tooManyFiles', { count: SKILL_LIMITS.files }),
         )
       }
+      if (bytes + info.size > SKILL_LIMITS.bytes) {
+        throw new HostError(
+          'invalid_params',
+          t('marketSkills.tooLarge', { mb: SKILL_LIMITS.bytes / (1024 * 1024) }),
+        )
+      }
+      const data = await readFile(full)
+      bytes += data.byteLength
       if (bytes > SKILL_LIMITS.bytes) {
         throw new HostError(
           'invalid_params',
           t('marketSkills.tooLarge', { mb: SKILL_LIMITS.bytes / (1024 * 1024) }),
         )
       }
-      files.push({ path: relative, data: await readFile(full), mode: info.mode })
+      files.push({ path: relative, data, mode: info.mode })
     }
   }
   await walk(root, '')
@@ -1616,7 +2023,7 @@ async function readSkillFolders(
     const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
     for (const entry of entries) {
       if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
-      if (entry.name.startsWith('.')) continue
+      if (entry.name.startsWith('.') || SKILL_IGNORED_DIRS.has(entry.name.toLowerCase())) continue
       const folder = path.join(dir, entry.name)
       // 跳过 Kettu 受管软链同步写入外部目录的软链，防止被 Found elsewhere 重复发现。
       if (entry.isSymbolicLink() && isManagedTarget && (await isManagedTarget(folder))) continue

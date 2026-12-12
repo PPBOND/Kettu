@@ -22,6 +22,7 @@ type OwnKindEntry = Extract<
       | 'surface_access'
       | 'computer_app'
       | 'computer_setup'
+      | 'file_access'
       | 'project_mcp'
       | 'project_hooks'
       | 'problem_report'
@@ -46,6 +47,7 @@ type OwnKindEntry = Extract<
       | 'remote_delegation'
       | 'takeover'
       | 'genui'
+      | 'decision'
       | 'ssh_access'
       | 'ssh_exec'
       | 'ssh_alert'
@@ -182,6 +184,7 @@ function isOwn(entry: ThreadEntry): entry is OwnEntry {
     case 'surface_access':
     case 'computer_app':
     case 'computer_setup':
+    case 'file_access':
     case 'project_mcp':
     case 'project_hooks':
     case 'problem_report':
@@ -209,6 +212,7 @@ function isOwn(entry: ThreadEntry): entry is OwnEntry {
     case 'turn_end':
     case 'takeover':
     case 'genui':
+    case 'decision':
     case 'ssh_access':
     case 'ssh_exec':
     case 'ssh_alert':

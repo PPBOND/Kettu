@@ -2,6 +2,7 @@
 // menu bar panel and the notch island show it.
 
 import type { ControlStep } from './control'
+import type { FileAccessMode } from './file-access'
 import type { PendingPermission, ThreadEntry, ToolEntry } from './thread'
 
 /** What is shown of a tool: its kind, title, paths and command. */
@@ -23,8 +24,11 @@ export type PendingRequest =
   | { kind: 'origin'; entryId: string; origin: string }
   | { kind: 'app'; entryId: string; app: string }
   | { kind: 'setup'; entryId: string }
+  | { kind: 'file_access'; entryId: string; paths: string[]; access: FileAccessMode }
   /** A step the agent asked the user to do on a surface, where it is when known. */
   | { kind: 'step'; entryId: string; step: ControlStep; target: string | null }
+  /** A visual decision card waiting on the user; reminder-only on the island. */
+  | { kind: 'decision'; entryId: string; title: string; optionCount: number }
   /** Any other card that waits, which only the window answers: its entry's kind. */
   | { kind: 'other'; entryId: string; entry: ThreadEntry['kind'] }
 
@@ -59,6 +63,10 @@ export function pendingRequest(entry: ThreadEntry): PendingRequest | null {
       return entry.decision === null ? { kind: 'app', entryId: entry.id, app: entry.appName } : null
     case 'computer_setup':
       return entry.outcome === null ? { kind: 'setup', entryId: entry.id } : null
+    case 'file_access':
+      return entry.source === 'tool' && entry.outcome === null
+        ? { kind: 'file_access', entryId: entry.id, paths: entry.paths, access: entry.access }
+        : null
     case 'control_ask':
       return entry.outcome === null
         ? { kind: 'step', entryId: entry.id, step: entry.step, target: entry.target }
@@ -66,6 +74,15 @@ export function pendingRequest(entry: ThreadEntry): PendingRequest | null {
     case 'genui':
       return entry.status === 'waiting'
         ? { kind: 'other', entryId: entry.id, entry: entry.kind }
+        : null
+    case 'decision':
+      return entry.status === 'waiting'
+        ? {
+            kind: 'decision',
+            entryId: entry.id,
+            title: entry.title,
+            optionCount: entry.options.length,
+          }
         : null
     default:
       return { kind: 'other', entryId: entry.id, entry: entry.kind }

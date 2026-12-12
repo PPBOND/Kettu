@@ -1,6 +1,7 @@
 import { createContext } from 'react'
 import { sameMediaGrant, type MediaGrant, type MediaOpenResult } from '@shared/media'
 import { host } from '@renderer/lib/host'
+import { sameFile } from './named'
 
 /**
  * The session of the agent reply being rendered, whose naming of a file lets its image through.
@@ -53,7 +54,8 @@ interface SubscribedTarget {
 }
 
 const entries = new Map<string, GrantEntry>()
-const subscribers = new Map<string, Set<MediaListener>>()
+/** 按规范化键映射活跃订阅者及其原始路径写法，退订时可切换到剩余活跃订阅者的路径用于后台重校验。 */
+const subscribers = new Map<string, Map<MediaListener, SubscribedTarget>>()
 const subscribedTargets = new Map<string, SubscribedTarget>()
 const projectListeners = new Map<string, Set<() => void>>()
 
@@ -67,8 +69,9 @@ const pendingRevalidateKeys = new Set<string>()
 const pendingProjectNotifications = new Set<string>()
 let revalidateTimer: ReturnType<typeof setTimeout> | null = null
 
+/** 按会话、项目与规范化路径构造缓存键，合并等价路径的授权缓存与在途请求。 */
 function grantKey(sessionId: string, projectPath: string, path: string): string {
-  return `${sessionId}\0${projectPath}\0${path}`
+  return `${sessionId}\0${projectPath}\0${sameFile(path, projectPath)}`
 }
 
 function effectiveVersion(sessionId: string, projectPath: string): number {
@@ -96,7 +99,7 @@ function touchEntry(key: string, entry: GrantEntry): void {
 function notifySubscribers(key: string, result: MediaOpenResult, forced: boolean): void {
   const listeners = subscribers.get(key)
   if (!listeners || listeners.size === 0) return
-  for (const listener of [...listeners]) listener(result, { forced })
+  for (const listener of [...listeners.keys()]) listener(result, { forced })
 }
 
 function flushRevalidations(): void {
@@ -153,18 +156,23 @@ export function subscribeMedia(
   listener: MediaListener,
 ): () => void {
   const key = grantKey(sessionId, projectPath, path)
-  let set = subscribers.get(key)
-  if (!set) {
-    set = new Set()
-    subscribers.set(key, set)
-    subscribedTargets.set(key, { projectPath, path, sessionId })
+  const target: SubscribedTarget = { projectPath, path, sessionId }
+  let map = subscribers.get(key)
+  if (!map) {
+    map = new Map()
+    subscribers.set(key, map)
+    subscribedTargets.set(key, target)
   }
-  set.add(listener)
+  map.set(listener, target)
   return () => {
     const current = subscribers.get(key)
     if (!current) return
     current.delete(listener)
-    if (current.size > 0) return
+    if (current.size > 0) {
+      const nextTarget = current.values().next().value
+      if (nextTarget) subscribedTargets.set(key, nextTarget)
+      return
+    }
     subscribers.delete(key)
     subscribedTargets.delete(key)
     pendingRevalidateKeys.delete(key)
@@ -269,9 +277,16 @@ export function openMedia(
   let entry = entries.get(key)
 
   if (!fresh && !revalidate && entry) {
-    if (entry.grant !== null && entry.version >= targetVersion) {
-      touchEntry(key, entry)
-      return Promise.resolve({ kind: 'granted', grant: entry.grant })
+    if (entry.version >= targetVersion) {
+      if (entry.grant !== null) {
+        touchEntry(key, entry)
+        return Promise.resolve({ kind: 'granted', grant: entry.grant })
+      }
+      // 同一失效版本内复用意图明确的否定结果（not_found/forbidden/not_media），避免反复渲染穿透轰炸后端。
+      if (entry.lastResult !== null) {
+        touchEntry(key, entry)
+        return Promise.resolve(entry.lastResult)
+      }
     }
     if (entry.inFlight && entry.inFlight.version >= targetVersion) {
       return entry.inFlight.promise
@@ -293,6 +308,8 @@ export function openMedia(
       inFlight: null,
     }
     touchEntry(key, entry)
+  } else {
+    entry.path = path
   }
 
   const requestId = ++nextRequestId
@@ -329,7 +346,7 @@ export function openMedia(
 
       current.grant = null
       current.lastResult = result
-      if (!subscribers.has(key)) entries.delete(key)
+      touchEntry(key, current)
       if (prevGrant !== null || (prevResult !== null && prevResult.kind !== result.kind)) {
         notifySubscribers(key, result, fresh)
       }

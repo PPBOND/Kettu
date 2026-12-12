@@ -1,5 +1,6 @@
 {
   "headerTools": {
+    "swarm": "Swarm",
     "board": "Board",
     "files": "Files",
     "closePane": "Close pane",
@@ -23,12 +24,16 @@
   "shortcuts": {
     "title": "Keyboard shortcuts",
     "search": "Search shortcuts",
+    "customize": "Customize shortcuts…",
     "noMatch": "No shortcut matches.",
     "newSession": "New session",
+    "newSessionNoProject": "New session without project",
     "searchSessions": "Search",
     "openProject": "Open project",
     "settings": "Settings",
     "toggleSidebar": "Toggle sidebar",
+    "toggleAlwaysOnTop": "Toggle always on top",
+    "toggleWindow": "Show or hide Kettu",
     "back": "Back",
     "forward": "Forward",
     "history": "Show all history",
@@ -37,6 +42,7 @@
     "resetZoom": "Actual size",
     "showShortcuts": "This list",
     "close": "Close tab or leave session",
+    "quit": "Quit Kettu",
     "previousSession": "Previous session",
     "nextSession": "Next session",
     "focusPane": "Go to pane 1–9",
@@ -44,6 +50,7 @@
     "cancelTurn": "Stop",
     "findInSession": "Find in the session",
     "jumpToMessage": "Jump to message",
+    "toggleSwarm": "Toggle Swarm panel",
     "send": "Send",
     "sendNow": "Send now while running",
     "queue": "Queue while running",
@@ -51,6 +58,8 @@
     "focusComposer": "Focus the composer",
     "addFiles": "Add files or photos",
     "addMenu": "Open the + menu",
+    "togglePromptStash": "Open or close prompt stash",
+    "stashPrompt": "Stash current prompt",
     "toggleTerminal": "Show or hide the terminal",
     "newTerminal": "New terminal",
     "askSelection": "Ask about the selection",
@@ -68,7 +77,26 @@
     "back": "Back",
     "forward": "Forward",
     "backTo": "Back to <title/>",
-    "forwardTo": "Forward to <title/>"
+    "forwardTo": "Forward to <title/>",
+    "pinWindow": "Pin window on top",
+    "unpinWindow": "Unpin window"
+  },
+  "toolbar": {
+    "more": "More",
+    "customize": "Customize toolbar…",
+    "moveLeft": "Move to left",
+    "moveRight": "Move to right",
+    "hide": "Hide",
+    "items": {
+      "pin": "Always on top",
+      "search": "Search",
+      "activity": "Activity",
+      "new-session": "New session",
+      "overview": "Overview",
+      "all-history": "History",
+      "terminal": "Terminal",
+      "settings": "Settings"
+    }
   },
   "history": {
     "title": "History",
@@ -123,6 +151,12 @@
       "title": "Open in the side panel",
       "text": "Everything open beside the session sits in one row of tabs. What the agent opens shows here too."
     },
+    "unavailable": {
+      "noProjectTitle": "No project selected",
+      "noProjectText": "Choose a project on the New session screen to use this pane.",
+      "firstMessageTitle": "Available after the first message",
+      "firstMessageText": "Send a message to start the session and use this pane."
+    },
     "list": {
       "terminal": "Terminal",
       "browser": "Page",
@@ -131,19 +165,18 @@
       "git": "Git",
       "gitGraph": "Branch graph",
       "board": "Board",
+      "swarm": "Swarm",
       "sideChat": "Side chat",
       "requests": "Requests",
       "computer": "Computer",
       "artifact": "Artifact",
       "plugins": "Plugins",
       "artifacts": "Artifacts",
-      "botTasks": "Tasks",
-      "botMemory": "Memory",
-      "botWorkspace": "Workspace",
       "open": "Opened",
       "live": "In use",
       "off": {
         "terminal": "Off on this computer",
+        "noProject": "Choose a project first",
         "firstMessage": "After the first message",
         "webBrowser": "Desktop app only",
         "webComputer": "Desktop app only",
@@ -159,6 +192,7 @@
     "stopSharing": "Stop {{agent}} using it",
     "shared": "{{agent}} may use it",
     "news": "New activity",
+    "swarmLive": "{{count}} active",
     "closeOthers": "Close others",
     "closeRight": "Close to the right"
   },

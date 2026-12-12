@@ -1,5 +1,6 @@
-import { memo, useEffect, useRef, useState, type CSSProperties } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
+import { fitChangedChips, type ChipFit, type ChipRowMetrics } from '@shared/artifact-change-chips'
 import {
   THUMBNAIL_HEIGHT,
   THUMBNAIL_WIDTH,
@@ -31,7 +32,14 @@ import {
 import { landArtifact, useArtifactWalk, type OpenSource } from '@renderer/stores/artifact-walk'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { artifactShown, openArtifact, openArtifactTab, useViewStore } from '@renderer/stores/view'
+import {
+  artifactShown,
+  hasSessionSidePanel,
+  MAIN_ARTIFACT_PANEL,
+  openArtifact,
+  openArtifactTab,
+  useViewStore,
+} from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import {
   rememberVersionRead,
@@ -227,11 +235,16 @@ function EntryCard({
   const dark = useDark()
   if (standing === 'hidden') return null
   const source = SOURCES[entry.action]
-  // Every click lands again, on an artifact already open too.
+  // Every click lands again, on an artifact already open too; Bot chats have no side panel and open full-page.
   const open = () => {
     if (!accessible) return
-    landArtifact(sessionId, entry.artifactId, source, { range })
-    openArtifactTab(sessionId, entry.artifactId, PREVIEW)
+    if (hasSessionSidePanel(sessionId)) {
+      landArtifact(sessionId, entry.artifactId, source, { range })
+      openArtifactTab(sessionId, entry.artifactId, PREVIEW)
+    } else {
+      landArtifact(MAIN_ARTIFACT_PANEL, entry.artifactId, source, { range })
+      openArtifact(entry.artifactId)
+    }
   }
   let what: string[] = []
   if (entry.action !== 'delete' && entry.version !== null) {
@@ -256,7 +269,9 @@ function EntryCard({
       className={cn('k-art-room w-full', className)}
       // A double click keeps the tab the first click opened.
       onDoubleClick={() => {
-        if (accessible) openArtifactTab(sessionId, entry.artifactId)
+        if (!accessible) return
+        if (hasSessionSidePanel(sessionId)) openArtifactTab(sessionId, entry.artifactId)
+        else openArtifact(entry.artifactId)
       }}
     >
       <ArtifactCard
@@ -286,12 +301,21 @@ function EntryCard({
               inView={inView}
               ringed={walkAt}
               onFrame={(frame) => {
-                landArtifact(sessionId, entry.artifactId, source, {
-                  range,
-                  place: { kind: 'frame', id: frame.id },
-                  open: true,
-                })
-                openArtifactTab(sessionId, entry.artifactId, PREVIEW)
+                if (hasSessionSidePanel(sessionId)) {
+                  landArtifact(sessionId, entry.artifactId, source, {
+                    range,
+                    place: { kind: 'frame', id: frame.id },
+                    open: true,
+                  })
+                  openArtifactTab(sessionId, entry.artifactId, PREVIEW)
+                } else {
+                  landArtifact(MAIN_ARTIFACT_PANEL, entry.artifactId, source, {
+                    range,
+                    place: { kind: 'frame', id: frame.id },
+                    open: true,
+                  })
+                  openArtifact(entry.artifactId)
+                }
               }}
             />
           ) : null
@@ -301,8 +325,13 @@ function EntryCard({
         onOpen={open}
         menu={{
           onOpen: () => {
-            landArtifact(sessionId, entry.artifactId, source, { range })
-            openArtifactTab(sessionId, entry.artifactId)
+            if (hasSessionSidePanel(sessionId)) {
+              landArtifact(sessionId, entry.artifactId, source, { range })
+              openArtifactTab(sessionId, entry.artifactId)
+            } else {
+              landArtifact(MAIN_ARTIFACT_PANEL, entry.artifactId, source, { range })
+              openArtifact(entry.artifactId)
+            }
           },
           onVersionHistory: () => openArtifact(entry.artifactId, { history: true }),
           inSession: true,
@@ -388,25 +417,152 @@ function ChangedLine({
       text: t('artifactEntry.changes.slide', { number: slide.number }),
     }))
   }
+  return <ChangedChips label={label} chips={chips} />
+}
+
+interface ChangeChip {
+  key: string
+  text: string
+  path?: string
+  mono?: boolean
+}
+
+/**
+ * Single-row list of change chips that adapts to available card width: measures candidate chip
+ * widths once per content change and rolls any overflowing chips into the trailing `+N` badge.
+ */
+function ChangedChips({ label, chips }: { label: string; chips: readonly ChangeChip[] }) {
+  const { t } = useTranslation('session')
+  const candidates = chips.slice(0, SHOWN)
+  const candidateCount = candidates.length
+  const totalCount = chips.length
+  const contentKey = `${label}\0${totalCount}\0${candidates.map((chip) => `${chip.key}\0${chip.text}\0${chip.path ?? ''}\0${chip.mono ? '1' : '0'}`).join('\0')}`
+
+  const rowRef = useRef<HTMLSpanElement>(null)
+  const labelRef = useRef<HTMLSpanElement>(null)
+  const chipRefs = useRef<(HTMLSpanElement | null)[]>([])
+  const moreProbeRef = useRef<HTMLSpanElement>(null)
+  const metricsRef = useRef<ChipRowMetrics | null>(null)
+
+  const [fit, setFit] = useState<ChipFit>(() => ({ count: candidateCount, shrink: false }))
+
+  useLayoutEffect(() => {
+    const row = rowRef.current
+    if (!row) return
+
+    metricsRef.current = null
+
+    const applyFit = (available: number) => {
+      const metrics = metricsRef.current
+      if (!metrics || available <= 0) return
+      const next = fitChangedChips(available, metrics, totalCount)
+      setFit((prev) => (prev.count === next.count && prev.shrink === next.shrink ? prev : next))
+    }
+
+    const measure = () => {
+      // Reveal all candidates and the worst-case +N probe in one pre-paint pass to capture
+      // natural chip widths without visual flicker.
+      row.dataset.measuring = ''
+      const available = Math.floor(row.getBoundingClientRect().width)
+      if (available <= 0) {
+        delete row.dataset.measuring
+        return
+      }
+      const labelWidth = labelRef.current
+        ? Math.ceil(labelRef.current.getBoundingClientRect().width)
+        : 0
+      const chipWidths: number[] = []
+      for (let i = 0; i < candidateCount; i++) {
+        const chipEl = chipRefs.current[i]
+        chipWidths.push(chipEl ? Math.ceil(chipEl.getBoundingClientRect().width) : 0)
+      }
+      const moreWidth = moreProbeRef.current
+        ? Math.ceil(moreProbeRef.current.getBoundingClientRect().width)
+        : 0
+      const gap = parseFloat(getComputedStyle(row).columnGap) || 8
+      delete row.dataset.measuring
+      metricsRef.current = { labelWidth, chipWidths, moreWidth, gap }
+      applyFit(available)
+    }
+
+    measure()
+
+    let active = true
+    const fonts = typeof document !== 'undefined' ? document.fonts : undefined
+    if (fonts && fonts.status !== 'loaded') {
+      void fonts.ready.then(() => {
+        if (active) measure()
+      })
+    }
+
+    if (typeof ResizeObserver === 'undefined') {
+      return () => {
+        active = false
+      }
+    }
+
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[entries.length - 1]
+      if (!entry) return
+      const inlineSize = entry.contentBoxSize?.[0]?.inlineSize
+      const width = Math.floor(
+        typeof inlineSize === 'number' && inlineSize > 0 ? inlineSize : entry.contentRect.width,
+      )
+      if (width <= 0) return
+      if (!metricsRef.current) measure()
+      else applyFit(width)
+    })
+    observer.observe(row)
+    return () => {
+      active = false
+      observer.disconnect()
+    }
+  }, [contentKey, candidateCount, totalCount])
+
+  const shownCount = Math.min(fit.count, candidateCount)
+  const hiddenCount = totalCount - shownCount
+
   return (
-    <>
-      <span className="k-art__changed-label">{label}</span>
-      {chips.slice(0, SHOWN).map((chip) => (
-        <span
-          key={chip.key}
-          className="k-art__chip"
-          data-words={chip.path || chip.mono ? undefined : ''}
-        >
-          {chip.path && <FileTypeIcon path={chip.path} className="size-3.5" />}
-          <span>{chip.text}</span>
-        </span>
-      ))}
-      {chips.length > SHOWN && (
+    <span ref={rowRef} className="k-art__chips">
+      <span ref={labelRef} className="k-art__changed-label">
+        {label}
+      </span>
+      {candidates.map((chip, index) => {
+        const hidden = index >= shownCount
+        return (
+          <span
+            key={chip.key}
+            ref={(el) => {
+              chipRefs.current[index] = el
+            }}
+            className="k-art__chip"
+            data-words={chip.path || chip.mono ? undefined : ''}
+            data-shrink={fit.shrink && index === 0 ? '' : undefined}
+            data-chip-hidden={hidden ? '' : undefined}
+            aria-hidden={hidden || undefined}
+          >
+            {chip.path && <FileTypeIcon path={chip.path} className="size-3.5" />}
+            <span>{chip.text}</span>
+          </span>
+        )
+      })}
+      {shownCount > 0 && hiddenCount > 0 && (
         <span className="k-art__chip" data-words="">
-          {t('artifactEntry.changes.more', { count: chips.length - SHOWN })}
+          {t('artifactEntry.changes.more', { count: hiddenCount })}
         </span>
       )}
-    </>
+      {totalCount > 1 && (
+        <span
+          ref={moreProbeRef}
+          className="k-art__chip"
+          data-words=""
+          data-measure-only=""
+          aria-hidden
+        >
+          {t('artifactEntry.changes.more', { count: totalCount - 1 })}
+        </span>
+      )}
+    </span>
   )
 }
 

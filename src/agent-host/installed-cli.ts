@@ -5,7 +5,7 @@
 import { open, readFile, realpath, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import type { InstalledCli } from '@shared/agent-host'
+import type { InstalledCli, InstalledCliProblem } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import { programFailure, runProgram, type ProgramOptions, type ProgramRun } from './adapter-install'
 import { codexBinary, npmCodexEnv } from './codex-binary'
@@ -13,6 +13,11 @@ import { isDesktopAppBinary } from './desktop-app-binary'
 import { findCommand, findCommands, getEnv, needsShell, type Env } from './find-command'
 import { t } from './i18n'
 import { compareVersions } from './versions'
+import {
+  resolveZCodeDesktopCli,
+  zcodeBundledCliFromDesktopBinary,
+  zcodeDesktopCliCandidates,
+} from './zcode/desktop-cli'
 
 /** File access, injected so tests can lay out any platform's install. */
 export interface CliFiles {
@@ -75,6 +80,11 @@ export interface AdapterCli {
    */
   pinsVersion: boolean
   /**
+   * On Windows, requires a native `.exe`/`.com` binary rather than a `.cmd`/`.bat` script shim
+   * (such as npm's `claude.cmd` wrapping `cli.js`).
+   */
+  requiresNativeWindowsBinary?: true
+  /**
    * The file that runs without a shell, or null when there is none. `node` is the user's Node.js,
    * for a script that runs on it.
    */
@@ -83,7 +93,17 @@ export interface AdapterCli {
     platform: Platform,
     files: CliFiles,
     node: string | null,
+    env?: Env,
   ): Promise<ResolvedCli | null>
+  /**
+   * 当 PATH 上命中被拦截的桌面 GUI 应用二进制且未找到独立 CLI 时，尝试从桌面应用目录推导其
+   * 内置 CLI 入口（例如 ZCode Desktop 的 `resources/glm/zcode.cjs`）。
+   */
+  bundledFromDesktop?(
+    desktopFile: string,
+    platform: Platform,
+    files: CliFiles,
+  ): Promise<string | null>
   /** The oldest CLI the SDK installed in `dir` runs, or null when it names none. */
   minimum?(dir: string, adapterPackage: string, files: CliFiles): Promise<string | null>
   /** The oldest version that runs, for a harness that runs the CLI itself. */
@@ -94,56 +114,81 @@ const PRERELEASE_TEXT = String.raw`(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)`
 const BUILD_TEXT = String.raw`(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)`
 const VERSION_TEXT = String.raw`\d+\.\d+\.\d+${PRERELEASE_TEXT}?${BUILD_TEXT}?`
 const FIRST_VERSION = new RegExp(String.raw`\b[vV]?(${VERSION_TEXT})`)
-const EXACT_VERSION = new RegExp(`^${VERSION_TEXT}$`)
 
 /** The first `x.y.z` in what `--version` printed, with or without a leading `v`/`V`. */
 export function parseCliVersion(output: string): string | null {
   return FIRST_VERSION.exec(output)?.[1] ?? null
 }
 
+const RUNTIME_BIN_RE = /^(?:node|bun)(?:\.exe)?$/i
+const MAX_SHIM_DEPTH = 3
+
+/** 检查脚本是否包含除常规 shim 临时变量外的自定义 SET 赋值，避免误拆解带环境变量逻辑的自定义 wrapper。 */
+function hasCustomSet(lines: readonly string[]): boolean {
+  for (const raw of lines) {
+    const line = raw.trim()
+    const match = /^@?set\s+"?([A-Za-z_][A-Za-z0-9_]*)\s*=/i.exec(line)
+    if (!match) continue
+    const name = match[1]!.toUpperCase()
+    if (name !== 'DP0' && name !== '_PROG' && name !== 'PATHEXT') return true
+  }
+  return false
+}
+
 /**
- * The program an npm or pnpm `.cmd` shim starts: the last path it quotes after `%dp0%\` or
- * `%~dp0\`, other than Node.js itself, taken from the shim's folder. Null for any other script.
+ * 解析 Windows `.cmd` / `.bat` shim 指向的目标文件：
+ * 1. 优先识别 npm / pnpm 常见的 `%dp0%\...` 与 `%~dp0\...` 相对路径；
+ * 2. 若未命中且不含自定义 SET 环境赋值，再识别 Yarn Classic / Scoop 等通过绝对路径透传 `%*` 的转发脚本。
  */
 export function shimTarget(text: string, shim: string): string | null {
   const quoted = [...text.matchAll(/"%~?dp0%?\\([^"%]+)"/g)].map((match) => match[1] ?? '')
-  const target = quoted
-    .filter((file) => !/^node(?:\.exe)?$/i.test(path.win32.basename(file)))
+  const relativeTarget = quoted
+    .filter((file) => !RUNTIME_BIN_RE.test(path.win32.basename(file)))
     .at(-1)
-  return target ? path.win32.resolve(path.win32.dirname(shim), target) : null
+  if (relativeTarget) return path.win32.resolve(path.win32.dirname(shim), relativeTarget)
+
+  const lines = text.split(/\r?\n/)
+  if (hasCustomSet(lines)) return null
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!.trim()
+    if (!line || /^@?rem\b/i.test(line) || line.startsWith('::')) continue
+    if (!line.includes('%*')) continue
+    const absMatches = [...line.matchAll(/"([A-Za-z]:\\[^"%]+)"/g)].map((match) => match[1] ?? '')
+    const absTarget = absMatches
+      .filter((file) => !RUNTIME_BIN_RE.test(path.win32.basename(file)))
+      .at(-1)
+    if (absTarget) return path.win32.normalize(absTarget)
+  }
+  return null
 }
 
-/** On Windows, an `.exe` as found or the target of a shim; elsewhere the path as found. */
+/** Windows 下返回可直接启动的 `.exe`/`.com` 或展开最多 3 层 `.cmd`/`.bat` shim 后的目标文件；其他平台原样返回。 */
 async function startable(
   found: string,
   platform: Platform,
   files: CliFiles,
 ): Promise<string | null> {
   if (platform !== 'win32') return found
-  const ext = path.win32.extname(found).toLowerCase()
-  if (ext === '.exe' || ext === '.com') return found
-  if (ext !== '.cmd' && ext !== '.bat') return null
-  const text = await files.readText(found, SHIM_LIMIT).catch(() => null)
-  const target = text === null ? null : shimTarget(text, found)
-  return target && (await files.isFile(target)) ? target : null
+  let current = found
+  const visited = new Set<string>()
+  for (let depth = 0; depth <= MAX_SHIM_DEPTH; depth++) {
+    const ext = path.win32.extname(current).toLowerCase()
+    if (ext === '.exe' || ext === '.com') return current
+    if (ext !== '.cmd' && ext !== '.bat') return depth > 0 ? current : null
+    if (depth === MAX_SHIM_DEPTH) return null
+    const key = current.toLowerCase()
+    if (visited.has(key)) return null
+    visited.add(key)
+    const text = await files.readText(current, SHIM_LIMIT).catch(() => null)
+    const target = text === null ? null : shimTarget(text, current)
+    if (!target || !(await files.isFile(target))) return null
+    current = target
+  }
+  return null
 }
 
 function isWindowsProgram(file: string): boolean {
   return /\.(?:exe|com)$/i.test(file)
-}
-
-async function readManifest(
-  files: CliFiles,
-  file: string,
-): Promise<Record<string, unknown> | null> {
-  try {
-    const parsed: unknown = JSON.parse(await files.readText(file))
-    return typeof parsed === 'object' && parsed !== null
-      ? (parsed as Record<string, unknown>)
-      : null
-  } catch {
-    return null
-  }
 }
 
 /** `~/.local/bin/<command>` off Windows, from the home folder the environment names. */
@@ -152,14 +197,25 @@ function localBin(env: Env, platform: Platform, command: string): string {
   return path.posix.join(home, '.local', 'bin', command)
 }
 
-// Its install script puts `claude` in `~/.local/bin`, or `%USERPROFILE%\.local\bin` on Windows.
+// Its install script puts `claude` in `~/.local/bin` (and legacy `claude migrate-installer` in
+// `~/.claude/local`), or `%USERPROFILE%\.local\bin` on Windows.
+// Enforce only the fixed stream-json / apply_flag_settings protocol floor rather than locking the
+// user's CLI to the SDK package's rolling `claudeCodeVersion`.
 export const CLAUDE_CLI: AdapterCli = {
   command: 'claude',
   manifestId: 'claude-cli',
   variable: 'CLAUDE_CODE_EXECUTABLE',
-  pinsVersion: true,
+  pinsVersion: false,
+  requiresNativeWindowsBinary: true,
+  oldest: '2.1.50',
   installedAt: (env, platform) => {
-    if (platform !== 'win32') return [localBin(env, platform, 'claude')]
+    if (platform !== 'win32') {
+      const home = getEnv(env, 'HOME', platform) ?? os.homedir()
+      return [
+        localBin(env, platform, 'claude'),
+        path.posix.join(home, '.claude', 'local', 'claude'),
+      ]
+    }
     const profile = getEnv(env, 'USERPROFILE', platform)
     return profile ? [path.win32.join(profile, '.local', 'bin', 'claude')] : []
   },
@@ -167,12 +223,6 @@ export const CLAUDE_CLI: AdapterCli = {
   resolve: async (found, platform, files) => {
     const file = await startable(found, platform, files)
     return file && (platform !== 'win32' || isWindowsProgram(file)) ? { path: file, env: {} } : null
-  },
-  // The SDK names the one CLI it was built against.
-  minimum: async (dir, _adapterPackage, files) => {
-    const sdk = path.join(dir, 'node_modules', '@anthropic-ai', 'claude-agent-sdk', 'package.json')
-    const version = (await readManifest(files, sdk))?.claudeCodeVersion
-    return typeof version === 'string' && EXACT_VERSION.test(version) ? version : null
   },
 }
 
@@ -182,6 +232,7 @@ export const CODEX_CLI: AdapterCli = {
   command: 'codex',
   variable: 'CODEX_PATH',
   pinsVersion: false,
+  requiresNativeWindowsBinary: true,
   // The app-server protocol the mapping is written against.
   oldest: '0.166.0',
   installedAt: (env, platform) => {
@@ -212,6 +263,7 @@ export const CODEX_CLI: AdapterCli = {
 export const AGY_CLI: AdapterCli = {
   command: 'agy',
   pinsVersion: false,
+  requiresNativeWindowsBinary: true,
   // The version whose ACP mode was checked: session folders, sign-in, options and MCP.
   oldest: '1.5.9',
   resolve: async (found, platform, files) => {
@@ -240,11 +292,58 @@ export const OPENCODE_CLI: AdapterCli = {
   pinsVersion: false,
   oldest: '2.0.32',
   resolve: async (found) => ({ path: found, env: {} }),
-  // Its install script adds the folder to PATH in the shell profiles, which only new shells read.
+  // 官方安装脚本默认将 opencode 安装到用户主目录下的 .opencode/bin，Windows 同样补充兜底探测。
   installedAt: (env, platform) => {
-    if (platform === 'win32') return []
+    if (platform === 'win32') {
+      const profile = getEnv(env, 'USERPROFILE', platform)
+      return profile ? [path.win32.join(profile, '.opencode', 'bin', 'opencode')] : []
+    }
     const home = getEnv(env, 'HOME', platform) ?? os.homedir()
     return [path.posix.join(home, '.opencode', 'bin', 'opencode')]
+  },
+}
+
+// ZCode 命令行版（zai-org/ZCode）：优先探测独立安装路径（~/.local/bin/zcode、~/.zcode/runtime/bin/zcode.mjs），
+// 缺省兜底探测 ZCode Desktop 自带 CLI（如 /opt/ZCode/resources/glm/zcode.cjs，配 ELECTRON_RUN_AS_NODE=1 与 provider config）。
+export const ZCODE_CLI: AdapterCli = {
+  command: 'zcode',
+  variable: 'ZCODE_EXECUTABLE',
+  pinsVersion: false,
+  installedAt: (env, platform) => {
+    const desktopCandidates = zcodeDesktopCliCandidates(env, platform)
+    if (platform === 'win32') {
+      const profile = getEnv(env, 'USERPROFILE', platform)
+      const standalone = profile
+        ? [
+            path.win32.join(profile, '.local', 'bin', 'zcode'),
+            path.win32.join(profile, '.zcode', 'runtime', 'bin', 'zcode.mjs'),
+          ]
+        : []
+      return [...standalone, ...desktopCandidates]
+    }
+    const home = getEnv(env, 'HOME', platform) ?? os.homedir()
+    return [
+      localBin(env, platform, 'zcode'),
+      path.posix.join(home, '.zcode', 'runtime', 'bin', 'zcode.mjs'),
+      ...desktopCandidates,
+    ]
+  },
+  bundledFromDesktop: zcodeBundledCliFromDesktopBinary,
+  resolve: async (found, platform, files, node, env) => {
+    // 直接传入的 JS/CJS/MJS 入口脚本（包括 Windows 上的 zcode.mjs / zcode.cjs）无需经 `.cmd` shim 展开。
+    const file = /\.(?:mjs|cjs|js)$/i.test(found) ? found : await startable(found, platform, files)
+    if (!file) return null
+    if (/\.(?:mjs|cjs|js)$/i.test(file)) {
+      const desktopCli = await resolveZCodeDesktopCli(file, platform, files, node, env)
+      if (desktopCli) return desktopCli
+      if (platform === 'win32') {
+        const beside = path.win32.join(path.win32.dirname(found), 'node.exe')
+        const runner = (await files.isFile(beside)) ? beside : node
+        return runner ? { path: file, env: {}, runner } : null
+      }
+      return node ? { path: file, env: {}, runner: node } : { path: file, env: {} }
+    }
+    return platform !== 'win32' || isWindowsProgram(file) ? { path: file, env: {} } : null
   },
 }
 
@@ -270,8 +369,13 @@ export function packageCli(command: string, installedAt: readonly string[] = [])
     },
     ...(installedAt.length > 0
       ? {
+          // 官方脚本默认安装路径在 Windows 上以 USERPROFILE 为根拼接，避免未刷新 PATH 时漏检。
           installedAt: (env: Env, platform: Platform) => {
-            if (platform === 'win32') return []
+            if (platform === 'win32') {
+              const profile = getEnv(env, 'USERPROFILE', platform)
+              if (!profile) return []
+              return installedAt.map((file) => path.win32.join(profile, ...file.split('/')))
+            }
             const home = getEnv(env, 'HOME', platform) ?? os.homedir()
             return installedAt.map((file) => path.posix.join(home, file))
           },
@@ -402,11 +506,21 @@ function answered(
   return { ...found, version: answer?.version ?? null, problem: null }
 }
 
+const SCRIPT_EXT_RE = /\.(?:cjs|mjs|js)$/i
+
+/** 查找固定路径候选；对通过 runner 运行的 JS 脚本（如 0644 权限的 `zcode.cjs`）允许普通文件命中。 */
+async function findCandidateFile(file: string, ctx: FindCliContext): Promise<string | null> {
+  const found = await findCommand(file, ctx)
+  if (found) return found
+  if (SCRIPT_EXT_RE.test(file) && (await ctx.files.isFile(file))) return file
+  return null
+}
+
 /** The programs of the CLI's command: each on PATH in order, then where its installer puts it. */
 async function* candidates(cli: AdapterCli, ctx: FindCliContext): AsyncGenerator<string> {
   yield* findCommands(cli.command, ctx)
   for (const file of cli.installedAt?.(ctx.env, ctx.platform) ?? []) {
-    const found = await findCommand(file, ctx)
+    const found = await findCandidateFile(file, ctx)
     if (found) yield found
   }
 }
@@ -435,35 +549,86 @@ export async function findInstalledCli(
         env: {},
       }
     }
+    if (SCRIPT_EXT_RE.test(named)) {
+      const resolved = await cli.resolve(
+        named,
+        ctx.platform,
+        ctx.files,
+        ctx.node?.nodePath ?? null,
+        ctx.env,
+      )
+      if (resolved) {
+        const env = { ...ctx.env, ...resolved.env }
+        const answer = resolved.runner
+          ? await ctx.probe(resolved.runner, env, [resolved.path])
+          : await ctx.probe(resolved.path, env)
+        return {
+          installed: answered({ path: resolved.path, variable: cli.variable }, answer),
+          env: resolved.env,
+          ...(resolved.runner ? { runner: resolved.runner } : {}),
+        }
+      }
+    }
     // A `.cmd` would need a shell to ask; the adapter still runs it as it likes.
     const answer = needsShell(named, ctx.platform) ? null : await ctx.probe(named, ctx.env)
     return { installed: answered({ path: named, variable: cli.variable }, answer), env: {} }
   }
   const chosen = ctx.binaryOverride
   if (chosen) {
-    const found = await findCommand(chosen, ctx)
-    return found ? askCli(cli, found, ctx) : null
+    const found = await findCandidateFile(chosen, ctx)
+    return found ? (await askCli(cli, found, ctx)).found : null
   }
   const seen = new Set<string>()
+  const desktopApps: string[] = []
   let first: FoundCli | null = null
   for await (const found of candidates(cli, ctx)) {
     const key = ctx.platform === 'win32' ? found.toLowerCase() : found
     if (seen.has(key)) continue
     seen.add(key)
     const asked = await askCli(cli, found, ctx)
-    if (await usable(asked)) return asked
-    first ??= asked
+    if (asked.desktopApp) desktopApps.push(found)
+    if (await usable(asked.found)) return asked.found
+    first ??= asked.found
+  }
+  // 独立 CLI 均未命中时，再从被拦截的桌面应用二进制所在目录兜底推导自带 CLI（例如自定义路径的 ZCode Desktop）。
+  if (cli.bundledFromDesktop) {
+    for (const desktopFile of desktopApps) {
+      const bundled = await cli.bundledFromDesktop(desktopFile, ctx.platform, ctx.files)
+      if (!bundled) continue
+      const key = ctx.platform === 'win32' ? bundled.toLowerCase() : bundled
+      if (seen.has(key)) continue
+      seen.add(key)
+      const asked = await askCli(cli, bundled, ctx)
+      if (await usable(asked.found)) return asked.found
+    }
   }
   return first
 }
 
 /** The program found as the adapter would run it, asked its version. */
-async function askCli(cli: AdapterCli, found: string, ctx: FindCliContext): Promise<FoundCli> {
-  const resolved = await cli.resolve(found, ctx.platform, ctx.files, ctx.node?.nodePath ?? null)
+async function askCli(
+  cli: AdapterCli,
+  found: string,
+  ctx: FindCliContext,
+): Promise<{ found: FoundCli; desktopApp: boolean }> {
+  const resolved = await cli.resolve(
+    found,
+    ctx.platform,
+    ctx.files,
+    ctx.node?.nodePath ?? null,
+    ctx.env,
+  )
   if (!resolved) {
+    const problem: InstalledCliProblem =
+      cli.requiresNativeWindowsBinary && needsShell(found, ctx.platform)
+        ? { kind: 'unsupported', reason: 'windows-shim' }
+        : { kind: 'unsupported' }
     return {
-      installed: { path: found, version: null, variable: null, problem: { kind: 'unsupported' } },
-      env: {},
+      found: {
+        installed: { path: found, version: null, variable: null, problem },
+        env: {},
+      },
+      desktopApp: false,
     }
   }
   const { runner } = resolved
@@ -472,11 +637,14 @@ async function askCli(cli: AdapterCli, found: string, ctx: FindCliContext): Prom
       ctx.isDesktopApp ?? ((candidate: string) => isDesktopAppBinary(candidate, ctx.platform))
     if (await checkDesktopApp(resolved.path)) {
       return {
-        installed: answered(
-          { path: resolved.path, variable: null },
-          { error: t('agent.program.desktopApp', { file: resolved.path }) },
-        ),
-        env: resolved.env,
+        found: {
+          installed: answered(
+            { path: resolved.path, variable: null },
+            { error: t('agent.program.desktopApp', { file: resolved.path }) },
+          ),
+          env: resolved.env,
+        },
+        desktopApp: true,
       }
     }
   }
@@ -485,9 +653,12 @@ async function askCli(cli: AdapterCli, found: string, ctx: FindCliContext): Prom
     ? await ctx.probe(runner, env, [resolved.path])
     : await ctx.probe(resolved.path, env)
   return {
-    installed: answered({ path: resolved.path, variable: null }, answer),
-    env: resolved.env,
-    ...(runner ? { runner } : {}),
+    found: {
+      installed: answered({ path: resolved.path, variable: null }, answer),
+      env: resolved.env,
+      ...(runner ? { runner } : {}),
+    },
+    desktopApp: false,
   }
 }
 

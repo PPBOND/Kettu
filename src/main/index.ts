@@ -1,20 +1,24 @@
+import { mkdir, statfs } from 'node:fs/promises'
 import { homedir, hostname } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import {
   app,
   BrowserWindow,
+  dialog,
+  globalShortcut,
   nativeTheme,
   powerMonitor,
   protocol,
   safeStorage,
   session,
   shell,
+  systemPreferences,
   webContents,
 } from 'electron'
 import { ATTENTION_SETTING } from '@shared/attention'
 import { electronApp, optimizer } from '@electron-toolkit/utils'
 import { ARTIFACT_ID, parseArtifactRef } from '@shared/artifacts'
-import { BROWSER_PARTITION, sessionBrowserTabsOf } from '@shared/browser'
+import { BROWSER_PARTITION, isDraftBrowserSession, sessionBrowserTabsOf } from '@shared/browser'
 import { browserHostFile } from '@shared/browser-host'
 import { IDLE_CONTROL } from '@shared/control'
 import { guardKettuFetch } from '@shared/kettu-hosts'
@@ -25,14 +29,35 @@ import {
   type DiagnosticsStatus,
   type HostAttention,
 } from '@shared/remote/host-admin'
-import { hostDisplayName, HOSTS_FILE, type HostsStatus } from '@shared/remote/hosts'
+import {
+  diffHostDisplayNames,
+  hostDisplayName,
+  HOSTS_FILE,
+  type HostsStatus,
+} from '@shared/remote/hosts'
 import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
 import { RELAY_TOKENS_FEATURE, RELAY_URL, RELAY_URL_ENV, relayUrlFrom } from '@shared/remote/relay'
 import type { RemoteStatus } from '@shared/remote/status'
+import type { HostInboxStatus, InboxRecentItem } from '@shared/remote/inbox'
+import type { UserForwardsStatus } from '@shared/remote/user-forwards'
+import {
+  OWN_RELAY_SYNC_BACKEND_ID,
+  type ConfigSyncBackendOption,
+  type ConfigSyncOnlinePeer,
+} from '@shared/config-sync'
+import type {
+  PluginRemoteAnswer,
+  PluginRemoteCall,
+  PluginRemoteHostSummary,
+  PluginRemoteInboxStatus,
+} from '@shared/plugin-remote'
+import { parsePluginSyncBackendId } from '@shared/plugin-sync'
+import { protocolBridgeFile } from '@shared/protocol-bridge'
 import type { ComputerHold } from '@shared/computer-use'
 import type { SettingFacts } from '@shared/host-control'
 import {
-  appliesCustomProxyToBrowser,
+  DEFAULT_INBOX_DIR_NAME,
+  resolveEffectiveBrowserProxy,
   stepZoom,
   type SettingsFile,
   type ZoomStep,
@@ -55,25 +80,12 @@ import { Artifacts, disableDnsPrefetching } from './artifacts'
 import { artifactScheme } from './artifacts/protocol'
 import { RemoteArtifacts } from './artifacts/remote'
 import { GenUiFrames, genUiScheme, guardGenUiFrames, serveGenUiFrames } from './genui/frames'
+import { renderDecisionHtmlPng } from './genui/render-png'
 import { AppStateStore } from './app-state'
 import { APP_USER_MODEL_ID, applyAppIcon, initAppIcon } from './app-icon'
 import { accountAvatarRequestUrl, Avatars } from './avatars'
 import { applyBadgeTo, setBadgeCount, setBadgeEnabled } from './badge'
-import {
-  archiveRemoteBotSession,
-  checkRemoteBotFolder,
-  copyRemoteBotWorkSession,
-  deleteRemoteBotSession,
-  detachRemoteBotSession,
-  dispatchRemoteBotSession,
-  listRemoteBotTargets,
-  readRemoteBotSessionState,
-  readRemoteBotWorkRequests,
-  remoteBotWorkDelivery,
-  respondRemoteBotPermission,
-  sendRemoteBotSession,
-  stopRemoteBotSession,
-} from './bot-remote-dispatch'
+import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from './bot-remote-dispatch'
 import { handleHostBridgeCall } from './host-bridge'
 import { RemoteBrowser } from './browser/remote'
 import { BrowserTabsReporter } from './browser/tabs-reporter'
@@ -93,24 +105,20 @@ import {
   startDebugMode,
 } from './debug-mode'
 import { broadcast, sendCommand } from './events'
+import { GlobalToggleShortcut, toggleMainWindow } from './global-shortcut'
 import { HostAdmin } from './host-admin'
 import { HostMedia } from './host-media'
 import { HostSessions } from './host-sessions'
-import {
-  lastTurnError,
-  type BotAccountContextData,
-  type BotRemoteAnswer,
-  type BotRemoteCall,
-} from '@shared/bots'
+import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { HostEvent } from '@shared/agent-host'
-import type { SessionSnapshot } from '@shared/thread'
-import { DYNAMIC_ISLAND_PLUGIN_ID } from '@shared/native-plugins'
+import { DYNAMIC_ISLAND_PLUGIN_ID, PROTOCOL_BRIDGE_PLUGIN_ID } from '@shared/native-plugins'
 import { locale as currentLocale, islandHelperStrings, setLocale, t } from './i18n'
 import { IslandBridge } from './island/bridge'
 import { bundledIslandHelperFile, spawnIslandHelper } from './island/helper'
 import { IslandHostPort } from './island/host-port'
 import { ClientNativePluginHost } from './native-plugins/host'
+import { ensureProtocolBridge, registerProtocolBridge } from './native-plugins/protocol-bridge'
 import { mainDiagnostics } from './diagnostics'
 import {
   appInfo,
@@ -121,9 +129,10 @@ import {
 } from './ipc'
 import { configurePageRecovery } from './page-recovery'
 import { Reports } from './report'
+import { createStorageCleanupService } from './storage-cleanup'
 import { MediaGrants, mediaScheme, serveMedia } from './media'
 import { createLogger } from './log'
-import { installMenu } from './menu'
+import { installMenu, syncAlwaysOnTopMenu } from './menu'
 import { isOpenedAtLogin, startMode, syncLoginItem } from './login-item'
 import {
   notifyAttention,
@@ -138,6 +147,7 @@ import { IdleSleepBlocker } from './power-save'
 import {
   BrowserProxySync,
   CustomProxyAuthHandler,
+  detectUnsupportedSocksBrowserProxyAuth,
   detectUnsupportedSocksProxyAuth,
   sessionProxy,
 } from './proxy'
@@ -162,7 +172,13 @@ import { watchPresence } from './presence'
 import { watchClockJump, type ClockJumpWatcher } from './clock-jump'
 import { RelayFeatures, RelayToken, readRelayFeatures } from './relay-token'
 import { useOwnRelay } from './own-relay'
-import { checkRelayHere } from '../remote-host/relay-net'
+import {
+  OWN_RELAY_ON_DEMAND_PROBE_WAIT_MS,
+  OwnRelayCapabilities,
+  resolveBotWebhookRoute,
+  sameRelayFeatureList,
+} from './webhook-route'
+import { checkRelayHere, createPinnedRelayFetch } from '../remote-host/relay-net'
 import { accessKeyEnd, relayChoiceInit } from '@shared/remote/own-relay'
 import { relayReport } from '@shared/remote/status'
 import { readJsonFile } from './json-file'
@@ -170,6 +186,14 @@ import { MarketKeys, marketKeysFile } from './market-keys'
 import { SshAuditLog, sshAuditFile } from './ssh-audit'
 import { SshSecretsStore, sshSecretsFile } from './ssh-secrets'
 import { SshVault, sshVaultFile } from './ssh-vault'
+import { formatDisplayInboxDir } from '../remote-host/plugin-remote'
+import {
+  ConfigSyncService,
+  DesktopLocalSyncAdapter,
+  KettuCloudSyncBackend,
+  PluginSyncStorageBackend,
+  resolveOwnRelaySyncConfig,
+} from './sync'
 import { installDiscoveredMcp } from './mcp-install'
 import { MarketUnauthorized, runMarketCall } from './market-api'
 import { computerModelForRun } from './system-model'
@@ -208,6 +232,7 @@ import { flushLogSync, redactLogText } from '@shared/log/process-log'
 import { writeReport } from '@shared/log/report-bundle'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import {
+  applyAlwaysOnTop,
   applyTheme,
   applyWindowTheme,
   applyZoom,
@@ -217,12 +242,15 @@ import {
   createHiddenBrowserHostWindow,
   createMainWindow,
   currentWindow,
+  isAppHidden,
   isDevToolsWindow,
   isHiddenBrowserHostWindow,
+  isHiddenOnClose,
   isOverlayWindow,
   setBeforeShowWindow,
   showMainWindow,
   watchTheme,
+  watchWindowVisibility,
   WindowStateStore,
 } from './window'
 
@@ -271,10 +299,13 @@ async function start(): Promise<void> {
     readPluginThemes(pluginThemesFile),
   ])
   let ready = false
+  // Late-bound quit state so early listeners never hit a TDZ before quitFlow is created.
+  let isAppQuitting = (): boolean => false
+  let restartController: QuitFlow | null = null
   app.on('second-instance', (_event, _argv, _cwd, data) => {
     cancelPendingSessionEnd()
     log.info('Second instance activated existing app')
-    if (!ready) return
+    if (!ready || isAppQuitting()) return
     // One Kettu per data folder, so debugging this one takes a restart, which the window asks.
     if (asksForDebug(data) && !isDebugRun()) sendCommand({ kind: 'confirm-debug-restart' })
     else showMainWindow()
@@ -312,13 +343,13 @@ async function start(): Promise<void> {
   applyAppIcon(settings.get().appearance.appIcon)
   applyTheme(settings.get().appearance.theme)
   applyZoom(settings.get().appearance.zoom)
+  applyAlwaysOnTop(settings.get().appearance.alwaysOnTop)
   let browserSessionForProxyAuth: Electron.Session | null = null
   const proxyAuth = new CustomProxyAuthHandler({
     getProxy: () => settings.get().proxy,
-    allowWebContents: (wc, proxy) =>
-      appliesCustomProxyToBrowser(proxy) &&
-      browserSessionForProxyAuth !== null &&
-      wc.session === browserSessionForProxyAuth,
+    getBrowserProxy: () => settings.get().browser.proxy,
+    isBrowserWebContents: (wc) =>
+      browserSessionForProxyAuth !== null && wc.session === browserSessionForProxyAuth,
     onWarn: (message) => log.warn(message),
   })
   app.on('login', (event, wc, details, authInfo, callback) => {
@@ -327,11 +358,22 @@ async function start(): Promise<void> {
   const warnIfUnsupportedSocksProxy = (proxy: SettingsFile['proxy']): void => {
     const socksAuth = detectUnsupportedSocksProxyAuth(proxy)
     if (!socksAuth) return
+    const source = proxy.mode === 'custom' ? 'Custom proxy' : 'Environment proxy'
     log.warn(
-      `Custom proxy ${socksAuth.endpoint} includes SOCKS credentials, which Chromium/Electron sessions do not support; use an HTTP/HTTPS proxy or a local unauthenticated SOCKS bridge instead.`,
+      `${source} ${socksAuth.endpoint} includes SOCKS credentials, which Chromium/Electron sessions do not support; use an HTTP/HTTPS proxy or a local unauthenticated SOCKS bridge instead.`,
+    )
+  }
+  const warnIfUnsupportedSocksBrowserProxy = (
+    browserProxy: SettingsFile['browser']['proxy'],
+  ): void => {
+    const socksAuth = detectUnsupportedSocksBrowserProxyAuth(browserProxy)
+    if (!socksAuth) return
+    log.warn(
+      `Browser custom proxy ${socksAuth.endpoint} includes SOCKS credentials, which Chromium/Electron sessions do not support; use an HTTP/HTTPS proxy, follow global / no proxy, or a local unauthenticated SOCKS bridge instead.`,
     )
   }
   warnIfUnsupportedSocksProxy(settings.get().proxy)
+  warnIfUnsupportedSocksBrowserProxy(settings.get().browser.proxy)
   // The catalog's own session, so its requests follow the proxy setting and keep no cookies or
   // storage. Only its dialog reads it, so startup does not wait for the proxy.
   const themesSession = session.fromPartition('kettu-themes')
@@ -442,7 +484,9 @@ async function start(): Promise<void> {
         })
       : null
   const tray = new KettuTray({
-    open: () => showMainWindow(),
+    open: () => {
+      if (!isAppQuitting()) showMainWindow()
+    },
     quit: () => app.quit(),
     newSession: () => sendCommand({ kind: 'new-session' }),
     openDebugMode: () => sendCommand({ kind: 'open-settings', section: 'advanced' }),
@@ -455,10 +499,12 @@ async function start(): Promise<void> {
             return true
           },
           hidePanel: () => trayPanel.hide(),
+          disposePanel: () => trayPanel.dispose(),
         }
       : {}),
   })
-  tray.start()
+  tray.setAppearance(settings.get().appearance)
+  tray.setVisible(settings.get().general.trayIcon)
 
   const mediaGrants = new MediaGrants()
   const browserOrigins = await BrowserOriginStore.load(userDataPath)
@@ -469,7 +515,7 @@ async function start(): Promise<void> {
   const browserProxy = new BrowserProxySync(browserSession, {
     onError: (error) => log.warn(`Failed to update built-in browser proxy: ${String(error)}`),
   })
-  void browserProxy.sync(settings.get().proxy)
+  void browserProxy.sync(settings.get().proxy, settings.get().browser.proxy)
   const siteIcons = SiteIcons.open(userDataPath, {
     fetch: async (url, init) => {
       await browserProxy.ready()
@@ -498,15 +544,15 @@ async function start(): Promise<void> {
     reportRemote: (hostId, sessionId, tabs) =>
       hostSessionsRef.current?.request(hostId, 'browser.reportTabs', { sessionId, tabs }) ?? false,
   })
-  // 延迟绑定退出状态，避免在 quitFlow 初始化前产生 TDZ 引用
-  let isAppQuitting = (): boolean => false
   const browserViews = new BrowserViews({
     window: currentWindow,
     ensureWindow: () => (isAppQuitting() ? null : createHiddenBrowserHostWindow()),
     canEnsureWindow: () => !isAppQuitting(),
     send: (state) => {
       broadcast('browser:state', state)
-      browserTabsReporter.update(state.sessionId, sessionBrowserTabsOf(state))
+      if (!isDraftBrowserSession(state.sessionId)) {
+        browserTabsReporter.update(state.sessionId, sessionBrowserTabsOf(state))
+      }
     },
     dialogOpened: (tabId, type, accepted) => browserTools?.dialogOpened(tabId, type, accepted),
     control: (sessionId) => browserTools?.control(sessionId) ?? IDLE_CONTROL,
@@ -570,6 +616,7 @@ async function start(): Promise<void> {
     settings: () => settings.get(),
     control: (sessionId) => browserTools?.control(sessionId) ?? IDLE_CONTROL,
     isInjecting: (tabId) => browserTools?.isInjecting(tabId) ?? false,
+    gateControl: (sessionId) => browserTools?.gateControl(sessionId) ?? Promise.resolve(),
     checkOrigin: (sessionId, url) => browserViews.checkOrigin(sessionId, url),
     watchTarget: (tabId, target) => browserTools?.watch(tabId, target),
     reattachedTarget: (tabId, target) => browserTools?.reattached(tabId, target),
@@ -588,6 +635,7 @@ async function start(): Promise<void> {
       }
     },
     onSessionState: (state) => broadcast('browser:external-state', state),
+    onExternalNotice: (notice) => broadcast('browser:external-notice', notice),
     log: (level, message) => log[level](`external-browser: ${message}`),
   })
   void externalBrowser.startExtensionHost()
@@ -604,18 +652,24 @@ async function start(): Promise<void> {
     log: (level, message) => log[level](`browser: ${message}`),
     waiting: (callId, waiting) => hostRef.current?.browserWaiting(callId, waiting),
   })
-  // Local artifacts service port; browser forwards never bind directly onto it.
+  // Local artifacts service port (and optional external MCP HTTP port); browser forwards never bind onto them.
   let localServicePort: number | null = null
+  let externalServicePort: number | null = null
   // Other hosts' agents drive the pages of the turns this computer sends them.
   const remoteBrowser = new RemoteBrowser({
-    run: (callId, sessionId, tool, args, projectPath, waiting, allowTab) =>
-      browserTools!.call(callId, sessionId, tool, args, projectPath, waiting, allowTab),
+    run: (callId, sessionId, tool, args, projectPath, waiting, allowTab, options) =>
+      browserTools!.call(callId, sessionId, tool, args, projectPath, waiting, allowTab, options),
     forward: (hostId, sessionId, forward) =>
       remoteHost.forward(
         hostId,
         sessionId,
         forward,
-        localServicePort === null ? undefined : [localServicePort],
+        (() => {
+          const blocked = [localServicePort, externalServicePort].filter(
+            (port): port is number => port !== null,
+          )
+          return blocked.length > 0 ? blocked : undefined
+        })(),
       ),
     closeForwards: (hostId, sessionId) => remoteHost.closeForwards(hostId, sessionId),
     answerOrigin: (sessionId, requestId, decision) =>
@@ -641,6 +695,7 @@ async function start(): Promise<void> {
   })
   const terminalHost = new TerminalHost({
     settings: () => terminalSettings(settings.get()),
+    proxy: () => settings.get().proxy,
     onReady: () => broadcast('terminals:ready', null),
     onHandedBack: (sessionId, ms) => hostRef.current?.terminalHandedBack(sessionId, ms),
   })
@@ -654,6 +709,13 @@ async function start(): Promise<void> {
   // Set once the sharing service exists; the host reports ready only after that, at each start.
   let reconcileSharing: (() => void) | null = null
   let sharingArtifactsChanged: (() => void) | null = null
+  let renderArtifactFrame:
+    | ((
+        id: string,
+        version: number,
+        frame: string,
+      ) => Promise<{ png: Buffer; width: number; height: number } | null>)
+    | null = null
   const identityCipher: IdentityCipher = {
     available: () => safeStorage.isAsyncEncryptionAvailable(),
     encrypt: (text) => safeStorage.encryptStringAsync(text),
@@ -710,7 +772,13 @@ async function start(): Promise<void> {
       downloadSource: settings.get().updates.source,
       cloudEnabled: settings.get().cloud.enabled,
     }),
-    bundledSource: (id) => (id === DYNAMIC_ISLAND_PLUGIN_ID ? bundledIslandHelperFile() : null),
+    // A development run installs a bridge built by `pnpm build:bridge`; releases download it.
+    bundledSource: (id) =>
+      id === DYNAMIC_ISLAND_PLUGIN_ID
+        ? bundledIslandHelperFile()
+        : id === PROTOCOL_BRIDGE_PLUGIN_ID && !app.isPackaged
+          ? join(app.getAppPath(), 'out', 'native-plugins', protocolBridgeFile(process.platform))
+          : null,
     legacyDynamicIslandEnabled: () => settings.get().notifications.island,
     log: nativePluginsLog,
     onChanged: (snapshot) => broadcast('native-plugins:changed', snapshot),
@@ -731,6 +799,7 @@ async function start(): Promise<void> {
     colorMode,
     version: app.getVersion(),
     locale: () => currentLocale(),
+    limitView: () => settings.get().usage.limits,
     strings: () => islandHelperStrings(),
     spawn: () =>
       spawnIslandHelper({
@@ -753,12 +822,24 @@ async function start(): Promise<void> {
         sendCommand({ kind: 'open-task', taskId: target.taskId })
         return
       }
+      if (target?.kind === 'overview-request') {
+        sendCommand({
+          kind: 'open-overview-request',
+          sessionId: target.sessionId,
+          entryId: target.entryId,
+        })
+        return
+      }
       openTrayTarget(
         target === null
           ? { kind: 'app' }
           : target.kind === 'new-session'
             ? { kind: 'new-session' }
-            : { kind: 'session', sessionId: target.sessionId },
+            : {
+                kind: 'session',
+                sessionId: target.sessionId,
+                ...(target.entryId !== undefined ? { entryId: target.entryId } : {}),
+              },
       )
     },
     updateStatus: () => null,
@@ -808,6 +889,7 @@ async function start(): Promise<void> {
       await island.stopAndWait()
     },
   })
+  registerProtocolBridge(nativePlugins, { appVersion: app.getVersion() })
   const nativePluginsReady = nativePlugins.init().catch((error: unknown) => {
     nativePluginsLog.error('初始化客户端原生插件宿主失败', error)
   })
@@ -827,8 +909,60 @@ async function start(): Promise<void> {
     code: 'offline',
     message: 'Remote host sessions are still starting.',
   })
+  let remoteHostRef: RemoteHost | null = null
+  let inboxStatusRef: (() => Promise<HostInboxStatus>) | null = null
+  let configSyncRef: ConfigSyncService | null = null
+  const ownRelayCaps = new OwnRelayCapabilities()
+  let ownRelayKeyRef: () => string | null = () => null
+  let accountSignedInRef: () => boolean = () => false
+  const buildHostSettings = (file: SettingsFile = settings.get()) => {
+    const own = file.remote.ownRelay
+    const resolved = resolveBotWebhookRoute({
+      cloudEnabled: file.cloud.enabled,
+      signedIn: accountSignedInRef(),
+      officialRelayEnabled: file.remote.relay,
+      officialAccessToken: null,
+      ownRelayEnabled: file.remote.ownRelayEnabled,
+      ownRelay: own,
+      ownRelayKey: ownRelayKeyRef(),
+      ownRelayFeatures: own ? ownRelayCaps.peek(own.url, own.pin) : null,
+    })
+    return {
+      ...hostSettings(file, systemLocale),
+      webhookRoute: resolved.info,
+    }
+  }
+  const refreshOwnRelayCapabilities = (): Promise<readonly string[] | null> => {
+    const file = settings.get()
+    const own = file.remote.ownRelay
+    if (!file.remote.ownRelayEnabled || !own) return Promise.resolve(null)
+    return ownRelayCaps.ensure(own.url, own.pin).then((features) => {
+      agentHost.pushSettings(buildHostSettings())
+      void configSyncRef?.onAccountChanged()
+      return features
+    })
+  }
+  const ensureOwnRelaySyncCapabilities = async (): Promise<void> => {
+    const file = settings.get()
+    const own = file.remote.ownRelay
+    if (!file.remote.ownRelayEnabled || !own?.url || !ownRelayKeyRef()) return
+    const before = ownRelayCaps.peek(own.url, own.pin)
+    await ownRelayCaps.ensureWithin(
+      own.url,
+      own.pin,
+      OWN_RELAY_ON_DEMAND_PROBE_WAIT_MS,
+      (features, timedOut) => {
+        if (!sameRelayFeatureList(before, features)) {
+          agentHost.pushSettings(buildHostSettings())
+          if (timedOut) {
+            void configSyncRef?.onAccountChanged()
+          }
+        }
+      },
+    )
+  }
   const agentHost = new AgentHost({
-    settings: () => hostSettings(settings.get(), systemLocale),
+    settings: () => buildHostSettings(),
     // The menu bar panel's port takes only the events it draws, never sessions or requests.
     portEvents: (webContents) => (trayPanel?.owns(webContents) ? TRAY_HOST_EVENTS : undefined),
     colorMode,
@@ -839,7 +973,8 @@ async function start(): Promise<void> {
     onBattery: () => (process.platform === 'win32' ? powerMonitor.isOnBatteryPower() : null),
     browserTabs: () => browserTabsReporter.takeLocalSnapshot(),
     onMarketOAuth: (serverId, state) => void marketKeys.setOAuth(serverId, state),
-    installMcp: (entries) => installDiscoveredMcp(settings, marketKeys, entries),
+    openBrowser: (url) => shell.openExternal(url),
+    installMcp: (entries) => installDiscoveredMcp(settings, marketKeys, entries, log),
     mcpBackupKey: () =>
       marketKeys.ensureBackupKey().then(
         () => null,
@@ -860,11 +995,81 @@ async function start(): Promise<void> {
         () => null,
         (error: unknown) => (error as Error).message,
       ),
+    providerKey: (providerId, value) =>
+      marketKeys.setProviderKey(providerId, value).then(
+        () => null,
+        (error: unknown) => (error as Error).message,
+      ),
     onFirstStart: (harnesses) => settings.firstStart(harnesses),
     onPluginThemes: () =>
       void themes.refresh().catch((error: unknown) => {
         log.error('Could not read the themes plugins bring', error)
       }),
+    onPluginStateChanged: () => {
+      const snapshot = agentHost.pluginPermissionSnapshot()
+      remoteHostRef?.pushPluginPermissions(snapshot.permissions, snapshot.titles)
+      void configSyncRef?.onPluginBackendsChanged()
+    },
+    onPluginTunnelsClose: (pluginId) => {
+      remoteHostRef?.closePluginTunnels(pluginId)
+    },
+    pluginRemote: async (pluginId: string, call: PluginRemoteCall): Promise<PluginRemoteAnswer> => {
+      const requiredPermission =
+        call.kind === 'hosts.list'
+          ? 'remote.hosts'
+          : call.kind.startsWith('forward.')
+            ? 'remote.forward'
+            : 'remote.stream'
+      const granted = agentHost.pluginPermissionSnapshot().permissions[pluginId]
+      if (!granted || !granted.includes(requiredPermission)) {
+        return {
+          ok: false,
+          code: 'forbidden',
+          message: `Plugin ${pluginId} lacks required permission "${requiredPermission}"`,
+        }
+      }
+      if (call.kind === 'inbox.status') {
+        const readInbox = inboxStatusRef
+        if (!readInbox) {
+          return { ok: false, code: 'unavailable', message: 'Inbox status is not ready' }
+        }
+        const status = await readInbox()
+        const result: PluginRemoteInboxStatus = {
+          displayDir: formatDisplayInboxDir(status.resolvedDir),
+          requireConfirm: status.requireConfirm,
+          freeBytes: status.freeBytes,
+          minFreeBytes: status.minFreeBytes,
+          recent: status.recent.map((item) => ({
+            transferId: item.transferId,
+            fileName: item.filename,
+            sizeBytes: item.sizeBytes,
+            fromDeviceId: item.deviceId,
+            fromDeviceName: item.deviceName,
+            receivedAt: item.receivedAt,
+            sha256Verified: item.sha256Verified,
+          })),
+        }
+        return { ok: true, result }
+      }
+      if (call.kind === 'hosts.list') {
+        const known = remoteHostRef?.hosts
+        if (known !== null && known !== undefined) {
+          const hosts: PluginRemoteHostSummary[] = known
+            .filter((host) => !host.removed)
+            .map((host) => ({
+              id: host.id,
+              name: hostDisplayName(host),
+              platform: host.platform,
+              online: host.connection.state === 'online',
+            }))
+          return { ok: true, result: hosts }
+        }
+      }
+      if (!remoteHostRef) {
+        return { ok: false, code: 'unavailable', message: 'Remote host is not initialized' }
+      }
+      return remoteHostRef.pluginRemoteCall(pluginId, call)
+    },
     onAttention: (message) => {
       // While the island runs, it shows what needs the user in place of a notification.
       if (!repeatedNotices.repeated(message)) {
@@ -891,6 +1096,7 @@ async function start(): Promise<void> {
     onArtifactsChanged: () => sharingArtifactsChanged?.(),
     onSessionsEnded: (sessionIds) => {
       browserViews.endSessions(sessionIds)
+      for (const sessionId of sessionIds) externalBrowser.forget(sessionId)
       terminalHost.endSessions(sessionIds)
       deviceHost.endSessions(sessionIds)
       for (const sessionId of sessionIds) remoteHost.seen(sessionId)
@@ -924,9 +1130,10 @@ async function start(): Promise<void> {
     onBrowserAskAnswer: (sessionId, outcome) => {
       if (!remoteBrowser.isRemote(sessionId)) browserTools?.answerAsk(sessionId, outcome)
     },
-    onServicePort: (port) => {
+    onServicePort: (port, externalPort) => {
       localServicePort = port
-      browserViews.setServicePort(port)
+      if (externalPort !== undefined) externalServicePort = externalPort
+      browserViews.setServicePort(port, externalPort)
     },
     onOriginDecided: (sessionId, requestId, decision) =>
       browserViews.answerOrigin(sessionId, requestId, decision),
@@ -945,6 +1152,13 @@ async function start(): Promise<void> {
             request.projectPath,
             undefined,
             request.allowTab,
+            request.allowTarget || request.allowUpload || request.isolated
+              ? {
+                  allowTarget: request.allowTarget,
+                  allowUpload: request.allowUpload,
+                  isolated: request.isolated,
+                }
+              : undefined,
           )
         : Promise.resolve({
             error: { code: 'no_page', message: t('browserRemote.otherHost') },
@@ -959,6 +1173,20 @@ async function start(): Promise<void> {
     resolveSystemProxy: async (url) => {
       await systemProxyReady
       return systemProxySession.resolveProxy(url)
+    },
+    ensureProtocolBridge: async (onProgress) => {
+      await nativePluginsReady
+      return ensureProtocolBridge(nativePlugins, (progress) => onProgress(progress.percent))
+    },
+    renderDecisionPreview: async (target) => {
+      if (target.kind === 'html') {
+        return renderDecisionHtmlPng(target.html, target.width, target.height)
+      }
+      return renderArtifactFrame?.(target.artifactId, target.version, target.frame) ?? null
+    },
+    reopenForFileAccess: () => {
+      if (!restartController) throw new Error('Restart controller is not ready')
+      return restartController.restart(() => ({}), true)
     },
     marketAccount: () => marketAccount(),
     accountId: () => activeAccountId(),
@@ -987,6 +1215,24 @@ async function start(): Promise<void> {
   // Set once the sharing and artifacts services exist, which follow the signed-in account.
   let sharingKettuChanged: (() => void) | null = null
   let artifactsAccountChanged: (() => void) | null = null
+  let recentInboxItems: InboxRecentItem[] = []
+  const defaultInboxDir = join(homedir(), 'Downloads', DEFAULT_INBOX_DIR_NAME)
+  /** 读取目标目录所在卷的可用字节数；目录尚未创建时向上逐级回溯已存在的父目录。 */
+  const readDirFreeBytes = async (targetDir: string): Promise<number | null> => {
+    let probe = targetDir
+    for (let depth = 0; depth < 8; depth += 1) {
+      try {
+        const stats = await statfs(probe)
+        const avail = Number(stats.bavail) * Number(stats.bsize)
+        return Number.isFinite(avail) && avail >= 0 ? Math.floor(avail) : null
+      } catch {
+        const parent = dirname(probe)
+        if (parent === probe) break
+        probe = parent
+      }
+    }
+    return null
+  }
   let relayUrl = RELAY_URL
   try {
     relayUrl = relayUrlFrom(process.env[RELAY_URL_ENV])
@@ -1023,6 +1269,8 @@ async function start(): Promise<void> {
       })
     },
     deviceName: hostName,
+    proxyWarning: () =>
+      detectUnsupportedSocksProxyAuth(settings.get().proxy) ? 'socks-proxy-auth' : null,
     locale: currentLocale,
     openBrowser: (url) => shell.openExternal(url),
     bringToFront: () => {
@@ -1031,10 +1279,12 @@ async function start(): Promise<void> {
       if (process.platform === 'darwin') app.focus({ steal: true })
     },
     avatar: (url) => accountAvatars.load(url),
+    resetAvatarRetry: () => accountAvatars.resetRetryState(),
     failureText: () => t('account.browserFailed'),
     cloud: cloudOn,
     changed: (status) => {
       agentHost.pushAccount(activeAccountId())
+      agentHost.pushSettings(buildHostSettings())
       artifactsAccountChanged?.()
       broadcast('account:changed', status)
       sharingKettuChanged?.()
@@ -1063,6 +1313,9 @@ async function start(): Promise<void> {
     log.error('The own relay access key cannot be read', error)
     return null
   })
+  ownRelayKeyRef = () => ownRelayKey
+  accountSignedInRef = () => signedIn()
+  refreshOwnRelayCapabilities()
   const mainRelay = new RelayFeatures(() => readRelayFeatures(relayUrl))
   const relayToken = new RelayToken({
     current: (refused) => account.currentToken(refused),
@@ -1091,9 +1344,11 @@ async function start(): Promise<void> {
     remoteHost.directChanged()
     remoteChanged()
     void remoteOffers.check()
+    void configSyncRef?.onAccountChanged()
   }
   const remoteStatus = (): RemoteStatus => {
     const status = remoteHost.status
+    const accountStatus = account.status()
     return {
       state: remoteHost.state,
       hostName: hostName(),
@@ -1109,6 +1364,8 @@ async function start(): Promise<void> {
         signedIn: signedIn(),
         relays: status?.relays ?? [],
         ...(status?.availableRelays ? { available: status.availableRelays } : {}),
+        authProblem:
+          accountStatus.state === 'signed-in' ? (accountStatus.refreshProblem ?? null) : null,
         own: settings.get().remote.ownRelay,
         ownStatus: status?.ownRelay ?? null,
         keyEnd: accessKeyEnd(ownRelayKey),
@@ -1232,22 +1489,7 @@ async function start(): Promise<void> {
       if (typed?.type === 'session.summary') {
         const s = typed.summary
         if (wantsBot) {
-          agentHost.pushBotRemoteEvent({
-            kind: 'session_update',
-            hostId,
-            sessionId: s.id,
-            status: s.status,
-            permissionCount: s.permissionCount,
-            error: lastTurnError(s.lastTurn),
-            title: s.title,
-            branch: s.branch,
-            archivedAt: s.archivedAt,
-            workPending: s.workPending === true,
-            lastTurnEndedAt: s.lastTurn?.endedAt ?? null,
-            lastTurnReason: s.lastTurn?.reason ?? null,
-            ...(s.interrupted ? { interrupted: s.interrupted } : {}),
-            ...(s.botDeliveryAt !== undefined ? { deliveryAt: s.botDeliveryAt } : {}),
-          })
+          agentHost.pushBotRemoteEvent(botRemoteSessionUpdateEvent(hostId, s))
         }
         if (wantsBridge) {
           agentHost.pushHostBridgeEvent({
@@ -1256,12 +1498,21 @@ async function start(): Promise<void> {
             summary: s,
           })
         }
-      } else if (typed?.type === 'session.removed' && wantsBridge) {
-        agentHost.pushHostBridgeEvent({
-          kind: 'session_removed',
-          hostId,
-          sessionId: typed.sessionId,
-        })
+      } else if (typed?.type === 'session.removed') {
+        if (wantsBot) {
+          agentHost.pushBotRemoteEvent({
+            kind: 'session_removed',
+            hostId,
+            sessionId: typed.sessionId,
+          })
+        }
+        if (wantsBridge) {
+          agentHost.pushHostBridgeEvent({
+            kind: 'session_removed',
+            hostId,
+            sessionId: typed.sessionId,
+          })
+        }
       }
     },
     resync: (hostId) => {
@@ -1287,125 +1538,35 @@ async function start(): Promise<void> {
     })
   }
   botRemoteHandler = async (call: BotRemoteCall): Promise<BotRemoteAnswer> => {
-    if (call.kind === 'account_context') {
-      const current = accountInUse() ? await account.currentToken().catch(() => null) : null
-      const data: BotAccountContextData = {
-        hostId: hostName() || hostname(),
-        accessToken: current?.token ?? null,
-      }
-      return { ok: true, data }
-    }
-    const open = new Set(hostSessions.openHosts())
-    if (call.kind === 'list_targets') {
-      const targets = await listRemoteBotTargets({
-        hosts: remoteHost.hosts ?? [],
-        openHostIds: open,
-        callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-      })
-      return { ok: true, data: targets }
-    }
-    if (!open.has(call.hostId)) {
-      return { ok: false, code: 'offline', message: `Host ${call.hostId} is offline.` }
-    }
-    try {
-      if (call.kind === 'dispatch_session') {
-        const targetHost = remoteHost.hosts?.find((h) => h.id === call.hostId)
-        return await dispatchRemoteBotSession({
-          call,
-          host: targetHost,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+    return handleBotRemoteCall({
+      call,
+      hosts: remoteHost.hosts ?? [],
+      openHostIds: new Set(hostSessions.openHosts()),
+      getAccountContext: async () => {
+        const current = accountInUse() ? await account.currentToken().catch(() => null) : null
+        const file = settings.get()
+        const own = file.remote.ownRelay
+        const ownFeatures =
+          file.remote.ownRelayEnabled && own ? await ownRelayCaps.ensure(own.url, own.pin) : null
+        const resolved = resolveBotWebhookRoute({
+          cloudEnabled: file.cloud.enabled,
+          signedIn: signedIn(),
+          officialRelayEnabled: file.remote.relay,
+          officialAccessToken: current?.token ?? null,
+          ownRelayEnabled: file.remote.ownRelayEnabled,
+          ownRelay: own,
+          ownRelayKey,
+          ownRelayFeatures: ownFeatures,
         })
-      }
-      if (call.kind === 'check_folder') {
-        const targetHost = remoteHost.hosts?.find((h) => h.id === call.hostId)
-        return await checkRemoteBotFolder({
-          call,
-          host: targetHost,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'send_session') {
-        return await sendRemoteBotSession({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'stop_session') {
-        return await stopRemoteBotSession({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'move_bot') {
-        await hostSessions.call(call.hostId, 'bots.moveIn', call.bundle)
-        return { ok: true, data: null }
-      }
-      if (call.kind === 'session_state') {
-        return await readRemoteBotSessionState({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'read_work_requests') {
-        return await readRemoteBotWorkRequests({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'respond_permission') {
-        return await respondRemoteBotPermission({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'work_delivery') {
-        return await remoteBotWorkDelivery({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'copy_work_session') {
-        return await copyRemoteBotWorkSession({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'archive_session') {
-        return await archiveRemoteBotSession({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'delete_session') {
-        return await deleteRemoteBotSession({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'detach_session') {
-        return await detachRemoteBotSession({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'read_session_reply') {
-        const snap = (await hostSessions.call(call.hostId, 'sessions.snapshot', {
-          sessionId: call.sessionId,
-        })) as SessionSnapshot
-        const lastAgent = [...(snap.entries ?? [])]
-          .reverse()
-          .find((entry) => entry.kind === 'agent' && entry.markdown.trim().length > 0)
         return {
-          ok: true,
-          data: lastAgent && lastAgent.kind === 'agent' ? lastAgent.markdown : null,
+          hostId: hostName() || hostname(),
+          accessToken: current?.token ?? null,
+          webhookRoute: resolved.route,
+          webhookUnavailable: resolved.info.unavailable ?? null,
         }
-      }
-      return { ok: false, code: 'failed', message: 'Unknown remote Bot call' }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      const offline = /offline|closed|disconnect|unavailable|not open/i.test(message)
-      return { ok: false, code: offline ? 'offline' : 'failed', message }
-    }
+      },
+      callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+    })
   }
   hostBridgeHandler = async (call: HostBridgeCall): Promise<HostBridgeAnswer> => {
     return handleHostBridgeCall({
@@ -1434,20 +1595,31 @@ async function start(): Promise<void> {
     if (typeof id !== 'string' || !ARTIFACT_ID.test(id)) throw new Error('Not an artifact id')
     return id
   }
+  let lastRemoteHostNames: Map<string, string> | null = null
   const hostsChanged = (): void => {
-    hostSessions.connections(remoteHost.hosts)
+    const currentHosts = remoteHost.hosts
+    hostSessions.connections(currentHosts)
     island.remoteHosts(
-      (remoteHost.hosts ?? [])
+      (currentHosts ?? [])
         .filter((host) => !host.removed)
         .map((host) => ({ id: host.id, name: hostDisplayName(host) })),
     )
-    if (remoteHost.hosts !== null) {
-      trayHostAgents?.syncHosts(
-        remoteHost.hosts.filter((host) => !host.removed).map((host) => host.id),
-      )
+    if (currentHosts !== null) {
+      trayHostAgents?.syncHosts(currentHosts.filter((host) => !host.removed).map((host) => host.id))
+      if (lastRemoteHostNames !== null) {
+        for (const renamed of diffHostDisplayNames(lastRemoteHostNames, currentHosts)) {
+          agentHost.pushBotRemoteEvent({
+            kind: 'host_renamed',
+            hostId: renamed.hostId,
+            hostName: renamed.hostName,
+          })
+        }
+      }
+      lastRemoteHostNames = new Map(currentHosts.map((host) => [host.id, hostDisplayName(host)]))
     }
     broadcast('hosts:changed', hostsStatus())
     relayToken.update()
+    configSyncRef?.onOnlinePeersChanged()
   }
   const readComputerModel = async (): Promise<string> => {
     const model = await computerModelForRun()
@@ -1485,8 +1657,14 @@ async function start(): Promise<void> {
           remoteHost.relayChanged()
           remoteHost.directChanged()
           remoteChanged()
+          agentHost.pushSettings(buildHostSettings())
+          void configSyncRef?.onAccountChanged()
         },
-        check: checkRelayHere,
+        check: async (opts) => {
+          const checked = await checkRelayHere(opts)
+          if (checked.ok) ownRelayCaps.seed(checked.url, checked.pin, checked.features)
+          return checked
+        },
       }),
     discoverable: () => settings.get().remote.discoverable,
     account: () => {
@@ -1519,6 +1697,30 @@ async function start(): Promise<void> {
     direct: () => effectiveDirect(settings.get(), accountInUse(), ownRelayKey !== null),
     // 已配对设备默认始终允许使用主机终端，握手继续向旧客户端回报 terminal: true
     terminal: () => true,
+    allowUserForwards: () => settings.get().remote.allowUserForwards,
+    allowLanForwards: () => settings.get().remote.allowLanForwards,
+    inbox: () => settings.get().remote.inbox,
+    blockedForwardPorts: () =>
+      [localServicePort, externalServicePort].filter((port): port is number => port !== null),
+    userForwardsChanged: () => broadcastUserForwardsChanged(),
+    fileTransferEvent: (item) => broadcast('remote:transfer-event', item),
+    inboxReceived: (item) => {
+      recentInboxItems = [
+        item,
+        ...recentInboxItems.filter((existing) => existing.transferId !== item.transferId),
+      ].slice(0, 10)
+      void broadcastInboxChanged()
+    },
+    syncPeerNotified: (notification) => {
+      configSyncRef?.handleIncomingPeerNotification(notification)
+    },
+    syncHandoffConfirm: (prompt) => {
+      configSyncRef?.handleIncomingKeyHandoffConfirm(prompt)
+    },
+    pluginPermissions: () => agentHost.pluginPermissionSnapshot(),
+    onPluginRemoteMessage: (msg) => {
+      agentHost.deliverPluginRemoteMessage(msg.pluginId, msg.fromHostId, msg.channel, msg.payload)
+    },
     openPort: (device) => agentHost.connectDevice(device),
     openTerminalPort: (device) => terminalHost.connectDevice(device),
     openDevicePort: (device) => deviceHost.connectDevice(device),
@@ -1560,6 +1762,193 @@ async function start(): Promise<void> {
     hostOpened: (hostId, port) => hostSessions.opened(hostId, port),
     hostClosed: (hostId, port) => hostSessions.closed(hostId, port),
   })
+  remoteHostRef = remoteHost
+  const userForwardsStatus = (): UserForwardsStatus => ({
+    enabled: settings.get().remote.allowUserForwards,
+    activeTunnels: remoteHost.activeUserForwards,
+  })
+  const broadcastUserForwardsChanged = (): void => {
+    const status = userForwardsStatus()
+    broadcast('remote:user-forwards-changed', status)
+    hostAdmin?.forwardsChanged(status)
+  }
+  const disconnectAllUserForwards = (): UserForwardsStatus => {
+    remoteHost.dropUserForwards()
+    const status = userForwardsStatus()
+    broadcast('remote:user-forwards-changed', status)
+    hostAdmin?.forwardsChanged(status)
+    return status
+  }
+  const inboxStatus = async (): Promise<HostInboxStatus> => {
+    const inbox = settings.get().remote.inbox
+    const customDir = inbox.dir?.trim() || null
+    const resolvedDir = customDir ?? defaultInboxDir
+    const freeBytes = await readDirFreeBytes(resolvedDir)
+    return {
+      resolvedDir,
+      defaultDir: defaultInboxDir,
+      isCustomDir: customDir !== null,
+      freeBytes,
+      requireConfirm: inbox.requireConfirm,
+      minFreeBytes: inbox.minFreeBytes,
+      activeTransfers: 0,
+      recent: [...recentInboxItems],
+    }
+  }
+  inboxStatusRef = inboxStatus
+  const broadcastInboxChanged = async (): Promise<void> => {
+    const status = await inboxStatus()
+    broadcast('remote:inbox-changed', status)
+    hostAdmin?.inboxChanged(status)
+  }
+  const chooseInboxDir = async (window: BrowserWindow | null): Promise<HostInboxStatus | null> => {
+    const current = settings.get().remote.inbox.dir?.trim() || defaultInboxDir
+    const options: Electron.OpenDialogOptions = {
+      title: t('dialogs.chooseInboxDir'),
+      defaultPath: current,
+      properties: ['openDirectory', 'createDirectory'],
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    if (result.canceled || !result.filePaths[0]) return null
+    settings.setInboxDir(result.filePaths[0])
+    const nextStatus = await inboxStatus()
+    broadcast('remote:inbox-changed', nextStatus)
+    return nextStatus
+  }
+  const openInboxDir = async (): Promise<void> => {
+    const targetDir = settings.get().remote.inbox.dir?.trim() || defaultInboxDir
+    await mkdir(targetDir, { recursive: true })
+    const failed = await shell.openPath(targetDir)
+    if (failed) log.warn(`无法打开文件收件箱目录 ${targetDir}: ${failed}`)
+  }
+  const resolvedAccountDeviceId = (await accountDeviceId()) ?? hostname()
+  const configSyncLog = createLogger('config-sync')
+  const configSyncFetch = ((input: string | URL | Request, init?: RequestInit) => {
+    const url =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    return accountFetch(url, init ?? {})
+  }) as typeof fetch
+  const configSyncAccessToken = async (): Promise<string | null> => {
+    if (!accountInUse()) return null
+    return (await account.currentToken().catch(() => null))?.token ?? null
+  }
+  const ownRelaySyncConfig = () => {
+    const { ownRelayEnabled, ownRelay } = settings.get().remote
+    return resolveOwnRelaySyncConfig({
+      ownRelayEnabled,
+      ownRelay,
+      accessKey: ownRelayKey,
+      features: ownRelay ? ownRelayCaps.peek(ownRelay.url, ownRelay.pin) : null,
+      createFetch: createPinnedRelayFetch,
+    })
+  }
+  const configSync = new ConfigSyncService({
+    userDataPath,
+    getDeviceId: () => resolvedAccountDeviceId,
+    getDeviceName: hostName,
+    getAccountStatus: () => account.status(),
+    isCloudEnabled: cloudOn,
+    getAccessToken: configSyncAccessToken,
+    accountBaseUrl: accountBase,
+    identityCipher,
+    adapter: new DesktopLocalSyncAdapter({
+      userDataPath,
+      settings,
+      themes,
+      sshVault,
+      marketKeys,
+      sshSecrets,
+      ownRelayKey: {
+        read: async () => ownRelayKey,
+        write: async (key) => {
+          if (key) {
+            await saveAccessKey(userDataPath, identityCipher, key)
+            ownRelayKey = key
+          } else {
+            ownRelayKey = null
+          }
+          remoteHost.relayChanged()
+          remoteChanged()
+          agentHost.pushSettings(buildHostSettings())
+          if (settings.get().remote.ownRelayEnabled && settings.get().remote.ownRelay) {
+            void refreshOwnRelayCapabilities()
+          } else {
+            void configSyncRef?.onAccountChanged()
+          }
+        },
+      },
+      agentHost: {
+        readSnapshot: () => agentHost.readConfigSyncSnapshot(),
+        applyChanges: (request) => agentHost.applyConfigSyncChanges(request),
+      },
+      log: configSyncLog,
+    }),
+    getOwnRelaySyncConfig: ownRelaySyncConfig,
+    ensureOwnRelaySyncCapabilities,
+    listPluginBackends: (): ConfigSyncBackendOption[] =>
+      agentHost.listPluginSyncBackends().map((backend) => ({
+        id: backend.id,
+        name: backend.name,
+        kind: 'plugin',
+        pluginId: backend.pluginId,
+        ...(backend.description ? { description: backend.description } : {}),
+        requiresPro: false,
+      })),
+    createBackend: (backendId) => {
+      if (backendId === 'kettu-cloud') {
+        return new KettuCloudSyncBackend({
+          accountUrl: accountBase,
+          getAccessToken: configSyncAccessToken,
+          deviceId: resolvedAccountDeviceId,
+          fetch: configSyncFetch,
+        })
+      }
+      if (backendId === OWN_RELAY_SYNC_BACKEND_ID) {
+        const own = ownRelaySyncConfig()
+        if (!own || !own.supportsSync) {
+          throw new Error('Self-hosted relay sync backend is not available or lacks sync support')
+        }
+        return new KettuCloudSyncBackend({
+          id: OWN_RELAY_SYNC_BACKEND_ID,
+          syncBaseUrl: `${own.url.replace(/\/+$/, '')}/v1/sync`,
+          getAccessToken: own.getAccessKey,
+          deviceId: resolvedAccountDeviceId,
+          fetch: own.fetch,
+        })
+      }
+      if (parsePluginSyncBackendId(backendId)) {
+        return new PluginSyncStorageBackend({
+          backendId,
+          invoke: (call) => agentHost.invokePluginSyncBackend(call),
+        })
+      }
+      throw new Error(`Unsupported sync storage backend: ${backendId}`)
+    },
+    listOnlinePeers: (): ConfigSyncOnlinePeer[] =>
+      (remoteHost.hosts ?? [])
+        .filter((host) => !host.removed && host.connection.state === 'online')
+        .map((host) => ({
+          hostId: host.id,
+          name: hostDisplayName(host),
+          platform: host.platform,
+        })),
+    sendPeerNotification: (notification) => remoteHost.sendSyncPeerNotification(notification),
+    requestRemoteKeyHandoff: (params) => remoteHost.requestSyncKeyHandoff(params),
+    answerRemoteKeyHandoffConfirm: (confirmId, approved, masterKeyBase64) =>
+      remoteHost.answerSyncKeyHandoffConfirm(confirmId, approved, masterKeyBase64),
+    fetch: configSyncFetch,
+    log: configSyncLog,
+  })
+  configSyncRef = configSync
+  configSync.onChange((state) => {
+    broadcast('config-sync:changed', state)
+    hostAdmin?.syncChanged(state)
+  })
+  void configSync.start().catch((error: unknown) => {
+    configSyncLog.warn(`配置云同步初始化失败: ${String(error)}`)
+  })
   const artifacts = new Artifacts({
     content: (ref, version) => {
       const { hostId, id } = artifactOn(ref)
@@ -1582,6 +1971,7 @@ async function start(): Promise<void> {
         : remoteArtifacts.runtime(hostId, id, message, answer)
     },
     viewersDir: join(__dirname, '../viewers'),
+    shortcuts: () => settings.get().shortcuts.overrides,
     exportVersion: (ref, version, format, sheet, results) => {
       const { hostId, id } = artifactOn(ref)
       return hostId === null
@@ -1590,6 +1980,7 @@ async function start(): Promise<void> {
     },
   })
   await artifacts.install(session.defaultSession)
+  renderArtifactFrame = (id, version, frame) => artifacts.renderFramePng(id, version, frame)
   const genUiFrames = new GenUiFrames()
   serveGenUiFrames(session.defaultSession, genUiFrames)
   artifactsAccountChanged = () => artifacts.accountChanged()
@@ -1647,6 +2038,7 @@ async function start(): Promise<void> {
       notificationSoundPlayer.dispose()
       browserTabsReporter.dispose()
       clockJump?.stop()
+      configSync.stop()
       account.stop()
       relayToken.stop()
       // Devices hear that Kettu is stopping before their sessions' agent host goes.
@@ -1655,6 +2047,8 @@ async function start(): Promise<void> {
         terminalHost.stop(),
         deviceHost.stop(),
         pluginHost.stop(),
+        externalBrowser.shutdown(),
+        nativePlugins.dispose(),
       ])
       hostSessions.close()
       await Promise.all([
@@ -1671,6 +2065,10 @@ async function start(): Promise<void> {
     },
     onExitCommitted: () => {
       markCleanExit()
+      tray.stop()
+      island.quit()
+      computerOverlay.setHold(null)
+      browserViews.closeAll()
     },
     onCleanExit: () => {
       windowsSessionEnd?.stop()
@@ -1680,6 +2078,7 @@ async function start(): Promise<void> {
     moveApp: async () => false,
     restartWhenIdle: () => {},
   })
+  restartController = quitFlow
   isAppQuitting = () => quitFlow.quitting
   configurePageRecovery({
     restart: () => quitFlow.restart(() => prepareRelaunch(isDebugRun())),
@@ -1745,6 +2144,27 @@ async function start(): Promise<void> {
   })
   onDebugChanged(() => hostAdmin?.diagnosticsChanged(diagnosticsStatus()))
 
+  const storageCleanup = createStorageCleanupService({
+    userDataPath,
+    logsDir: () => logsFolder(),
+    platform: process.platform,
+    currentVersion: app.getVersion(),
+    dmgFolder: join(userDataPath, 'updates'),
+    isUpdateBusy: () => false,
+    clearRuntimeCaches: async () => {
+      await Promise.allSettled([
+        session.defaultSession.clearCache(),
+        browserSession.clearCache(),
+        themesSession.clearCache(),
+        avatarsSession.clearCache(),
+        accountSession.clearCache(),
+        sharingSession.clearCache(),
+      ])
+    },
+    rebuildSearchIndex: () => agentHost.rebuildSearchIndex(),
+    log: createLogger('storage-cleanup'),
+  })
+
   hostAdmin = new HostAdmin({
     settings,
     agentFolders,
@@ -1760,6 +2180,7 @@ async function start(): Promise<void> {
       remoteUpdateFlow: false,
       remoteSwitch: true,
       remotePair: false,
+      webRemoteAdmin: false,
       remoteReset: true,
       ownRelay: true,
       dualRelay: true,
@@ -1769,14 +2190,21 @@ async function start(): Promise<void> {
       pinnedModels: true,
       drives: true,
       mkdir: true,
+      folderAttachments: true,
+      fileAttachments: true,
       computerUse: true,
       diagnostics: true,
       artifactRecords: [...ARTIFACT_RECORDS],
       sshVault: true,
+      avatars: true,
+      remoteDataControl: true,
+      configSync: true,
+      storage: true,
     }),
     restart: (which) => (which === 'agent' ? agentHost.restart() : terminalHost.restart()),
     sharing,
     updates: null,
+    runningWork: () => quitFlow.runningWork(),
     computerStatus: computerUseStatus,
     diagnostics: {
       status: diagnosticsStatus,
@@ -1794,10 +2222,21 @@ async function start(): Promise<void> {
         setImmediate(() => quitFlow.restart(() => prepareRelaunch(false)))
       },
     },
+    storage: storageCleanup,
     themes,
     marketKeys,
     sshVault,
     sshAudit,
+    avatars,
+    forwards: {
+      status: userForwardsStatus,
+      disconnectAll: disconnectAllUserForwards,
+      listPorts: () => remoteHost.listListeningPorts(),
+    },
+    inbox: {
+      status: inboxStatus,
+    },
+    sync: configSync,
     thumbnail: (id, version, layout) => artifacts.thumbnail(ownArtifact(id), version, layout),
     partThumbnail: (id, version, part) => artifacts.partThumbnail(ownArtifact(id), version, part),
     png: (id, version, page, size) => artifacts.png(ownArtifact(id), version, page, size),
@@ -1817,6 +2256,11 @@ async function start(): Promise<void> {
     zoom: (step: ZoomStep) => {
       settings.update({ appearance: { zoom: stepZoom(settings.get().appearance.zoom, step) } })
     },
+    alwaysOnTop: () => settings.get().appearance.alwaysOnTop,
+    toggleAlwaysOnTop: () => {
+      settings.update({ appearance: { alwaysOnTop: !settings.get().appearance.alwaysOnTop } })
+    },
+    shortcuts: () => settings.get().shortcuts.overrides,
     reportProblem: () => sendCommand({ kind: 'report-problem' }),
   }
   const applyDiagnostics = (until: number | null): void =>
@@ -1826,9 +2270,35 @@ async function start(): Promise<void> {
       (level, verbose) => agentHost.setLogLevel(level, verbose),
     )
   applyDiagnostics(settings.get().diagnostics.verboseUntil)
+  const globalToggleShortcut = new GlobalToggleShortcut({
+    registry: globalShortcut,
+    onTrigger: () => {
+      toggleMainWindow({
+        platform: process.platform,
+        isQuitting: () => isAppQuitting(),
+        isAppHidden,
+        currentWindow,
+        hideApp: typeof app.hide === 'function' ? () => app.hide() : undefined,
+        showApp: typeof app.show === 'function' ? () => app.show() : undefined,
+        focusApp:
+          process.platform === 'darwin' && typeof app.focus === 'function'
+            ? () => app.focus({ steal: true })
+            : undefined,
+        showMainWindow: () => {
+          showMainWindow()
+        },
+      })
+    },
+    onStatusChange: (status) => broadcast('shortcuts:global-status-changed', status),
+  })
+  globalToggleShortcut.sync(settings.get().shortcuts.toggleWindow)
   settings.onChange((next, changed) => {
     broadcast('settings:changed', next)
-    if (changed.has('appearance') || changed.has('general')) browserViews.lookChanged()
+    if (changed.has('appearance') || changed.has('general')) {
+      browserViews.lookChanged()
+      externalBrowser.lookChanged()
+    }
+    if (changed.has('browser')) externalBrowser.settingsChanged()
     if (changed.has('diagnostics')) applyDiagnostics(next.diagnostics.verboseUntil)
     hostAdmin?.settingsChanged(next)
     const localeChanged = localeOf(next) !== currentLocale()
@@ -1839,6 +2309,12 @@ async function start(): Promise<void> {
       remoteHost.localeChanged()
       terminalHost.localeChanged()
       deviceHost.localeChanged()
+    } else if (changed.has('shortcuts')) {
+      // 快捷键覆写变更时立即重建 macOS 原生菜单以同步加速器展示。
+      installMenu(menuDeps)
+    }
+    if (changed.has('shortcuts')) {
+      globalToggleShortcut.sync(next.shortcuts.toggleWindow)
     }
     if (
       !syncingIslandSetting &&
@@ -1854,24 +2330,39 @@ async function start(): Promise<void> {
     }
     island.settingsChanged()
     // The agent host reads `general.sessionTitles`, `general.lightModel`,
-    // `general.localizeUpstreamTitles`, `general.sessionTitleConstraints` and
-    // `general.thinkingTranslationModel`, which `reachesHost` cannot single out.
-    if (reachesHost(changed) || localeChanged || changed.has('general')) {
-      agentHost.pushSettings(hostSettings(next, systemLocale))
+    // `general.localizeUpstreamTitles`, `general.sessionTitleConstraints`,
+    // `general.thinkingTranslationModel` and `general.scratchRoot`, which `reachesHost` cannot single out.
+    if (
+      reachesHost(changed) ||
+      localeChanged ||
+      changed.has('general') ||
+      changed.has('remote') ||
+      changed.has('cloud')
+    ) {
+      agentHost.pushSettings(buildHostSettings(next))
     }
     if (changed.has('marketplace')) marketKeys.prune()
     if (changed.has('remote')) {
+      if (next.remote.ownRelayEnabled && next.remote.ownRelay) {
+        void refreshOwnRelayCapabilities()
+      } else {
+        void configSyncRef?.onAccountChanged()
+      }
       remoteHost.directChanged()
       remoteHost.terminalChanged()
       remoteHost.relayChanged()
       remoteHost.relayPreferenceChanged()
       remoteHost.discoverableChanged()
+      remoteHost.userForwardsChanged()
+      remoteHost.inboxChanged()
       relayToken.update()
       void remoteHost.setEnabled(next.remote.enabled)
       idleSleepBlocker.setRemote(next.remote.enabled, next.remote.preventSleep)
       remoteHost.setHostName(hostName())
       void account.syncClientName()
       remoteChanged()
+      broadcastUserForwardsChanged()
+      void broadcastInboxChanged()
       hostsChanged()
     }
     if (changed.has('cloud')) {
@@ -1888,6 +2379,7 @@ async function start(): Promise<void> {
       remoteChanged()
       void remoteOffers.check()
       agentHost.pushMarketAccount(marketAccount())
+      void configSync.onAccountChanged()
     }
     if (changed.has('terminal')) {
       terminalHost.pushSettings(terminalSettings(next))
@@ -1897,13 +2389,20 @@ async function start(): Promise<void> {
     }
     if (changed.has('appearance')) {
       applyAppIcon(next.appearance.appIcon)
+      tray.setAppearance(next.appearance)
       applyTheme(next.appearance.theme)
       applyZoom(next.appearance.zoom)
+      applyAlwaysOnTop(next.appearance.alwaysOnTop)
+      syncAlwaysOnTopMenu(next.appearance.alwaysOnTop)
       themes.choose(next.appearance.colorTheme)
     }
     if (changed.has('notifications')) setBadgeEnabled(next.notifications.badge)
-    if (changed.has('general')) syncLoginItem(next.general.openAtLogin)
+    if (changed.has('general')) {
+      syncLoginItem(next.general.openAtLogin)
+      tray.setVisible(next.general.trayIcon)
+    }
     if (changed.has('proxy')) {
+      terminalHost.pushProxy(next.proxy)
       proxyAuth.reset()
       warnIfUnsupportedSocksProxy(next.proxy)
       const nextProxy = sessionProxy(next.proxy)
@@ -1913,8 +2412,24 @@ async function start(): Promise<void> {
       themesProxy = applySessionProxy(themesSession)
       avatarsProxy = applySessionProxy(avatarsSession)
       accountProxy = applySessionProxy(accountSession)
-      void browserProxy.sync(next.proxy)
-      if (appliesCustomProxyToBrowser(next.proxy)) {
+      // 代理切换后清空旧失败/miss 缓存并中止挂起请求，待新代理生效后立即重试账号头像、登录态刷新与中继凭证。
+      avatars.resetRetryState()
+      accountAvatars.resetRetryState()
+      void accountProxy.then(() => {
+        account.onProxyChanged()
+        relayToken.resume()
+      })
+      void browserProxy.sync(next.proxy, next.browser.proxy)
+      const effectiveBrowser = resolveEffectiveBrowserProxy(next.proxy, next.browser.proxy)
+      if (effectiveBrowser.kind === 'custom' && effectiveBrowser.source === 'global') {
+        void browserSession.clearAuthCache().catch(() => {})
+      }
+    }
+    if (changed.has('browser')) {
+      proxyAuth.reset()
+      warnIfUnsupportedSocksBrowserProxy(next.browser.proxy)
+      void browserProxy.sync(next.proxy, next.browser.proxy)
+      if (resolveEffectiveBrowserProxy(next.proxy, next.browser.proxy).kind === 'custom') {
         void browserSession.clearAuthCache().catch(() => {})
       }
     }
@@ -1946,6 +2461,12 @@ async function start(): Promise<void> {
     hostSessions,
     hostMedia,
     remoteStatus,
+    userForwardsStatus,
+    disconnectAllUserForwards,
+    inboxStatus,
+    chooseInboxDir,
+    openInboxDir,
+    configSync,
     hostsStatus: () => {
       void readComputerModel()
       return hostsStatus()
@@ -1953,8 +2474,16 @@ async function start(): Promise<void> {
     computerModel: readComputerModel,
     quit: quitFlow,
     reports,
+    storage: storageCleanup,
     island,
     nativePlugins,
+    globalShortcut: globalToggleShortcut,
+    onRetryRelay: () => {
+      avatars.resetRetryState()
+      accountAvatars.resetRetryState()
+      account.onProxyChanged()
+      relayToken.resume()
+    },
     onPageVisibility: (windowId, hidden) => {
       pageHiddenByWindow.set(windowId, hidden)
       syncAllWindowPaces()
@@ -1989,7 +2518,12 @@ async function start(): Promise<void> {
     onSessionEnd: handleSystemShutdown,
     onSessionEndCancelled: handleSessionEndCancelled,
   })
+  // 延迟绑定退出清理，在应用退出前注销 macOS 应用级隐藏通知订阅。
+  let stopWindowVisibilityWatch: (() => void) | null = null
   app.on('will-quit', () => {
+    globalToggleShortcut.dispose()
+    stopWindowVisibilityWatch?.()
+    stopWindowVisibilityWatch = null
     idleSleepBlocker.dispose()
     windowsSessionEnd?.stop()
     void externalBrowser.shutdown()
@@ -2001,6 +2535,7 @@ async function start(): Promise<void> {
   const isWindowVisible = (window: BrowserWindow, appHidden: boolean): boolean =>
     !appHidden &&
     !window.isDestroyed() &&
+    !isHiddenOnClose(window) &&
     window.isVisible() &&
     !window.isMinimized() &&
     pageHiddenByWindow.get(window.id) !== true
@@ -2011,7 +2546,8 @@ async function start(): Promise<void> {
     remoteHost.setWindowPace(window.id, pace)
   }
   const syncAllWindowPaces = (): void => {
-    const appHidden = process.platform === 'darwin' && app.isHidden()
+    if (quitFlow.quitting) return
+    const appHidden = isAppHidden()
     const windows = appWindows()
     let anyVisible = false
     for (const w of windows) {
@@ -2030,10 +2566,12 @@ async function start(): Promise<void> {
     agentHost.setWindowPace(window.id, 0)
     remoteHost.setWindowPace(window.id, 0)
   })
-  if (process.platform === 'darwin') {
-    app.on('did-resign-active', syncAllWindowPaces)
-    app.on('did-become-active', syncAllWindowPaces)
-  }
+  // 统一挂载应用级隐藏/恢复监听，同时同步渲染进程 window-hidden/window-shown 与推流节拍。
+  stopWindowVisibilityWatch = watchWindowVisibility({
+    app,
+    systemPreferences,
+    onChange: syncAllWindowPaces,
+  })
 
   app.on('browser-window-created', (_, window) => {
     // 跳过离屏缩略图窗口、Computer use 悬浮覆盖层及后台内置浏览器隐藏宿主窗口
@@ -2090,7 +2628,7 @@ async function start(): Promise<void> {
     window.on('minimize', syncAllWindowPaces)
     window.on('restore', wakeWindow)
     // 初始以隐藏或最小化方式启动时立即写入节拍，防止窗口首连期间全速推流。
-    syncWindowPace(window, process.platform === 'darwin' && app.isHidden())
+    syncWindowPace(window, isAppHidden())
     window.on('closed', () => {
       browserViews.setHtmlFullscreen(window, false)
       pageHiddenByWindow.delete(window.id)
@@ -2131,6 +2669,9 @@ async function start(): Promise<void> {
   const resumeConnections = (): void => {
     idleSleepBlocker.setOnBattery(readOnBattery())
     agentHost.power('resume')
+    avatars.resetRetryState()
+    accountAvatars.resetRetryState()
+    account.retryAvatar()
     relayToken.resume()
     remoteHost.resume()
   }

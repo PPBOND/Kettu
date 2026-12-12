@@ -37,17 +37,22 @@ const PRIORITY: readonly FolderIndicatorKind[] = [
 function classifySession(node: SessionNode): FolderIndicatorKind | null {
   const { summary } = node
   if (summary.archivedAt != null) return null
+  // Bot 工作会话对用户只读，其自身权限由 Bot 处理或上报至主对话，不计入项目文件夹的「等你审批」。
   if (
-    node.own.permissionCount > 0 ||
-    summary.attention === 'permission' ||
-    summary.status === 'awaiting_permission'
+    summary.origin !== 'bot_work' &&
+    (node.own.permissionCount > 0 ||
+      summary.attention === 'permission' ||
+      summary.status === 'awaiting_permission')
   ) {
     return 'waiting'
   }
   if (summary.attention === 'error' || summary.status === 'failed') {
     return 'failed'
   }
-  if (isActivelyRunning(summary)) {
+  if (
+    isActivelyRunning(summary) ||
+    (summary.origin === 'bot_work' && node.own.permissionCount > 0)
+  ) {
     return 'running'
   }
   if (summary.interrupted) {
@@ -56,7 +61,7 @@ function classifySession(node: SessionNode): FolderIndicatorKind | null {
   if (summary.status === 'starting') {
     return 'starting'
   }
-  if (summary.attention === 'unread') {
+  if (summary.origin !== 'bot_work' && summary.attention === 'unread') {
     return 'unread'
   }
   return null
@@ -73,22 +78,20 @@ function classifyTask(task: TaskSummary): FolderIndicatorKind | null {
 }
 
 /**
- * Aggregated status for a project folder header. Returns null while the folder is expanded, while
- * its host is unreachable, or when no hidden session or task needs attention or is actively running.
+ * Collects non-archived session and task counts inside a project folder (walking sub-sessions).
+ * Returns null while its host is unreachable or when no hidden item is active or needs attention.
  */
-export function collapsedFolderStatus(
+export function folderStatusCounts(
   nodes: readonly SessionNode[],
   {
-    collapsed,
     away = false,
     tasks = [],
   }: {
-    collapsed: boolean
     away?: boolean
     tasks?: readonly TaskSummary[]
-  },
-): FolderStatus | null {
-  if (!collapsed || away) return null
+  } = {},
+): FolderStatusCounts | null {
+  if (away) return null
 
   const counts: FolderStatusCounts = {
     waiting: 0,
@@ -113,6 +116,30 @@ export function collapsedFolderStatus(
     const kind = classifyTask(task)
     if (kind) counts[kind]++
   }
+
+  return PRIORITY.some((item) => counts[item] > 0) ? counts : null
+}
+
+/**
+ * Aggregated status for a project folder header. Returns null while the folder is expanded, while
+ * its host is unreachable, or when no hidden session or task needs attention or is actively running.
+ */
+export function collapsedFolderStatus(
+  nodes: readonly SessionNode[],
+  {
+    collapsed,
+    away = false,
+    tasks = [],
+  }: {
+    collapsed: boolean
+    away?: boolean
+    tasks?: readonly TaskSummary[]
+  },
+): FolderStatus | null {
+  if (!collapsed || away) return null
+
+  const counts = folderStatusCounts(nodes, { away, tasks })
+  if (!counts) return null
 
   const kind = PRIORITY.find((item) => counts[item] > 0)
   if (!kind) return null

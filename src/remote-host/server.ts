@@ -8,7 +8,8 @@
 
 import { addLogSecret } from '@shared/log/process-log'
 import { randomBytes } from 'node:crypto'
-import { open, realpath, type FileHandle } from 'node:fs/promises'
+import { open, realpath, stat, type FileHandle } from 'node:fs/promises'
+import path from 'node:path'
 import { deflateRawSync } from 'node:zlib'
 import type { ArtifactTypeInfo } from '@shared/artifact-types'
 import type { HostMethod, HostResult } from '@shared/agent-host'
@@ -22,6 +23,7 @@ import { isPortError, type PortError } from '@shared/port-rpc'
 import type { ActivityActor, NewActivity } from '@shared/remote/activity'
 import { forbiddenToDevices } from '@shared/remote/allow-list'
 import { Channel, MAX_MESSAGE, type ChannelMessage } from '@shared/remote/channel'
+import { DATA_LANE_FEATURE } from '@shared/remote/data-lane'
 import {
   normalizeDeviceName,
   otherAccount,
@@ -80,6 +82,7 @@ import {
   SESSION_SCOPE_FEATURE,
   ISOLATED_PROJECTS_FEATURE,
   STANDBY_FEATURE,
+  STRUCTURED_DIFF_FEATURE,
   TOOL_DIGESTS_FEATURE,
   TOOL_OUTPUT_APPEND_FEATURE,
   type Addresses,
@@ -105,13 +108,19 @@ import {
 } from '@shared/remote/push'
 import { WEB_PUSH_FEATURE, type NotificationsWithdrawn } from '@shared/remote/web-push'
 import { removalAt } from '@shared/remote/status'
+import { sanitizeInboxFilename } from '@shared/remote/inbox'
 import {
   BYTES_FEATURE,
+  FILE_TRANSFER_FEATURE,
+  HOST_FS_FEATURE,
   isDeviceStream,
   isUploadRef,
+  MAX_FILE_STREAMS,
   MAX_MEDIA_STREAMS,
   MAX_UPLOADS,
   STREAMED_RESPONSE_BYTES,
+  type FileArchiveResult,
+  type FileReadResult,
   type MediaReadResult,
   type StreamCancel,
   type StreamRef,
@@ -125,11 +134,14 @@ import {
 import type { Transport } from '@shared/remote/transport'
 import type { LogFn } from '../agent-host/storage'
 import type { ActivityLog } from './activity'
+import { DataLaneRouter, HostDataLane } from './data-lane'
 import { DeviceDevices, isDeviceMethod } from './device-devices'
 import type { DiscoveryRequests, DiscoverySlot } from './discovery'
 import { DeviceTerminal, isTerminalMethod, notAllowed } from './device-terminal'
 import type { DeviceStore, RemovedDevice } from './devices'
-import { bytesSource, Downloads, fileSource } from './downloads'
+import { bytesSource, chunkStreamSource, Downloads, fileSource } from './downloads'
+import { defaultArchiveFilename, resolveHostPath } from './file-transfer'
+import { collectZipEntries, streamZipEntries, type ZipInputTarget } from './zip-stream'
 import { HostForwards } from './forwards'
 import { ArtifactFrames, FRAME_PATH } from './frames'
 import type { DeviceNotifications } from './notifications'
@@ -258,6 +270,10 @@ export interface RemoteServerOptions {
   backgroundResumeMs?: number
   /** What a device's outbox holds, OUTBOX_LIMITS unless a test lowers them. */
   outboxLimits?: Partial<OutboxLimits>
+  /** 数据面流路由器；缺省时由 RemoteServer 内部自动创建并通过 `server.dataLaneRouter` 暴露。 */
+  dataLaneRouter?: DataLaneRouter
+  /** 数据面连接零活跃流时的空闲回收超时（毫秒），默认 60 秒。 */
+  dataLaneIdleMs?: number
   now?: () => number
 }
 
@@ -266,6 +282,10 @@ export class RemoteServer {
   /** Connections that have no session yet: in their handshake, hello or pairing. */
   private readonly connections = new Set<DeviceConnection>()
   private readonly sessions = new Set<DeviceSession>()
+  /** 已完成认证并运行独立 Data Lane 协议的数据面连接，与控制面会话物理隔离。 */
+  private readonly dataLanes = new Set<HostDataLane>()
+  /** 数据面流路由器，供插件总线、受控端口转发与文件收件箱模块注册流处理器。 */
+  readonly dataLaneRouter: DataLaneRouter
   /** Each session's token for its device's next hello to resume it, used once. */
   private readonly tokens = new Map<string, DeviceSession>()
   /** Most recent `sessions.show` ids per device, retained across backgrounding and disconnects. */
@@ -286,6 +306,7 @@ export class RemoteServer {
   constructor(readonly options: RemoteServerOptions) {
     this.now = options.now ?? Date.now
     this.uploads = new UploadCounts(MAX_UPLOADS, options.maxUnwritten)
+    this.dataLaneRouter = options.dataLaneRouter ?? new DataLaneRouter()
     // 已配对设备默认始终允许使用终端，保留该字段以兼容握手协议与旧版客户端
     this.terminalAllowed = options.terminal ?? true
   }
@@ -320,6 +341,9 @@ export class RemoteServer {
     }
     for (const session of this.sessions) {
       if (away(session.device.id)) void session.close('other_account')
+    }
+    for (const lane of this.dataLanes) {
+      if (away(lane.device.id)) void lane.close('other_account')
     }
   }
 
@@ -433,6 +457,9 @@ export class RemoteServer {
         added.id,
         via === 'code' ? { kind: 'paired' } : { kind: 'paired', via },
       )
+      for (const session of this.sessions) {
+        if (session.device.id === added.id) session.syncDevice(added)
+      }
       this.options.changed()
       if (!before) this.options.joined?.(added, via)
     }
@@ -450,6 +477,9 @@ export class RemoteServer {
       ...[...this.sessions]
         .filter((session) => session.device.id === id)
         .map((session) => session.close('removed')),
+      ...[...this.dataLanes]
+        .filter((lane) => lane.device.id === id)
+        .map((lane) => lane.close('removed')),
     ]
     const removed = await removing
     await Promise.all(closing)
@@ -581,6 +611,7 @@ export class RemoteServer {
     await Promise.all([
       ...[...this.connections].map((connection) => connection.close(reason)),
       ...[...this.sessions].map((session) => session.close(reason)),
+      ...[...this.dataLanes].map((lane) => lane.close(reason)),
     ])
     await Promise.all([this.options.devices.flush(), this.options.activity.flush()])
   }
@@ -648,6 +679,29 @@ export class RemoteServer {
     this.options.changed()
   }
 
+  /** 已认证设备进入独立数据面连接：不创建会话、不触发控制面状态变更。 */
+  startedDataLane(connection: DeviceConnection, lane: HostDataLane): void {
+    this.connections.delete(connection)
+    this.dataLanes.add(lane)
+    this.options.devices.connected(lane.device.id)
+  }
+
+  /** 数据面连接结束：从活跃集合移除并更新设备最近活跃时间。 */
+  dataLaneEnded(lane: HostDataLane): void {
+    if (!this.dataLanes.delete(lane)) return
+    this.options.devices.connected(lane.device.id)
+  }
+
+  /** 当前活跃数据面连接数量（可按设备 ID 过滤），供运维观测与测试使用。 */
+  dataLaneCount(deviceId?: string): number {
+    if (deviceId === undefined) return this.dataLanes.size
+    let count = 0
+    for (const lane of this.dataLanes) {
+      if (lane.device.id === deviceId) count++
+    }
+    return count
+  }
+
   connectionEnded(connection: DeviceConnection): void {
     this.connections.delete(connection)
   }
@@ -701,6 +755,7 @@ type ConnectionState =
   | 'confirming'
   | 'opening'
   | 'session'
+  | 'data'
   | 'closing'
   | 'closed'
 
@@ -728,6 +783,7 @@ class DeviceConnection {
   private state: ConnectionState = 'handshake'
   channel: Channel | null = null
   private session: DeviceSession | null = null
+  private dataLane: HostDataLane | null = null
   private closing: Promise<void> | null = null
   private received = 0
   private readonly timer: ReturnType<typeof setTimeout>
@@ -766,6 +822,7 @@ class DeviceConnection {
   /** Ends the connection, after telling the device why once the channel is up. */
   close(reason: ClosingReason): Promise<void> {
     if (this.session) return this.session.close(reason)
+    if (this.dataLane) return this.dataLane.close(reason)
     return this.sayClosing(reason)
   }
 
@@ -978,6 +1035,7 @@ class DeviceConnection {
 
   private receive(message: ChannelMessage): void {
     if (this.state === 'closed') return
+    if (this.dataLane) return this.dataLane.receive(message)
     if (this.keepalive && message.kind === 'json') {
       const keepalive = keepaliveMessage(message.value)
       if (keepalive === 'ping') this.sendNow({ type: 'pong' } satisfies Pong)
@@ -1005,6 +1063,8 @@ class DeviceConnection {
     const version = negotiate(hello.protocol)
     if (typeof version !== 'number') return this.failPairing(version)
     const joining = this.pairing !== null || this.discovery !== null
+    // 仅允许已配对设备建立独立数据面连接，禁止在配对/发现确认前声明 data 角色。
+    if (hello.role === 'data' && joining) return this.failPairing('invalid')
     // The device may have been removed, or paired again, since its handshake.
     const known = this.device ?? this.removed
     const account = hello.account ?? null
@@ -1037,6 +1097,36 @@ class DeviceConnection {
         this.device = this.server.options.devices.get(device.id) ?? device
       }
     }
+    if (hello.role === 'data') {
+      const welcome: Welcome = {
+        type: 'welcome',
+        protocol: version,
+        host: this.server.options.host,
+        features: [DATA_LANE_FEATURE],
+        role: 'owner',
+        device: { id: this.device.id, name: this.device.name },
+        terminal: false,
+        addresses: [],
+        ...(this.server.account !== null ? { account: this.server.account } : {}),
+      }
+      this.channel!.send({ kind: 'json', value: welcome }).catch(() => {})
+      const lane = new HostDataLane({
+        device: this.device,
+        via: this.viaRelay ? 'relay' : 'direct',
+        version,
+        channel: this.channel!,
+        transport: this.transport,
+        router: this.server.dataLaneRouter,
+        log: this.server.options.log,
+        idleMs: this.server.options.dataLaneIdleMs,
+        keepalive: this.server.options.keepalive,
+        onEnded: () => this.end(),
+      })
+      this.dataLane = lane
+      this.state = 'data'
+      this.server.startedDataLane(this, lane)
+      return
+    }
     if (hello.resume && version >= RESUME_VERSION && !joining) {
       if (hello.standby === 'join') {
         const kept = this.server.findSession(hello.resume.token, device.id)
@@ -1062,6 +1152,9 @@ class DeviceConnection {
       ...(hello.features?.includes(TOOL_DIGESTS_FEATURE) ? { toolDigests: true as const } : {}),
       ...(hello.features?.includes(TOOL_OUTPUT_APPEND_FEATURE)
         ? { toolOutputAppend: true as const }
+        : {}),
+      ...(hello.features?.includes(STRUCTURED_DIFF_FEATURE)
+        ? { structuredDiff: true as const }
         : {}),
     })
     if (this.state !== 'opening') return port?.close()
@@ -1223,8 +1316,16 @@ class DeviceConnection {
     this.transport.close()
     if (this.pairing) this.server.options.pairing.release(this.pairing.code)
     if (this.discovery) this.server.options.discovery?.release(this.discovery.slot)
-    if (this.session) this.session.detached(this)
-    else this.server.connectionEnded(this)
+    if (this.dataLane) {
+      const lane = this.dataLane
+      this.dataLane = null
+      lane.end()
+      this.server.dataLaneEnded(lane)
+    } else if (this.session) {
+      this.session.detached(this)
+    } else {
+      this.server.connectionEnded(this)
+    }
   }
 }
 
@@ -1276,6 +1377,7 @@ class DeviceSession {
   private asked = 0
   /** Media reads being authorized or streamed. */
   private mediaReads = 0
+  private fileReads = 0
   /** Whether uploads stopped reading the device until the disk catches up, on any connection. */
   private readingPaused = false
   /** The sessions the device last said it shows in front, and the pace it last asked for. */
@@ -1670,6 +1772,14 @@ class DeviceSession {
     if (this.live) this.send({ type: 'renamed', name } satisfies Renamed)
   }
 
+  /** The device's stored record was replaced (e.g. re-added): sync and notify if its name changed. */
+  syncDevice(device: PairedDevice): void {
+    const nameChanged = this.device.name !== device.name
+    this.device = device
+    if (nameChanged && this.live)
+      this.send({ type: 'renamed', name: device.name } satisfies Renamed)
+  }
+
   /**
    * A message from the device on `connection`, which only the current one may send; the standby
    * may only take the session over.
@@ -1706,11 +1816,15 @@ class DeviceSession {
         BYTES_FEATURE,
         LOAD_FEATURE,
         TOOL_OUTPUT_APPEND_FEATURE,
+        STRUCTURED_DIFF_FEATURE,
         SESSION_LIST_DELTA_FEATURE,
         hidesProjectList(this.device.projectAccess)
           ? ISOLATED_PROJECTS_FEATURE
           : SESSION_SCOPE_FEATURE,
         RESPONSE_STREAM_FEATURE,
+        DATA_LANE_FEATURE,
+        FILE_TRANSFER_FEATURE,
+        HOST_FS_FEATURE,
         ...(this.version >= PUSH_VERSION && this.server.options.notifications?.()
           ? [PUSH_FEATURE, WEB_PUSH_FEATURE]
           : []),
@@ -1874,6 +1988,8 @@ class DeviceSession {
       return void this.notificationsRequest(id, method, params)
     }
     if (method === 'media.read') return void this.readMedia(id, params)
+    if (method === 'file.read') return void this.readFile(id, params)
+    if (method === 'file.archive') return void this.archiveFiles(id, params)
     if (method === 'artifacts.openFrame') return void this.openFrame(id, params)
     if (method === 'artifacts.closeFrame') return this.closeFrame(id, params)
     if (method === 'artifacts.frameRuntime') return this.frameRuntime(id, params)
@@ -2071,6 +2187,201 @@ class DeviceSession {
       fail(isPortError(error) ? error : { code: 'internal', message: t('remote.fileUnreadable') })
     } finally {
       if (!streaming) this.mediaReads--
+    }
+  }
+
+  /**
+   * A paired owner device's `file.read`: streams any host file (absolute, `~/...`, or relative to
+   * `projectPath`) directly from disk over the control lane with optional byte range.
+   */
+  private async readFile(id: unknown, params: unknown): Promise<void> {
+    if (typeof id !== 'number') return
+    const reply = (message: unknown): void => {
+      if (this.live) this.send(message)
+    }
+    const fail = (error: PortError): void => reply({ type: 'error', id, error: onWire(error) })
+    if (this.role !== 'owner') {
+      return fail({
+        code: 'forbidden',
+        message: t('remote.deviceMayNotCall', { method: 'file.read' }),
+      })
+    }
+    const range = mediaRange(params)
+    if (typeof range === 'string') return fail({ code: 'invalid_params', message: range })
+    const record = (typeof params === 'object' && params !== null ? params : {}) as Record<
+      string,
+      unknown
+    >
+    const rawPath = typeof record.path === 'string' ? record.path : ''
+    const projectPath = typeof record.projectPath === 'string' ? record.projectPath : undefined
+    const resolved = resolveHostPath(rawPath, projectPath)
+    if (!resolved) {
+      return fail({ code: 'invalid_params', message: 'Invalid file path' })
+    }
+    if (this.fileReads >= MAX_FILE_STREAMS) {
+      const message = t('remote.mediaBusy', { max: MAX_FILE_STREAMS })
+      return fail({ code: 'busy', message })
+    }
+    this.fileReads++
+    let streaming = false
+    let handle: FileHandle | null = null
+    try {
+      let info
+      try {
+        info = await stat(resolved)
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code
+        const kind: FileReadResult['kind'] =
+          code === 'EACCES' || code === 'EPERM' ? 'forbidden' : 'not_found'
+        return reply({ type: 'response', id, result: { kind } satisfies FileReadResult })
+      }
+      if (info.isDirectory()) {
+        return reply({
+          type: 'response',
+          id,
+          result: { kind: 'is_directory' } satisfies FileReadResult,
+        })
+      }
+      if (!info.isFile()) {
+        return reply({
+          type: 'response',
+          id,
+          result: { kind: 'not_found' } satisfies FileReadResult,
+        })
+      }
+      try {
+        handle = await open(resolved, 'r')
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code
+        const kind: FileReadResult['kind'] =
+          code === 'EACCES' || code === 'EPERM' ? 'forbidden' : 'not_found'
+        return reply({ type: 'response', id, result: { kind } satisfies FileReadResult })
+      }
+      if (!this.live) {
+        await handle.close().catch(() => {})
+        handle = null
+        return
+      }
+      const statInfo = await handle.stat()
+      if (!statInfo.isFile()) {
+        await handle.close().catch(() => {})
+        handle = null
+        return reply({
+          type: 'response',
+          id,
+          result: { kind: 'not_found' } satisfies FileReadResult,
+        })
+      }
+      if (range.offset > statInfo.size) {
+        await handle.close().catch(() => {})
+        handle = null
+        return fail({ code: 'invalid_params', message: 'offset is past the end of the file' })
+      }
+      const length = Math.min(range.length ?? statInfo.size, statInfo.size - range.offset)
+      const ownedHandle = handle
+      handle = null
+      const { stream, finished } = this.downloads.open(
+        fileSource(ownedHandle, range.offset, length),
+      )
+      streaming = true
+      void finished.then(() => this.fileReads--)
+      const result: FileReadResult = {
+        kind: 'granted',
+        name: path.basename(resolved),
+        size: statInfo.size,
+        mtimeMs: statInfo.mtimeMs,
+        offset: range.offset,
+        length,
+        bytes: { $stream: stream, size: length },
+      }
+      reply({ type: 'response', id, result })
+      this.downloads.start(stream)
+    } catch (error) {
+      await handle?.close().catch(() => {})
+      fail(isPortError(error) ? error : { code: 'internal', message: t('remote.fileUnreadable') })
+    } finally {
+      if (!streaming) this.fileReads--
+    }
+  }
+
+  /**
+   * A paired owner device's `file.archive`: streams one or more host files/directories as a live
+   * ZIP archive over the control lane with zero temporary disk copies.
+   */
+  private async archiveFiles(id: unknown, params: unknown): Promise<void> {
+    if (typeof id !== 'number') return
+    const reply = (message: unknown): void => {
+      if (this.live) this.send(message)
+    }
+    const fail = (error: PortError): void => reply({ type: 'error', id, error: onWire(error) })
+    if (this.role !== 'owner') {
+      return fail({
+        code: 'forbidden',
+        message: t('remote.deviceMayNotCall', { method: 'file.archive' }),
+      })
+    }
+    const record = (typeof params === 'object' && params !== null ? params : {}) as Record<
+      string,
+      unknown
+    >
+    if (!Array.isArray(record.paths) || record.paths.length === 0 || record.paths.length > 200) {
+      return fail({ code: 'invalid_params', message: 'paths must be a non-empty array' })
+    }
+    const projectPath = typeof record.projectPath === 'string' ? record.projectPath : undefined
+    const targets: ZipInputTarget[] = []
+    for (const raw of record.paths) {
+      if (typeof raw !== 'string') {
+        return fail({ code: 'invalid_params', message: 'Every path must be a string' })
+      }
+      const resolved = resolveHostPath(raw, projectPath)
+      if (!resolved) {
+        return fail({ code: 'invalid_params', message: `Invalid path: ${raw}` })
+      }
+      targets.push({ fsPath: resolved, archiveName: path.basename(resolved) })
+    }
+    if (this.fileReads >= MAX_FILE_STREAMS) {
+      const message = t('remote.mediaBusy', { max: MAX_FILE_STREAMS })
+      return fail({ code: 'busy', message })
+    }
+    this.fileReads++
+    let streaming = false
+    try {
+      const abort = new AbortController()
+      const entries = await collectZipEntries(targets, abort.signal)
+      if (!this.live) return
+      if (entries.length === 0) {
+        return reply({
+          type: 'response',
+          id,
+          result: { kind: 'not_found' } satisfies FileArchiveResult,
+        })
+      }
+      const rawName =
+        typeof record.archiveName === 'string' ? sanitizeInboxFilename(record.archiveName) : null
+      const archiveName = rawName
+        ? rawName.toLowerCase().endsWith('.zip')
+          ? rawName
+          : `${rawName}.zip`
+        : defaultArchiveFilename(targets.map((entry) => entry.fsPath))
+      const { stream, finished } = this.downloads.open(
+        chunkStreamSource(streamZipEntries(entries, abort.signal), {
+          abort: () => abort.abort(),
+        }),
+      )
+      streaming = true
+      void finished.then(() => this.fileReads--)
+      const result: FileArchiveResult = {
+        kind: 'granted',
+        archiveName,
+        entryCount: entries.length,
+        bytes: { $stream: stream },
+      }
+      reply({ type: 'response', id, result })
+      this.downloads.start(stream)
+    } catch (error) {
+      fail(isPortError(error) ? error : { code: 'internal', message: t('remote.fileUnreadable') })
+    } finally {
+      if (!streaming) this.fileReads--
     }
   }
 

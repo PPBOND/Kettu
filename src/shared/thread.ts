@@ -27,6 +27,7 @@ import type { Platform } from './platform'
 import type { WorkflowPermissionMode } from './permission-modes'
 import type { LastRequest } from './model-requests'
 import type { PromptCacheDrop, TurnCacheTotals } from './prompt-cache'
+import type { ProviderProtocol } from './providers'
 import type {
   HighRiskMatch,
   SshAccessLevel,
@@ -53,6 +54,14 @@ import type {
   ComputerSetupStep,
 } from './computer-use'
 import { isComputerSetupStep } from './computer-use'
+import {
+  isFileAccessCopiedFile,
+  isFileAccessMode,
+  isFileAccessOutcome,
+  type FileAccessCopiedFile,
+  type FileAccessMode,
+  type FileAccessOutcome,
+} from './file-access'
 import type { ContextReport } from './context'
 import type { OutputSpeed } from './output-speed'
 import type {
@@ -61,13 +70,18 @@ import type {
   PublishAdds,
   PublishHarness,
   PublishKind,
+  VersionFinding,
+  VersionHoldReason,
 } from './market-publish'
 import type { MemoryAction, MemoryDraft, MemoryLayer, MemoryWriteStatus } from './memory'
 import type { PluginConversion } from './plugin-convert'
+import type { ProjectConfigSkippedView } from './project-config-consent'
 import {
   isPermissionScope,
   isSchedule,
   isTimeLimit,
+  ROUTINE_PATH_CHARS,
+  ROUTINE_READ_ROOTS_LIMIT,
   type PermissionScope,
   type RoutineRef,
   type Schedule,
@@ -92,6 +106,37 @@ import {
   type GenUiStatus,
   type GenUiSubmission,
 } from './genui'
+import {
+  DECISION_FORMAT,
+  DECISION_LIMITS,
+  isDecisionAnswer,
+  isDecisionOption,
+  isDecisionSnapshot,
+  type DecisionAnswer,
+  type DecisionAnswerKind,
+  type DecisionCompareMode,
+  type DecisionOption,
+  type DecisionSnapshot,
+  type DecisionStatus,
+} from './decision'
+import type { SwarmMemberInfo, SwarmSnapshot } from './swarm'
+
+export type {
+  SwarmBadgeSummary,
+  SwarmMember,
+  SwarmMemberInfo,
+  SwarmMemberRole,
+  SwarmMemberState,
+  SwarmOverview,
+  SwarmPost,
+  SwarmPostKind,
+  SwarmSnapshot,
+  SwarmSource,
+  SwarmStatus,
+  SwarmWorkerRole,
+  SwarmWorkspaceMode,
+  SwarmWorkstream,
+} from './swarm'
 
 export {
   AUTO_AGENT_HARNESSES,
@@ -119,6 +164,19 @@ export type SessionStatus =
   | 'failed' // could not start or recover; needs user action
   | 'closed'
 
+/** 会话当前选用的第三方模型服务商（为空或缺省表示走默认透传 / 官方账号）。 */
+export interface SessionProviderView {
+  providerId: string
+  model: string
+  protocol?: ProviderProtocol
+}
+
+/** 会话运行中预约在当前回合结束后生效的模型服务商切换目标（仅内存态，不持久化）。 */
+export interface PendingSessionProvider {
+  provider: SessionProviderView | null
+  sameProtocol: boolean
+}
+
 export interface SessionView {
   id: string // Kettu id; ACP ids are only unique per agent
   agentId: AgentId
@@ -126,6 +184,10 @@ export interface SessionView {
   acpSessionId: string | null
   status: SessionStatus
   title: string | null
+  /** 会话选用的模型服务商；为 null 或缺省时不注入服务商覆盖。 */
+  provider?: SessionProviderView | null
+  /** Ephemeral：会话运行中预约在当前回合结束后切换的模型服务商目标；无预约时为 null 或缺省。 */
+  pendingProvider?: PendingSessionProvider | null
   config: ConfigOption[]
   commands: SlashCommand[]
   usage: SessionUsage | null
@@ -145,10 +207,20 @@ export interface SessionView {
   queue: QueuedPrompt[] // prompts waiting for the running turn to end, oldest first
   queuePaused: boolean // after Stop, a failed turn or a restart, until the user resumes it
   /**
+   * Read-only tasks sent from another session (such as a parent/main session) waiting in
+   * `pendingInterSession` in FIFO order; absent or empty when none. Kept separate from `queue`.
+   */
+  pendingInterSession?: PendingInterSessionTask[]
+  /**
    * Ephemeral: the library's MCP servers added or changed since the agent attached, by name, which
    * reach the session once it attaches again; absent or empty when none.
    */
   mcpChanged?: string[]
+  /**
+   * Ephemeral: non-null when this session's project config (settings/skills, hooks, or MCP servers)
+   * was previously skipped and is currently not loaded; absent or null for normal projects.
+   */
+  projectConfigSkipped?: ProjectConfigSkippedView | null
   /** Ephemeral: set while the session holds the computer, with the app it last used. */
   computer?: ComputerUseView | null
   /**
@@ -195,6 +267,8 @@ export interface SessionView {
    * or unexpected crash. Cleared once the user resumes, sends a new prompt, dismisses, or archives.
    */
   interrupted?: SessionInterrupted | null
+  /** 当前会话关联的 Swarm 协同全量快照；非 Swarm 会话缺省或为 null。 */
+  swarm?: SwarmSnapshot | null
 }
 
 /** Why an actively running session was interrupted before its turn finished. */
@@ -254,6 +328,54 @@ export interface SideChatView {
   /** The agent the user picked to answer for a session whose route is `none`. */
   answerAgent: AgentId | null
   entries: SideChatEntry[]
+  /** Ephemeral pending side questions waiting behind an active answer, oldest first. */
+  queue?: SideChatQueuedItem[]
+  /** Ephemeral: true while the active side-chat run accepts live steering input. */
+  canSteer?: boolean
+}
+
+/** An image attached to a side-chat question, queued item, or steered follow-up. */
+export interface SideChatImage {
+  /** Unique id within the side chat, for rendering keys and media viewer lookup. */
+  id: string
+  /** Display name, such as "Image 1" or the chosen file's name. */
+  name: string
+  mimeType: string
+  /** Raw image byte size (after any client-side scaling). */
+  size: number
+  /** 224 px WebP/PNG/JPEG data URL thumbnail for instant preview without fetching the blob. */
+  thumb: string | null
+  /** SHA-256 hex hash of the bytes stored in the session's thread blob store. */
+  blob: string
+}
+
+/** A side question waiting for the currently running side question to finish. */
+export interface SideChatQueuedItem {
+  id: string
+  question: string
+  /** A passage of a reply the question is about. */
+  quote: string | null
+  /** Optional images attached to this queued side question. */
+  images?: SideChatImage[]
+  /** The agent picked to answer when overriding or when the session's own agent cannot. */
+  agentId?: AgentId | null
+  /** Optional model override for this queued side question. */
+  model?: string | null
+  /** Optional reasoning effort override for this queued side question. */
+  effort?: string | null
+  /** Optional fast-mode override for this queued side question. */
+  fast?: boolean | null
+  queuedAt: number
+}
+
+/** Supplemental guidance steered directly into an actively running side-chat turn. */
+export interface SideChatSteer {
+  id: string
+  question: string
+  quote: string | null
+  /** Optional images attached to this steered follow-up. */
+  images?: SideChatImage[]
+  at: number
 }
 
 export interface SideChatEntry {
@@ -261,14 +383,24 @@ export interface SideChatEntry {
   question: string
   /** A passage of a reply the question is about. */
   quote: string | null
+  /** Optional images attached to this side question (stored in the session's blob store). */
+  images?: SideChatImage[]
   /** The agent that answers it, which is another one for a session whose route is `none`. */
   agentId: AgentId
+  /** Optional model override requested for this side question. */
+  model?: string | null
+  /** Optional reasoning effort override requested for this side question. */
+  effort?: string | null
+  /** Optional fast-mode override requested for this side question. */
+  fast?: boolean | null
   route: Exclude<SideChatRoute, 'none'>
   status: 'answering' | 'answered' | 'failed' | 'stopped'
   /** Markdown; grows while a streamed answer arrives. */
   answer: string
   /** What a read-only answer looked at first. */
   steps: SideChatStep[]
+  /** Supplemental guidance steered into this turn while it was running. */
+  steers?: SideChatSteer[]
   /** What the answer saw of the conversation, and how it got it. */
   saw: SideChatSaw | null
   error: string | null
@@ -374,6 +506,29 @@ export interface ComputerUseView {
   act?: ComputerAct | null
 }
 
+/** Maximum code points kept in a pending inter-session task preview summary. */
+export const PENDING_INTER_SESSION_SUMMARY_CHARS = 240
+
+/**
+ * Read-only view of a task queued on a session's `pendingInterSession` channel (for example, a
+ * follow-up task dispatched by a parent/main session while a child session is running).
+ */
+export interface PendingInterSessionTask {
+  id: string
+  /** 1-based FIFO position in the waiting inter-session task queue. */
+  order: number
+  /** Concise single-line task preview (whitespace collapsed and bounded in length). */
+  summary: string
+  /** Epoch ms when the task was enqueued. */
+  enqueuedAt: number
+  /** Display label of the sending session or Bot, when available. */
+  sourceLabel: string | null
+  /** Origin session id, when dispatched by another session. */
+  sourceSessionId?: string
+  /** Origin host display name, when dispatched from another paired host. */
+  sourceHostName?: string
+}
+
 export interface QueuedPrompt {
   id: string
   content: UserContent[]
@@ -459,15 +614,61 @@ export interface FromSession {
 /** What a Bot's work session waits on when Kettu wakes the Bot's chat to decide it. */
 export type FromWorkAsk = 'permission' | 'question' | 'plan' | 'elicitation'
 
-/** What a message Kettu sent to a Bot's session on its own was for. */
+/** What an interrupted session was waiting on before a host restart, update, or crash. */
+export type InterruptedResumeWaiting = 'background' | 'user'
+
+/** Event carried by a Kettu divider entry: resuming an interrupted session, retrying, or file access. */
+export type KettuDividerEvent =
+  | {
+      kind: 'resumed'
+      reason: SessionInterruptedReason
+      waiting?: InterruptedResumeWaiting
+      version?: string
+    }
+  | { kind: 'retried' }
+  | { kind: 'file_access_reopened' }
+  | { kind: 'file_access_allowed'; label: string }
+
+/** What a message Kettu sent to a session on its own was for. */
 export type FromKettuEvent =
   | { kind: 'work_asks'; ask: FromWorkAsk; label: string }
   | { kind: 'resumed'; reason: 'cut' | 'background' | 'released' }
+  | KettuDividerEvent
+  | {
+      kind: 'decision_answer'
+      decisionId: string
+      answer: DecisionAnswerKind
+      optionId?: string
+      optionLabel?: string
+      note?: string
+    }
+  | {
+      kind: 'decision_undo'
+      decisionId: string
+      title?: string
+    }
+
+/** Whether a Kettu event renders as a full-width divider rather than an inline event line. */
+export function isKettuDividerEvent(event: FromKettuEvent): event is KettuDividerEvent {
+  return (
+    event.kind === 'retried' ||
+    event.kind === 'file_access_reopened' ||
+    event.kind === 'file_access_allowed' ||
+    (event.kind === 'resumed' &&
+      (event.reason === 'update' || event.reason === 'restart' || event.reason === 'crash'))
+  )
+}
 
 /** The most characters of a work request's label an event line carries. */
 export const FROM_EVENT_LABEL_CHARS = 200
 
-function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined {
+/** The most characters of a recorded app version on a resume event. */
+export const FROM_EVENT_VERSION_CHARS = 64
+
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_RE = /[\r\n\x00-\x1f\x7f]/
+
+export function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
   const raw = value as Record<string, unknown>
   if (raw.kind === 'work_asks') {
@@ -483,10 +684,78 @@ function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined {
     return { kind: 'work_asks', ask: raw.ask, label }
   }
   if (raw.kind === 'resumed') {
-    if (raw.reason !== 'cut' && raw.reason !== 'background' && raw.reason !== 'released') {
-      return undefined
+    if (raw.reason === 'cut' || raw.reason === 'background' || raw.reason === 'released') {
+      return { kind: 'resumed', reason: raw.reason }
     }
-    return { kind: 'resumed', reason: raw.reason }
+    if (raw.reason === 'update' || raw.reason === 'restart' || raw.reason === 'crash') {
+      let waiting: InterruptedResumeWaiting | undefined
+      if (raw.waiting !== undefined) {
+        if (raw.waiting !== 'background' && raw.waiting !== 'user') return undefined
+        waiting = raw.waiting
+      }
+      let version: string | undefined
+      if (raw.version !== undefined) {
+        if (typeof raw.version !== 'string') return undefined
+        const trimmed = raw.version.trim()
+        if (trimmed === '' || CONTROL_CHAR_RE.test(trimmed)) return undefined
+        version = trimmed.slice(0, FROM_EVENT_VERSION_CHARS)
+      }
+      return {
+        kind: 'resumed',
+        reason: raw.reason,
+        ...(waiting !== undefined ? { waiting } : {}),
+        ...(version !== undefined ? { version } : {}),
+      }
+    }
+    return undefined
+  }
+  if (raw.kind === 'retried') {
+    return { kind: 'retried' }
+  }
+  if (raw.kind === 'file_access_reopened') {
+    return { kind: 'file_access_reopened' }
+  }
+  if (raw.kind === 'file_access_allowed') {
+    if (typeof raw.label !== 'string') return undefined
+    const label = raw.label.trim()
+    if (label === '' || CONTROL_CHAR_RE.test(label)) return undefined
+    return { kind: 'file_access_allowed', label: label.slice(0, FROM_EVENT_LABEL_CHARS) }
+  }
+  if (raw.kind === 'decision_answer') {
+    if (typeof raw.decisionId !== 'string' || raw.decisionId === '') return undefined
+    if (raw.answer !== 'pick' && raw.answer !== 'revise' && raw.answer !== 'none') return undefined
+    const optionId =
+      typeof raw.optionId === 'string' && raw.optionId !== ''
+        ? raw.optionId.slice(0, DECISION_LIMITS.maxOptionIdChars)
+        : undefined
+    const optionLabel =
+      typeof raw.optionLabel === 'string' && raw.optionLabel !== ''
+        ? raw.optionLabel.slice(0, FROM_EVENT_LABEL_CHARS)
+        : undefined
+    const note =
+      typeof raw.note === 'string' && raw.note !== ''
+        ? raw.note.slice(0, FROM_EVENT_LABEL_CHARS)
+        : undefined
+    return {
+      kind: 'decision_answer',
+      decisionId: raw.decisionId.slice(0, DECISION_LIMITS.maxIdChars),
+      answer: raw.answer,
+      ...(optionId !== undefined ? { optionId } : {}),
+      ...(optionLabel !== undefined ? { optionLabel } : {}),
+      ...(note !== undefined ? { note } : {}),
+    }
+  }
+  if (raw.kind === 'decision_undo') {
+    if (typeof raw.decisionId !== 'string' || raw.decisionId === '') return undefined
+    const title =
+      typeof raw.title === 'string' && raw.title !== ''
+        ? raw.title.slice(0, FROM_EVENT_LABEL_CHARS)
+        : undefined
+    return {
+      kind: 'decision_undo',
+      decisionId: raw.decisionId.slice(0, DECISION_LIMITS.maxIdChars),
+      ...(title !== undefined ? { title } : {}),
+    }
   }
   return undefined
 }
@@ -726,10 +995,22 @@ export interface FromDevice {
   name: string
 }
 
+/** 会话级费用的来源口径：`reported` 为协议层实报，`estimated` 为按各轮 `turn_end.usage.costUsd` 估算兜底。 */
+export type SessionUsageCostSource = 'reported' | 'estimated'
+
+/** 会话级费用信息；未携带 `source` 的旧数据或旧服务端响应向后兼容视为实报。 */
+export interface SessionUsageCost {
+  amount: number
+  currency: string
+  source?: SessionUsageCostSource
+  /** 仅在 `source === 'estimated'` 且存在无定价轮次或模型时置为 `true`。 */
+  partial?: true
+}
+
 export interface SessionUsage {
   used: number // tokens in the context window now
   size: number // the context window
-  cost: { amount: number; currency: string } | null
+  cost: SessionUsageCost | null
   tokens: TokenTotals | null // session totals, when the agent reports them
   cache?: PromptCache // the main thread's prompt cache, from its first request on
   /** True right after compaction while waiting for the next model request's fresh count. */
@@ -758,6 +1039,8 @@ export interface SubagentInfo {
   stopReason: string | null // from the last `idle` state
   /** The model id of the child's latest request, which can differ from its parent's model. */
   model?: string
+  /** 当该子代理隶属于某个 Swarm 协同组时的成员元数据。 */
+  swarmMember?: SwarmMemberInfo | null
 }
 
 /** 挂起的配置切换正在等待什么结束，或已在重启切换中。 */
@@ -787,6 +1070,10 @@ export interface ConfigOption {
     shownAs?: string
     /** The model id the choice stands for, as Claude Code's settings key models. */
     modelId?: string
+    /** Upstream canonical vendor/model id (e.g. `xiaomi/mimo-v2.6-flash`) when reported. */
+    canonicalId?: string
+    /** Upstream model family id (e.g. `mimo-flash-free`) when reported. */
+    family?: string
   }[]
   idleOnly?: boolean // can change only while no turn runs
   /** A boolean's inherited value; null until the agent has resolved its settings. */
@@ -923,12 +1210,14 @@ export type ThreadEntry =
       severity: 'info' | 'warning' | 'error'
       title: string
       description?: string
-      // agent_stopped, out_of_credit and turn_failed end the turn; reports_paused pauses started
-      // session reports; update_resumed and update_resume_blocked record post-update recovery.
+      // agent_stopped, out_of_credit, turn_failed and protocol_conversion_failed end the turn;
+      // reports_paused pauses started session reports; update_resumed and update_resume_blocked
+      // record post-update recovery.
       cause?:
         | 'agent_stopped'
         | 'out_of_credit'
         | 'turn_failed'
+        | 'protocol_conversion_failed'
         | 'reports_paused'
         | 'update_resumed'
         | 'update_resume_blocked'
@@ -965,6 +1254,7 @@ export type ThreadEntry =
   | SurfaceAccessEntry // Kettu's own record of an agent asking for a terminal the user opened
   | ComputerAppEntry // Kettu's own record of a session's first use of an app, and the answer
   | ComputerSetupEntry // Kettu's own record of the setup a first call waited on, and its end
+  | FileAccessEntry // macOS file access request card (tool-initiated) or fallback hint card
   | ProjectMcpEntry // Kettu's own record of a folder's MCP servers held for the user, and the answer
   | ProjectHooksEntry // Kettu's own record of a folder's hooks held for the user, and the answer
   | ProblemReportEntry // Kettu's own record of a problem report an agent drafted, and its outcome
@@ -988,6 +1278,7 @@ export type ThreadEntry =
   | PluginDenialEntry // Kettu's own record of a plugin denying a permission request
   | RemoteDelegationEntry // Kettu's own record of a manual cross-host delegation and its outcome
   | GenUiEntry // In-session interactive Generative UI card rendered by the agent
+  | DecisionEntry // Visual option comparison card posted by `request_decision`
   | SshAccessEntry // Managed SSH session lease request card and folded decision row
   | SshExecEntry // Managed SSH command execution approval, canary confirmation and rollout summary
   | SshAlertEntry // Hard security block for SSH host key mismatch or unverified server
@@ -1144,6 +1435,42 @@ export interface GenUiEntry {
   at?: number
 }
 
+/** One option's PNG fallback reference carried on a `DecisionEntry` for older clients and phones. */
+export interface DecisionFallbackImage {
+  optionId: string
+  label: string
+  image: ContentRef
+}
+
+/**
+ * A visual decision card created or versioned by `request_decision`.
+ * Stores copied images/HTML in session blobs and keeps a Markdown + PNG fallback for older clients.
+ */
+export interface DecisionEntry {
+  kind: 'decision'
+  id: string
+  format: typeof DECISION_FORMAT
+  /** Starts at 1 and increments whenever the agent posts a revised version under the same id. */
+  version: number
+  title: string
+  context: string
+  options: DecisionOption[]
+  compare: DecisionCompareMode
+  /** True only while a `wait: true` call is actively waiting on this card. */
+  blocking: boolean
+  status: DecisionStatus
+  answer: DecisionAnswer | null
+  /** Earlier versions of this card, oldest first. */
+  history?: DecisionSnapshot[]
+  /** Markdown fallback for older clients and mobile devices. */
+  fallbackMarkdown: string
+  /** Rendered PNG/image references per option for older clients and mobile devices. */
+  fallbackImages?: DecisionFallbackImage[]
+  /** The agent's entry before it, to put it back after a replay. */
+  after: string | null
+  at: number
+}
+
 /**
  * An agent's page asked to open a new site. `decision` is null while it waits for the user, then
  * the answer they gave, `timeout` when none came.
@@ -1219,6 +1546,19 @@ export interface DeviceAccessEntry {
   after: string | null
 }
 
+/** 浏览器本地文件上传审批卡片中的单个文件元数据。 */
+export interface SurfaceAccessUploadFile {
+  path: string
+  name: string
+  size: number
+}
+
+/** 浏览器本地文件上传审批卡片携带的目标 URL 与本机文件清单。 */
+export interface SurfaceAccessBrowserUpload {
+  url: string
+  files: SurfaceAccessUploadFile[]
+}
+
 /**
  * An agent asked to use a terminal the user opened in its session. `decision` is null while it
  * waits for the user, then the answer, `timeout` when none came.
@@ -1236,6 +1576,10 @@ export interface SurfaceAccessEntry {
   passwords?: true
   /** It asked to give the terminal this name, which an allow does this once, and nothing else. */
   rename?: string
+  /** 为 true 时表示本次审批为跨 Profile 切换外部浏览器目标，而非访问单个用户标签页。 */
+  browserTarget?: true
+  /** 存在时表示本次审批为向浏览器页面上传本机文件，展示目标 URL 与文件清单。 */
+  browserUpload?: SurfaceAccessBrowserUpload
   decision: SurfaceAccessAnswer | null
   /** When an unanswered request counts as denied, in the host's milliseconds. */
   expiresAt?: number
@@ -1281,6 +1625,35 @@ export interface ComputerSetupEntry {
   done: ComputerSetupStep[]
   outcome: ComputerSetupOutcome | null
   /** Set when a paired device said Not now; the host's own windows give none. */
+  device?: FromDevice
+  /** The agent's entry before it, to put it back after a replay. */
+  after: string | null
+}
+
+/**
+ * macOS file access permission card: either a blocking `request_file_access` MCP call (`tool`)
+ * waiting for the user, or a non-blocking turn-end hint card (`fallback`) when an agent hit EPERM
+ * on a protected path without calling the tool.
+ */
+export interface FileAccessEntry {
+  kind: 'file_access'
+  id: string
+  source: 'tool' | 'fallback'
+  /** Host wait id for blocking tool calls; 0 for non-blocking fallback cards. */
+  requestId: number
+  paths: string[]
+  access: FileAccessMode
+  reason: string
+  /** True when any requested path is a directory (hides the single-file option). */
+  hasDirectory: boolean
+  outcome: FileAccessOutcome | null
+  /** Read-only session attachment copies created when the user chose "Allow only this file". */
+  copied?: FileAccessCopiedFile[]
+  /** True when Full Disk Access took effect after reopening Kettu. */
+  reopened?: boolean
+  /** True when the user dismissed a non-blocking fallback hint card. */
+  dismissed?: boolean
+  /** Set when a paired device answered Not now; the host's own windows give none. */
   device?: FromDevice
   /** The agent's entry before it, to put it back after a replay. */
   after: string | null
@@ -1402,22 +1775,30 @@ export interface MarketPublishChange {
  * stopping before the service answered. A publish not done is kept as a draft.
  */
 export type MarketPublishOutcome =
-  | { kind: 'publishing' | 'unlisting' }
+  | { kind: 'publishing' | 'unlisting' | 'deleting' }
   // `held`: the service stored the version and lists it only after a review.
-  | { kind: 'published'; listingId: string; handle: string; version: string; held?: true }
-  | { kind: 'unlisted' }
+  | {
+      kind: 'published'
+      listingId: string
+      handle: string
+      version: string
+      held?: true
+      holdReason?: VersionHoldReason
+      findings?: VersionFinding[]
+    }
+  | { kind: 'unlisted' | 'deleted' }
   | { kind: 'failed'; message: string; problems: MarketProblem[] }
   | { kind: 'later' | 'expired' | 'ended' | 'interrupted' }
 
 /**
  * An agent asked to publish a folder to the Kettu Marketplace, as a new listing or a new version
- * of one, or to unlist one; nothing goes to the service before the user answers. `outcome` is null
- * while it waits.
+ * of one, to unlist one, or to delete a private listing; nothing goes to the service before the
+ * user answers. `outcome` is null while it waits.
  */
 export interface MarketPublishEntry {
   kind: 'market_publish'
   id: string
-  action: 'publish' | 'unlist'
+  action: 'publish' | 'unlist' | 'delete'
   item: {
     name: string
     slug: string
@@ -1609,6 +1990,8 @@ export interface RoutineCardFields {
   schedule: Schedule
   /** Null for the Routine's own folder. */
   projectPath: string | null
+  /** 允许定时任务在项目目录外只读与搜索的额外文件夹路径。 */
+  readRoots?: string[]
   agentId: AgentId
   /** The model's and effort's names in the agent's menus; null for the agent's own. */
   model: string | null
@@ -1768,6 +2151,8 @@ export interface BotTargetAccessEntry {
   requestedProjectName: string | null
   /** The requested path is a plain folder, not a registered project; the grant is that folder. */
   requestedFolder?: boolean
+  /** True when the card specifically proposes registering an unregistered local folder as a sidebar project. */
+  registerProjectOnly?: true
   /** Registered projects on the target computer loaded by Home Host for local UI picking only. */
   availableProjects: { path: string; name: string }[]
   /** Project paths already authorized on this computer prior to this request. */
@@ -2232,6 +2617,37 @@ export interface ToolEntry {
   structured?: Record<string, unknown>
   /** True once the file changes produced by this tool call have been undone via turn undo. */
   undone?: boolean
+  /** Upstream auto-review decision metadata (e.g. Antigravity CLI 1.5.25+ `autoReview`). */
+  autoReview?: ToolAutoReview
+}
+
+/** Structured trigger reported by an agent's automatic permission review (e.g. agy 1.5.25+). */
+export interface ToolAutoReviewTrigger {
+  type: string
+  detail?: string
+}
+
+/** Approval metadata emitted by an agent's automatic permission review (e.g. agy 1.5.25+). */
+export interface ToolAutoReview {
+  decision: 'approved' | 'escalated'
+  mode?: string
+  trigger?: ToolAutoReviewTrigger
+}
+
+/** 结构化 Diff 中的单个变更块（含自适应唯一上下文与精确 1-based 行号）。 */
+export interface DiffHunk {
+  /** 1-based 修改前起始行号。 */
+  oldStart: number
+  /** 1-based 修改后起始行号。 */
+  newStart: number
+  /** 修改前 hunk 文本（含自适应唯一上下文，严格保留行尾 `\n` 语义）。 */
+  oldText: string
+  /** 修改后 hunk 文本（含自适应唯一上下文，严格保留行尾 `\n` 语义）。 */
+  newText: string
+  /** 是否紧贴文件首行（供 Turn Undo 严格边界锚定）。 */
+  atStart?: boolean
+  /** 是否紧贴文件尾行（供 Turn Undo 严格边界锚定）。 */
+  atEnd?: boolean
 }
 
 export type ToolContent =
@@ -2244,8 +2660,33 @@ export type ToolContent =
        */
       trailingNewline?: boolean
     }
-  | { type: 'diff'; path: string; oldText: string | null; newText: string }
+  | {
+      type: 'diff'
+      path: string
+      oldText: string | null
+      newText: string
+      /** 单 Hunk 内联时的 1-based 修改前起始行号（与 `newStart` 成对出现，与 `hunks` 互斥）。 */
+      oldStart?: number
+      /** 单 Hunk 内联时的 1-based 修改后起始行号（与 `oldStart` 成对出现，与 `hunks` 互斥）。 */
+      newStart?: number
+      /** 单 Hunk 内联时是否紧贴文件首行（供 Turn Undo 严格边界锚定）。 */
+      atStart?: boolean
+      /** 单 Hunk 内联时是否紧贴文件尾行（供 Turn Undo 严格边界锚定）。 */
+      atEnd?: boolean
+      /**
+       * 多 Hunk 结构化列表（`length >= 2`，严格按行号递增且互不重叠）。
+       * 存在时外层 `oldText` 与 `newText` 固定为 `''`，与外层单 Hunk 字段互斥。
+       */
+      hunks?: DiffHunk[]
+      /** 归一化前修改前文件的总行数（可选）。 */
+      oldLineCount?: number
+      /** 归一化前修改后文件的总行数（可选）。 */
+      newLineCount?: number
+    }
   | { type: 'ref'; ref: ContentRef }
+
+/** `ToolContent` 中 `type: 'diff'` 分支的类型别名，便于全栈复用。 */
+export type DiffContent = Extract<ToolContent, { type: 'diff' }>
 
 export interface PendingPermission {
   requestId: string
@@ -2264,6 +2705,8 @@ export interface PendingPermission {
   risk?: 'safe' | 'risky' | 'destructive'
   /** 主进程给出的拦截原因说明（例如 Auto 模式下解释为何需要确认）。 */
   reason?: string
+  /** Upstream auto-review escalation metadata attached to this permission request. */
+  autoReview?: ToolAutoReview
 }
 
 export interface PermissionOption {
@@ -2586,7 +3029,7 @@ function turnEndedOn(
   return null
 }
 
-const RETRYABLE_CAUSES = ['out_of_credit', 'turn_failed'] as const
+const RETRYABLE_CAUSES = ['out_of_credit', 'turn_failed', 'protocol_conversion_failed'] as const
 
 /** The latest turn, when its model provider refused it for want of credit: its notice and prompt. */
 export function outOfCreditTurn(state: Pick<ThreadState, 'order' | 'byId'>): EndedTurn | null {
@@ -2629,6 +3072,91 @@ export function trailingRetryableNotice(state: Pick<ThreadState, 'order' | 'byId
  */
 export function hasTrailingRetryableNotice(state: Pick<ThreadState, 'order' | 'byId'>): boolean {
   return trailingRetryableNotice(state) !== null
+}
+
+/** 规范化失败提示卡报错文案，用于比对同报错的限额失败提示。 */
+function normalizeNoticeErrorText(text: string): string {
+  return text.replace(/\r\n/g, '\n').trim()
+}
+
+/**
+ * 查找线程末尾紧邻的上一条可见条目，跳过不在对话流中直接渲染的隐藏条目
+ *（如顶部栏展示的 `plan` 与由交互卡片代展的 `approval` 确认消息）。
+ */
+export function lastVisibleEntry(state: Pick<ThreadState, 'order' | 'byId'>): ThreadEntry | null {
+  for (let i = state.order.length - 1; i >= 0; i--) {
+    const entry = state.byId[state.order[i]!]
+    if (!entry) continue
+    if (entry.kind === 'plan') continue
+    if (entry.kind === 'user' && entry.approval) continue
+    return entry
+  }
+  return null
+}
+
+/**
+ * 查找线程末尾紧邻的上一条可见条目是否为与当前报错文本一致的失败 notice：
+ * 当后台任务唤醒回合（`byAgent`）再次撞上同一未重置限额窗口时，用于就地复用原失败卡，
+ * 避免叠出缺操作按钮的割裂失败卡。
+ */
+export function trailingSameErrorNotice(
+  state: Pick<ThreadState, 'order' | 'byId'>,
+  errorText: string,
+): Notice | null {
+  const entry = lastVisibleEntry(state)
+  if (!entry || entry.kind !== 'notice' || entry.severity !== 'error') return null
+  // 仅复用普通回合失败提示卡，排除进程退出、余额不足、暂停汇报、更新恢复等专用提示卡。
+  if (entry.cause !== undefined && entry.cause !== 'turn_failed') return null
+  const expected = normalizeNoticeErrorText(errorText)
+  if (!expected) return null
+  const existing = normalizeNoticeErrorText(entry.description ?? entry.title)
+  return existing === expected ? entry : null
+}
+
+/** 倒序查找线程中最后一条错误级别（`severity === 'error'`）的提示卡。 */
+export function latestErrorNotice(state: Pick<ThreadState, 'order' | 'byId'>): Notice | null {
+  for (let i = state.order.length - 1; i >= 0; i--) {
+    const entry = state.byId[state.order[i]!]
+    if (entry?.kind === 'notice' && entry.severity === 'error') return entry
+  }
+  return null
+}
+
+/** 分页截断导致起始用户消息在页外时，供失败卡片重试按钮使用的稳定空内容引用。 */
+export const EMPTY_RETRY_CONTENT: readonly UserContent[] = []
+
+/**
+ * 判断指定失败提示卡是否应展示「重试 / 报告问题」操作按钮，并返回待重发的用户内容引用；
+ * 返回 `null` 表示当前卡片不展示操作按钮（例如非末尾失败、子代理会话或会话仍在运行）。
+ */
+export function failedTurnRetryContent(
+  replica: { state: ThreadState | null; older: number | null } | undefined,
+  entryId: string,
+): readonly UserContent[] | null {
+  const state = replica?.state
+  if (!state || state.session.origin === 'subagent') return null
+  const { status } = state.session
+  // 优先检查状态，避免流式输出期间扫描整条线程。
+  if (status !== 'ready' && status !== 'closed') return null
+  const turn = retryableTurn(state)
+  if (turn) return turn.notice.id === entryId ? turn.prompt.content : null
+  if (replica.older !== null && trailingRetryableNotice(state)?.id === entryId) {
+    return EMPTY_RETRY_CONTENT
+  }
+  return null
+}
+
+/**
+ * 判断指定错误提示卡是否为当前应挂载「限额自动继续 / 不会自动继续」状态行的最新失败卡：
+ * 仅在会话空闲（`ready` / `closed`）且该条目为线程中最后一条错误提示卡时返回 `true`。
+ */
+export function isLatestLimitContinueNotice(
+  state: ThreadState | null | undefined,
+  entryId: string,
+): boolean {
+  if (!state) return false
+  if (state.session.status !== 'ready' && state.session.status !== 'closed') return false
+  return latestErrorNotice(state)?.id === entryId
 }
 
 /**
@@ -3002,7 +3530,58 @@ export function isUserContent(value: unknown): value is UserContent {
   return value.type === 'ref' && isContentRef(value.ref)
 }
 
-function isToolContent(value: unknown): value is ToolContent {
+function isPositiveSafeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
+}
+
+function isNonNegativeSafeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+/** 计算结构化 hunk 文本覆盖的逻辑行数（空串为 0，非空串剥离单个末尾 `\n` 后按 `\n` 计数）。 */
+function diffHunkLineCount(text: string): number {
+  if (text === '') return 0
+  const body = text.endsWith('\n') ? text.slice(0, -1) : text
+  let count = 1
+  for (let i = 0; i < body.length; i++) {
+    if (body.charCodeAt(i) === 10) count++
+  }
+  return count
+}
+
+/** 校验单个结构化 Diff Hunk 是否满足协议约束。 */
+export function isDiffHunk(value: unknown): value is DiffHunk {
+  return (
+    isRecord(value) &&
+    isPositiveSafeInt(value.oldStart) &&
+    isPositiveSafeInt(value.newStart) &&
+    typeof value.oldText === 'string' &&
+    typeof value.newText === 'string' &&
+    (value.atStart === undefined || typeof value.atStart === 'boolean') &&
+    (value.atEnd === undefined || typeof value.atEnd === 'boolean')
+  )
+}
+
+/** 校验多 Hunk 列表：至少 2 项、元素合法、按旧/新行号严格递增且互不重叠、首尾边界标志位置合法。 */
+function isValidDiffHunkList(value: unknown): value is DiffHunk[] {
+  if (!Array.isArray(value) || value.length < 2) return false
+  for (let i = 0; i < value.length; i++) {
+    const hunk = value[i]
+    if (!isDiffHunk(hunk)) return false
+    if (hunk.atStart === true && i !== 0) return false
+    if (hunk.atEnd === true && i !== value.length - 1) return false
+    if (i > 0) {
+      const prev = value[i - 1] as DiffHunk
+      const prevOldEnd = prev.oldStart + diffHunkLineCount(prev.oldText)
+      const prevNewEnd = prev.newStart + diffHunkLineCount(prev.newText)
+      if (hunk.oldStart <= prev.oldStart || hunk.oldStart < prevOldEnd) return false
+      if (hunk.newStart <= prev.newStart || hunk.newStart < prevNewEnd) return false
+    }
+  }
+  return true
+}
+
+export function isToolContent(value: unknown): value is ToolContent {
   if (!isRecord(value)) return false
   switch (value.type) {
     case 'markdown':
@@ -3010,12 +3589,42 @@ function isToolContent(value: unknown): value is ToolContent {
         typeof value.markdown === 'string' &&
         (value.trailingNewline === undefined || typeof value.trailingNewline === 'boolean')
       )
-    case 'diff':
-      return (
-        typeof value.path === 'string' &&
-        typeof value.newText === 'string' &&
-        (value.oldText === null || typeof value.oldText === 'string')
-      )
+    case 'diff': {
+      if (
+        typeof value.path !== 'string' ||
+        typeof value.newText !== 'string' ||
+        (value.oldText !== null && typeof value.oldText !== 'string')
+      ) {
+        return false
+      }
+      if (value.oldLineCount !== undefined && !isNonNegativeSafeInt(value.oldLineCount)) {
+        return false
+      }
+      if (value.newLineCount !== undefined && !isNonNegativeSafeInt(value.newLineCount)) {
+        return false
+      }
+      if (value.atStart !== undefined && typeof value.atStart !== 'boolean') return false
+      if (value.atEnd !== undefined && typeof value.atEnd !== 'boolean') return false
+
+      const hasInlineRange = value.oldStart !== undefined || value.newStart !== undefined
+      const hasInlineBoundary = value.atStart !== undefined || value.atEnd !== undefined
+      const hasHunks = value.hunks !== undefined
+
+      if (hasHunks) {
+        // 多 Hunk 形态与外层单 Hunk 字段互斥，且外层 oldText/newText 必须固定为 ''。
+        if (hasInlineRange || hasInlineBoundary) return false
+        if (value.oldText !== '' || value.newText !== '') return false
+        return isValidDiffHunkList(value.hunks)
+      }
+
+      if (hasInlineRange || hasInlineBoundary) {
+        // 单 Hunk 内联形态要求 oldStart/newStart 成对合法，且编辑操作 oldText 不可为 null。
+        if (!isPositiveSafeInt(value.oldStart) || !isPositiveSafeInt(value.newStart)) return false
+        if (value.oldText === null) return false
+      }
+
+      return true
+    }
     case 'ref':
       return isContentRef(value.ref)
     default:
@@ -3085,6 +3694,38 @@ function isBotSshAccessOutcome(value: unknown): value is BotSshAccessOutcome {
   return value.decision === 'decline' || value.decision === 'expired' || value.decision === 'ended'
 }
 
+function isSurfaceAccessUploadFile(value: unknown): value is SurfaceAccessUploadFile {
+  return (
+    isRecord(value) &&
+    typeof value.path === 'string' &&
+    typeof value.name === 'string' &&
+    typeof value.size === 'number' &&
+    Number.isFinite(value.size) &&
+    value.size >= 0
+  )
+}
+
+function isSurfaceAccessBrowserUpload(value: unknown): value is SurfaceAccessBrowserUpload {
+  return (
+    isRecord(value) &&
+    typeof value.url === 'string' &&
+    Array.isArray(value.files) &&
+    value.files.length > 0 &&
+    value.files.every(isSurfaceAccessUploadFile)
+  )
+}
+
+export function isToolAutoReview(value: unknown): value is ToolAutoReview {
+  if (!isRecord(value)) return false
+  if (value.decision !== 'approved' && value.decision !== 'escalated') return false
+  if (value.mode !== undefined && typeof value.mode !== 'string') return false
+  if (value.trigger !== undefined) {
+    if (!isRecord(value.trigger) || typeof value.trigger.type !== 'string') return false
+    if (value.trigger.detail !== undefined && typeof value.trigger.detail !== 'string') return false
+  }
+  return true
+}
+
 /**
  * Whether a value has the shape of a thread entry: a known kind, an id, and the fields the
  * renderer reads without checking. Entries read back from disk pass through it.
@@ -3118,8 +3759,12 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         isListOf(value.locations, isRecord) &&
         (value.description === undefined || typeof value.description === 'string') &&
         (value.undone === undefined || typeof value.undone === 'boolean') &&
+        (value.autoReview === undefined || isToolAutoReview(value.autoReview)) &&
         (value.permission == null ||
-          (isRecord(value.permission) && isListOf(value.permission.options, isRecord)))
+          (isRecord(value.permission) &&
+            isListOf(value.permission.options, isRecord) &&
+            (value.permission.autoReview === undefined ||
+              isToolAutoReview(value.permission.autoReview))))
       )
     case 'subagent':
       return typeof value.sessionId === 'string'
@@ -3139,6 +3784,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
           value.cause === 'agent_stopped' ||
           value.cause === 'out_of_credit' ||
           value.cause === 'turn_failed' ||
+          value.cause === 'protocol_conversion_failed' ||
           value.cause === 'reports_paused' ||
           value.cause === 'update_resumed' ||
           value.cause === 'update_resume_blocked') &&
@@ -3225,6 +3871,8 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.surface === 'terminal' || value.surface === 'browser') &&
         typeof value.targetId === 'string' &&
         (value.rename === undefined || typeof value.rename === 'string') &&
+        (value.browserTarget === undefined || value.browserTarget === true) &&
+        (value.browserUpload === undefined || isSurfaceAccessBrowserUpload(value.browserUpload)) &&
         typeof value.targetName === 'string' &&
         (value.decision === null ||
           value.decision === 'allow' ||
@@ -3266,7 +3914,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
       )
     case 'market_publish':
       return (
-        (value.action === 'publish' || value.action === 'unlist') &&
+        (value.action === 'publish' || value.action === 'unlist' || value.action === 'delete') &&
         isRecord(value.item) &&
         typeof value.item.name === 'string' &&
         typeof value.item.slug === 'string' &&
@@ -3297,6 +3945,22 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
           value.outcome === 'ready' ||
           value.outcome === 'declined' ||
           value.outcome === 'timeout') &&
+        (value.after === null || typeof value.after === 'string')
+      )
+    case 'file_access':
+      return (
+        (value.source === 'tool' || value.source === 'fallback') &&
+        Number.isSafeInteger(value.requestId) &&
+        Array.isArray(value.paths) &&
+        value.paths.every((p) => typeof p === 'string') &&
+        isFileAccessMode(value.access) &&
+        typeof value.reason === 'string' &&
+        typeof value.hasDirectory === 'boolean' &&
+        (value.outcome === null || isFileAccessOutcome(value.outcome)) &&
+        (value.copied === undefined ||
+          (Array.isArray(value.copied) && value.copied.every(isFileAccessCopiedFile))) &&
+        (value.reopened === undefined || typeof value.reopened === 'boolean') &&
+        (value.dismissed === undefined || typeof value.dismissed === 'boolean') &&
         (value.after === null || typeof value.after === 'string')
       )
     case 'routine_change':
@@ -3397,7 +4061,10 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         typeof value.toolKind === 'string' &&
         isListOf(value.locations, isRecord) &&
         (value.permission == null ||
-          (isRecord(value.permission) && isListOf(value.permission.options, isRecord))) &&
+          (isRecord(value.permission) &&
+            isListOf(value.permission.options, isRecord) &&
+            (value.permission.autoReview === undefined ||
+              isToolAutoReview(value.permission.autoReview)))) &&
         (value.permissionResult === null ||
           value.permissionResult === 'cancelled' ||
           value.permissionResult === 'withdrawn' ||
@@ -3627,6 +4294,40 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.at === undefined || typeof value.at === 'number') &&
         (value.after === null || typeof value.after === 'string')
       )
+    case 'decision':
+      return (
+        value.format === DECISION_FORMAT &&
+        typeof value.version === 'number' &&
+        Number.isSafeInteger(value.version) &&
+        value.version >= 1 &&
+        typeof value.title === 'string' &&
+        typeof value.context === 'string' &&
+        Array.isArray(value.options) &&
+        value.options.length >= DECISION_LIMITS.minOptions &&
+        value.options.length <= DECISION_LIMITS.maxOptions &&
+        value.options.every(isDecisionOption) &&
+        (value.compare === 'swipe' || value.compare === 'side' || value.compare === 'flip') &&
+        typeof value.blocking === 'boolean' &&
+        (value.status === 'waiting' ||
+          value.status === 'answered' ||
+          value.status === 'withdrawn' ||
+          value.status === 'expired') &&
+        (value.answer === null || isDecisionAnswer(value.answer)) &&
+        (value.history === undefined ||
+          (Array.isArray(value.history) && value.history.every(isDecisionSnapshot))) &&
+        typeof value.fallbackMarkdown === 'string' &&
+        (value.fallbackImages === undefined ||
+          isListOf(
+            value.fallbackImages,
+            (item): item is DecisionFallbackImage =>
+              isRecord(item) &&
+              typeof item.optionId === 'string' &&
+              typeof item.label === 'string' &&
+              isContentRef(item.image),
+          )) &&
+        typeof value.at === 'number' &&
+        (value.after === null || typeof value.after === 'string')
+      )
     default:
       return false
   }
@@ -3779,6 +4480,16 @@ function isRoutineCardFields(value: unknown): value is RoutineCardFields {
     typeof value.prompt === 'string' &&
     isSchedule(value.schedule) &&
     (value.projectPath === null || typeof value.projectPath === 'string') &&
+    (value.readRoots === undefined ||
+      (Array.isArray(value.readRoots) &&
+        value.readRoots.length <= ROUTINE_READ_ROOTS_LIMIT &&
+        value.readRoots.every(
+          (item) =>
+            typeof item === 'string' &&
+            item.length > 0 &&
+            item.length <= ROUTINE_PATH_CHARS &&
+            !item.includes('\0'),
+        ))) &&
     isAgentId(value.agentId) &&
     (value.model === null || typeof value.model === 'string') &&
     (value.effort === null || typeof value.effort === 'string') &&
@@ -4131,4 +4842,97 @@ export function sessionReportFrom(source: {
     return parseLegacyBotWorkReport(source.content, source.at)
   }
   return null
+}
+
+/**
+ * Builds a concise single-line preview summary from prompt content, stripping any legacy Bot
+ * context preamble, collapsing whitespace, and capping length without splitting surrogate pairs.
+ */
+export function summarizePendingInterSessionContent(content: readonly UserContent[]): string {
+  const parts: string[] = []
+  for (const part of content) {
+    if (part.type === 'text') {
+      const text = stripLegacyBotContext(part.text).trim()
+      if (text) parts.push(text)
+    } else if (part.ref.kind === 'link') {
+      const link = part.ref.name.trim() || part.ref.uri.trim()
+      if (link) parts.push(link)
+    } else if (part.ref.kind === 'attachment') {
+      const name = part.ref.attachment.name.trim()
+      if (name) parts.push(name)
+    }
+  }
+  const collapsed = parts.join(' ').replace(/\s+/g, ' ').trim()
+  if (!collapsed) return ''
+  const chars = Array.from(collapsed)
+  if (chars.length <= PENDING_INTER_SESSION_SUMMARY_CHARS) return collapsed
+  return `${chars
+    .slice(0, PENDING_INTER_SESSION_SUMMARY_CHARS - 1)
+    .join('')
+    .trimEnd()}\u2026`
+}
+
+/**
+ * Projects internal `pendingInterSession` items into read-only `PendingInterSessionTask` entries
+ * in FIFO order. Internal completion reports (`ended` / `handoff`) and Kettu system events are
+ * excluded so only incoming executable tasks are shown.
+ */
+export function toPendingInterSessionTasks(
+  items: readonly QueuedPrompt[],
+  resolveSourceTitle?: (sessionId: string) => string | null,
+): PendingInterSessionTask[] {
+  const out: PendingInterSessionTask[] = []
+  for (const item of items) {
+    if (
+      item.from?.ended !== undefined ||
+      item.from?.handoff !== undefined ||
+      item.from?.event !== undefined ||
+      sessionReportFrom(item) !== null
+    ) {
+      continue
+    }
+    const sourceSessionId = item.from?.sessionId?.trim() || undefined
+    const rawLabel =
+      item.from?.bot?.name?.trim() ||
+      item.from?.title?.trim() ||
+      (sourceSessionId ? resolveSourceTitle?.(sourceSessionId)?.trim() : null) ||
+      null
+    const sourceHostName = item.from?.hostName?.trim() || undefined
+    out.push({
+      id: item.id,
+      order: out.length + 1,
+      summary: summarizePendingInterSessionContent(item.content),
+      enqueuedAt: item.at,
+      sourceLabel: rawLabel,
+      ...(sourceSessionId ? { sourceSessionId } : {}),
+      ...(sourceHostName ? { sourceHostName } : {}),
+    })
+  }
+  return out
+}
+
+/** Structural equality check for two read-only pending inter-session task lists. */
+export function samePendingInterSessionTasks(
+  a: readonly PendingInterSessionTask[] | undefined,
+  b: readonly PendingInterSessionTask[] | undefined,
+): boolean {
+  const left = a ?? []
+  const right = b ?? []
+  if (left.length !== right.length) return false
+  for (let i = 0; i < left.length; i++) {
+    const x = left[i]!
+    const y = right[i]!
+    if (
+      x.id !== y.id ||
+      x.order !== y.order ||
+      x.summary !== y.summary ||
+      x.enqueuedAt !== y.enqueuedAt ||
+      x.sourceLabel !== y.sourceLabel ||
+      x.sourceSessionId !== y.sourceSessionId ||
+      x.sourceHostName !== y.sourceHostName
+    ) {
+      return false
+    }
+  }
+  return true
 }

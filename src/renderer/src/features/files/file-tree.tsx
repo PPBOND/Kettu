@@ -25,6 +25,7 @@ import {
   ComputerTerminal01Icon,
   Copy01Icon,
   Delete02Icon,
+  Download01Icon,
   FileAddIcon,
   FilePasteIcon,
   FileUploadIcon,
@@ -35,6 +36,7 @@ import {
   Scissor01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { collectVisibleExternalSymlinks, folderEntryCount } from '@shared/files'
 import type { ChangeStatus } from '@shared/git'
 import {
   ContextMenu,
@@ -58,11 +60,19 @@ import {
   type ProjectFiles,
 } from '@renderer/stores/files'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
+import {
+  canDownloadFromProject,
+  canUploadToRemoteProject,
+  downloadProjectArchive,
+  downloadProjectFile,
+  uploadProjectFiles,
+} from '@renderer/stores/transfers'
 import { panelSession } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { ChangeBadge } from './change-badge'
 import { columnOf, NO_PATHS, saveColumn } from './column'
 import { DeletePrompt, type Deleting } from './delete-prompt'
+import { ExternalSymlinkNotice, ExternalSymlinkRow } from './external-symlinks'
 import { finishFileComposerDrag, moveFileComposerDrag, startFileComposerDrag } from './file-drag'
 import { useAnchoredFileHover } from './file-hover-anchor'
 import { AnchoredFileHoverPopover } from './file-hover-popover'
@@ -85,6 +95,7 @@ import {
   showFileInManager,
 } from './operations'
 import {
+  collectKnownFolders,
   folderOf,
   foldersAbove,
   ignoredOnly,
@@ -175,12 +186,19 @@ function treeIndex(files: ProjectFiles, hideIgnored: boolean): TreeIndex {
   if (known) return known
   const ignoring = !hideIgnored && files.ignored.length + files.ignoredFolders.length > 0
   const folders = ignoring
-    ? indexFolders([...files.paths, ...files.ignored], [...files.folders, ...files.ignoredFolders])
-    : indexFolders(files.paths, files.folders)
+    ? indexFolders(
+        [...files.paths, ...files.ignored],
+        [...files.folders, ...files.ignoredFolders],
+        files.externalSymlinks,
+      )
+    : indexFolders(files.paths, files.folders, files.externalSymlinks)
   const index: TreeIndex = ignoring
     ? {
         folders,
-        ignored: new Set([...files.ignored, ...ignoredOnly(folders, files.paths, files.folders)]),
+        ignored: new Set([
+          ...files.ignored,
+          ...ignoredOnly(folders, files.paths, files.folders, files.externalSymlinks),
+        ]),
         unread: new Set(files.ignoredFolders),
       }
     : { folders, ignored: NO_PATHS, unread: NO_PATHS }
@@ -195,7 +213,7 @@ async function readFolder(projectPath: string, folder: string): Promise<void> {
   if (read.status === 'failed') {
     toast(i18n.t('files:tree.readFailed', { name, message: read.error }))
   } else if (read.status === 'read' && read.truncated) {
-    const count = read.files.length + read.folders.length
+    const count = folderEntryCount(read)
     toast(i18n.t('files:tree.readTruncated', { name, count }))
   }
 }
@@ -205,7 +223,7 @@ function draftAt(rows: readonly TreeRow[], parent: number, depth: number, file: 
   let at = parent + 1
   if (!file) return at
   while (at < rows.length && rows[at]!.depth >= depth) {
-    if (rows[at]!.depth === depth && !rows[at]!.folder) return at
+    if (rows[at]!.depth === depth && !rows[at]!.folder && !rows[at]!.externalSymlink) return at
     at++
   }
   return at
@@ -290,7 +308,9 @@ export function FileTree({
       folders: [],
       ignored: [],
       ignoredFolders: [],
+      externalSymlinks: [],
       known: new Set(kept),
+      knownFolders: collectKnownFolders(kept),
     }
   }, [files, onlyPaths])
   const base = treeIndex(effectiveFiles, hideIgnored)
@@ -298,13 +318,26 @@ export function FileTree({
   const index = withOpened(base, reads)
   const isFolder = (path: string) => index.has(path)
   const dimmed = (path: string) => base.ignored.has(path) || insideAny(path, base.unread)
+  const visibleExternalSymlinks = useMemo(
+    () =>
+      collectVisibleExternalSymlinks({
+        externalSymlinks: effectiveFiles.externalSymlinks,
+        ignoredFolders: effectiveFiles.ignoredFolders,
+        hideIgnored,
+        folderReads: reads,
+      }),
+    [effectiveFiles.externalSymlinks, effectiveFiles.ignoredFolders, hideIgnored, reads],
+  )
+  const [externalNoticeOpen, setExternalNoticeOpen] = useState(false)
   const [expanded, setExpanded] = useState(() => columnOf(columnKey).expanded)
   const [selected, setSelected] = useState(() => columnOf(columnKey).selected)
   const [anchor, setAnchor] = useState(() => columnOf(columnKey).anchor)
   // A file opened from the conversation shows in the tree, its folders opened, and chosen.
   const [revealed, setRevealed] = useState(() => columnOf(columnKey).revealed)
+  const [scrollFolder, setScrollFolder] = useState<string | null>(null)
   if (openPath !== revealed) {
     setRevealed(openPath)
+    setScrollFolder(null)
     // An agent's own file, by its absolute path, is in no folder of the tree.
     if (openPath && !/^(?:\/|[a-z]:[\\/])/i.test(openPath)) {
       setExpanded(new Set([...expanded, ...foldersAbove(openPath)]))
@@ -312,10 +345,21 @@ export function FileTree({
       setAnchor(openPath)
     }
   }
+  // 响应文件夹定位请求：展开祖先目录与目标目录本身，高亮选中并滚动到该行。
+  const revealRequest = useFilesStore((s) => s.revealedFolder[panel])
+  const [treeRevealSeq, setTreeRevealSeq] = useState(() => columnOf(columnKey).treeRevealSeq)
+  if (revealRequest && revealRequest.root === projectPath && revealRequest.seq > treeRevealSeq) {
+    setTreeRevealSeq(revealRequest.seq)
+    setExpanded(new Set([...expanded, ...foldersAbove(revealRequest.path), revealRequest.path]))
+    setSelected(new Set([revealRequest.path]))
+    setAnchor(revealRequest.path)
+    setScrollFolder(revealRequest.path)
+  }
   const [collapseSeen, setCollapseSeen] = useState(collapsed)
   if (collapsed !== collapseSeen) {
     setCollapseSeen(collapsed)
     setExpanded(NO_PATHS)
+    setScrollFolder(null)
   }
   // A new name is typed inside its folder, which opens for it.
   const [editSeen, setEditSeen] = useState(edit)
@@ -327,8 +371,8 @@ export function FileTree({
   }
   const [initialScroll] = useState(() => columnOf(columnKey).scroll)
   useEffect(
-    () => saveColumn(columnKey, { expanded, revealed, selected, anchor }),
-    [columnKey, expanded, revealed, selected, anchor],
+    () => saveColumn(columnKey, { expanded, revealed, treeRevealSeq, selected, anchor }),
+    [columnKey, expanded, revealed, treeRevealSeq, selected, anchor],
   )
   // An ignored folder is read when it shows open, its folders above it open too.
   const toRead = [...expanded].filter(
@@ -357,6 +401,8 @@ export function FileTree({
   const adding = edit?.kind === 'new' ? edit : null
   const rows = withDraft(treeRows(index, expanded), adding)
   const openIndex = openPath ? rows.findIndex((r) => r.path === openPath) : -1
+  const scrollFolderIndex =
+    scrollFolder === null ? -1 : rows.findIndex((r) => r.path === scrollFolder)
 
   // The row to focus once the list shows it, after a name was typed or files moved.
   const box = useRef<HTMLDivElement>(null)
@@ -400,10 +446,13 @@ export function FileTree({
     const to = rows.findIndex((row) => row.path === path)
     if (from < 0 || to < 0) return [path]
     const [low, high] = from <= to ? [from, to] : [to, from]
-    return rows.slice(low, high + 1).flatMap((row) => (row.draft ? [] : [row.path]))
+    return rows
+      .slice(low, high + 1)
+      .flatMap((row) => (row.draft || row.externalSymlink ? [] : [row.path]))
   }
 
   const onRowClick = (row: Line, event: MouseEvent) => {
+    setScrollFolder(null)
     if (isMod(event)) {
       const next = new Set(selected)
       if (next.has(row.path)) next.delete(row.path)
@@ -427,6 +476,10 @@ export function FileTree({
     const move = moving.current
     moving.current = null
     if (!move || row.draft) return
+    if (row.externalSymlink) {
+      if (!move.shift) setSelected(NO_PATHS)
+      return
+    }
     if (move.shift) setSelected(new Set(rangeTo(row.path)))
     else choose([row.path])
   }
@@ -591,10 +644,12 @@ export function FileTree({
     const own = edit?.kind === 'rename' ? edit.path : null
     // Only a change of case names the row itself, which the host renames.
     if (own !== null && target.path.toLowerCase() === own.toLowerCase()) return null
+    const parentEntry = index.get(folderOf(target.path))
     const taken =
       files.known.has(target.path) ||
       index.has(target.path) ||
-      !!index.get(folderOf(target.path))?.files.includes(target.path)
+      !!parentEntry?.files.includes(target.path) ||
+      !!parentEntry?.externalSymlinks?.includes(target.path)
     if (taken) {
       return t('tree.nameTaken', { name: nameOf(target.path) })
     }
@@ -636,7 +691,7 @@ export function FileTree({
     if (plainMod && event.code === 'KeyA') {
       return run(() =>
         choose(
-          rows.flatMap((row) => (row.draft ? [] : [row.path])),
+          rows.flatMap((row) => (row.draft || row.externalSymlink ? [] : [row.path])),
           anchor,
         ),
       )
@@ -758,6 +813,9 @@ export function FileTree({
   const menuFolder = folderFor(menuPath, menuPath !== null && isFolder(menuPath))
   // An HTML file of the session's folder, whose page the menu offers to preview.
   const menuFile = menuTargets.length === 1 ? menuTargets[0]! : null
+  const menuSingleFile = menuFile !== null && !isFolder(menuFile) ? menuFile : null
+  const canRemoteDownload = canDownloadFromProject(projectPath)
+  const canRemoteUpload = canUploadToRemoteProject(projectPath)
   const menuPage =
     previews && menuFile !== null && !isFolder(menuFile) && isHtmlFile(menuFile) ? menuFile : null
   const shortcut = (keys: string) => (
@@ -795,7 +853,15 @@ export function FileTree({
           ) : (
             <VirtualRows
               count={rows.length}
-              scrollTo={focusIndex >= 0 ? focusIndex : openIndex < 0 ? null : openIndex}
+              scrollTo={
+                focusIndex >= 0
+                  ? focusIndex
+                  : scrollFolderIndex >= 0
+                    ? scrollFolderIndex
+                    : openIndex < 0
+                      ? null
+                      : openIndex
+              }
               className="kp-tree__rows"
               initialScroll={initialScroll}
               onScrollTop={(scroll) => {
@@ -824,6 +890,23 @@ export function FileTree({
                       }
                       problem={nameProblem}
                       onFinish={(typed) => void finishEdit(typed)}
+                    />
+                  )
+                }
+                if (row.externalSymlink) {
+                  return (
+                    <ExternalSymlinkRow
+                      key={`ext:${row.path}`}
+                      path={row.path}
+                      depth={row.depth}
+                      tabIndex={tabIndex}
+                      ignored={dimmed(row.path)}
+                      onSelect={() => {
+                        hover.clear()
+                        setSelected(NO_PATHS)
+                        setExternalNoticeOpen(true)
+                      }}
+                      onFocus={() => onRowFocus(row)}
                     />
                   )
                 }
@@ -878,6 +961,11 @@ export function FileTree({
               }}
             </VirtualRows>
           )}
+          <ExternalSymlinkNotice
+            paths={visibleExternalSymlinks}
+            open={externalNoticeOpen}
+            onOpenChange={setExternalNoticeOpen}
+          />
         </ContextMenuTrigger>
         {/* The menu leaves the focus alone for what takes it once it closes. */}
         <ContextMenuContent className="min-w-56" finalFocus={() => !keepsFocus.current}>
@@ -916,6 +1004,24 @@ export function FileTree({
             >
               <PaneIcon icon={FileUploadIcon} size={16} />
               {t('upload.choose')}
+            </ContextMenuItem>
+          )}
+          {canRemoteUpload && (
+            <ContextMenuItem onClick={() => void uploadProjectFiles(projectPath, menuFolder)}>
+              <PaneIcon icon={FileUploadIcon} size={16} />
+              {t('upload.choose')}
+            </ContextMenuItem>
+          )}
+          {canRemoteDownload && menuTargets.length > 0 && (
+            <ContextMenuItem
+              onClick={() =>
+                menuSingleFile !== null
+                  ? void downloadProjectFile(projectPath, menuSingleFile)
+                  : void downloadProjectArchive(projectPath, menuTargets)
+              }
+            >
+              <PaneIcon icon={Download01Icon} size={16} />
+              {menuSingleFile !== null ? t('transfer.download') : t('transfer.downloadZip')}
             </ContextMenuItem>
           )}
           <ContextMenuSeparator />

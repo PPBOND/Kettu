@@ -1,6 +1,5 @@
-// The session tools (SESSION_TOOLS) for ordinary sessions and a Bot's main chat: start and work
-// with sessions in this project, another local project or a paired host, within a depth of one
-// and the concurrent and daily limits.
+// 普通会话与 Bot 主对话可用的会话工具（SESSION_TOOLS）：在最大深度为 1、受并发数与未归档子会话数限制的前提下，
+// 启动并协作本机项目、其他项目或已配对主机上的会话。
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type {
@@ -29,9 +28,16 @@ import type {
   HostBridgeTarget,
   RemoteAgentCatalogEntry,
   RemoteHistoryTurn,
+  RemoteToolMarkReadResult,
+  RemoteToolUnarchiveResult,
 } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
-import { DEFAULT_UNARCHIVED_CHILD_LIMIT, type StartedSessionLimits } from '@shared/started-sessions'
+import {
+  autoArchiveRefusalMessage,
+  checkAutoArchivePolicy,
+  type AutoArchiveSettings,
+} from '@shared/session-auto-archive'
+import type { StartedSessionLimits } from '@shared/started-sessions'
 import {
   isAgentId,
   type AgentId,
@@ -42,9 +48,10 @@ import {
   type StopReason,
 } from '@shared/thread'
 import { folded, type Caller } from './artifacts/tools'
-import { formatHistoryTurn, historyPage, HISTORY_TOOL, type RenderedTurn } from './carried-context'
+import { formatHistoryTurn, HISTORY_TOOL, type HistoryPage } from './carried-context'
 import { allowsBypassPermissions as allowsClaudeBypass } from './claude/config'
 import { HostError } from './errors'
+import { samePath } from './paths'
 import type { SessionDispatcher } from './session-dispatcher'
 import {
   matchServiceTier,
@@ -108,6 +115,10 @@ export interface ToolSession {
   title: string | null
   agentId: AgentId
   status: SessionStatus
+  /** 会话失败或工作树被删除时的具体错误原因。 */
+  error?: string | null
+  /** 会话关联的工作树及分支已被删除，无法继续在原工作树执行。 */
+  worktreeGone?: boolean
   updatedAt: number
   createdAt: number
   parentId: string | null
@@ -134,7 +145,13 @@ export interface BotDispatchBridgeResult {
   status: string
   targetHostName: string
   projectName: string
+  /** Resolved working directory of the dispatched Bot work session (including Bot workspace). */
+  projectPath?: string
+  /** True when the Bot work session runs in the Bot's own workspace rather than a project. */
+  workspace?: boolean
   branch: string | null
+  /** Whether Kettu scheduled/started this Bot work session in an isolated git worktree. */
+  worktree?: boolean
   error: string | null
   /** The earlier work it waits for while queued. */
   waitsFor?: string | null
@@ -149,8 +166,8 @@ export interface SessionToolsDeps {
   listAll?(): ToolSession[]
   /** The latest agent message, whole, from memory or the stored thread. */
   lastReply(sessionId: string): Promise<string | null>
-  /** The session's turns, numbered from its first, as the history tool reads them. */
-  history(sessionId: string): Promise<RenderedTurn[]>
+  /** `limit` of the session's turns ending before turn `before`, numbered from its first. */
+  history(sessionId: string, before: number | undefined, limit: number): Promise<HistoryPage>
   /** Sets the agent's title; a user's title still wins. */
   rename(sessionId: string, title: string): void
   /** What ending the session and its sub-sessions would stop, for the ones with any. */
@@ -159,6 +176,14 @@ export interface SessionToolsDeps {
   archiveAfterTurn(sessionId: string, agentName: string): void
   /** Archives a session, not working, at once; its waiting reports go too. */
   archiveNow(sessionId: string, agentName: string): Promise<void>
+  /** Whether the session (or any descendant) is currently open in a client view. */
+  isShowing?(sessionId: string): boolean
+  /** User auto-archive preferences from Settings › Conversation. */
+  autoArchiveSettings?(): AutoArchiveSettings
+  /** Restores an archived session back to the active session list (idempotent when unarchived). */
+  unarchive(sessionId: string): Promise<void>
+  /** 受控清除目标会话的未读标记（仅清未读，不清除待审批或错误状态）。 */
+  markRead(sessionId: string, options?: { deferIfRunning?: boolean }): ToolMarkReadResult
   /** Starts a local session (same-project or cross-project) with its first prompt; returns its id. */
   start(
     callerId: string,
@@ -175,6 +200,10 @@ export interface SessionToolsDeps {
       projectPath?: string | null
       /** Start in a worktree of its own. */
       worktree?: boolean
+      /** Optional Git repositories to include when creating a multi-repo worktree. */
+      repositories?: string[]
+      /** 外部 MCP 发起时的来源展示名。 */
+      externalTitle?: string
     },
   ): Promise<string>
   /**
@@ -246,6 +275,8 @@ export interface SessionToolsDeps {
   agentLabel(agentId: AgentId): string
   /** The host's agents as Settings lists them, for list_agents and the agent a start names. */
   agents(): AgentStatus[]
+  /** 宿主设置的默认 Agent（外部 MCP 未指定 agent 时用于兜底）。 */
+  defaultAgent?(): AgentId | null
   /** The roles a session can start as. */
   roles(): Promise<KettuRole[]>
   /** The role a reference names; null when none does. */
@@ -310,6 +341,14 @@ export interface SessionToolsDeps {
     targetSessionId: string,
     text: string,
   ): Promise<true | null>
+  /**
+   * 显式重新武装处于终态或已归档的 Bot 工作任务，供 `send_message` 返工使用；
+   * 返回幂等回滚句柄，供后续消息投递失败时恢复任务原状态。
+   */
+  rearmBotWork?(
+    targetHostId: string | null,
+    sessionId: string,
+  ): Promise<{ rollback(): Promise<void> } | null>
   /** Lists authorized computers, projects, and extra folders for a Bot main session. */
   botTargets?(botId: string, sessionId: string): Promise<BotHostTarget[]>
   /** Routes `start_session` from a Bot main conversation through Bot quotas, queue, and ledger. */
@@ -317,6 +356,8 @@ export interface SessionToolsDeps {
     botId: string
     hostId: string | null
     projectPath: string
+    /** True when the work runs in the Bot's own workspace rather than a sidebar project. */
+    workspace?: boolean
     title: string
     prompt: string
     agentId?: AgentId
@@ -325,6 +366,7 @@ export interface SessionToolsDeps {
     mode?: string
     serviceTier?: string
     worktree?: boolean
+    repositories?: string[]
     sourceSessionId: string
     /** The caller is a Bot work session in the Bot's own folder, not the main chat. */
     fromFolderWork?: true
@@ -357,6 +399,9 @@ export interface ToolStopResult {
   stoppedTasks: string[]
   alreadyIdle: boolean
 }
+
+/** 受控标记会话已读的返回结果。 */
+export type ToolMarkReadResult = RemoteToolMarkReadResult
 
 /** The tool's view of a status; a session waiting to sign in reads as failed, which needs the user. */
 export type ToolSessionStatus =
@@ -493,15 +538,12 @@ export function botReach(
 
 export interface StartCandidate {
   status: SessionStatus
-  createdAt: number
   startedBy: string | null
   archived?: boolean
 }
 
 export type StartLimitInfo =
-  | { kind: 'working'; limit: number }
-  | { kind: 'day'; limit: number; resetsAt: number }
-  | { kind: 'unarchived'; limit: number; count: number }
+  { kind: 'working'; limit: number } | { kind: 'unarchived'; limit: number; count: number }
 
 export interface IdleChildContextUsage {
   used: number
@@ -518,36 +560,18 @@ export interface IdleChildSummary {
   context_usage: IdleChildContextUsage | null
 }
 
-function localMidnight(now: number): number {
-  const date = new Date(now)
-  date.setHours(0, 0, 0, 0)
-  return date.getTime()
-}
-
-function nextLocalMidnight(now: number): number {
-  const date = new Date(now)
-  date.setHours(0, 0, 0, 0)
-  date.setDate(date.getDate() + 1)
-  return date.getTime()
-}
-
-/** Which limit the caller is past, if any: working, started today, or unarchived children. */
+/** Checks whether a starter exceeded optional child session limits (null means unlimited). */
 export function startLimit(
   callerId: string,
   sessions: readonly StartCandidate[],
-  now: number,
-  limits: Pick<StartedSessionLimits, 'working' | 'daily'> & { unarchived?: number },
+  limits: Pick<StartedSessionLimits, 'working'> & { unarchived?: number | null },
 ): StartLimitInfo | null {
   const started = sessions.filter((session) => session.startedBy === callerId)
-  const working = started.filter((session) => WORKING.has(session.status)).length
-  if (working >= limits.working) return { kind: 'working', limit: limits.working }
-  const dayStart = localMidnight(now)
-  const dayEnd = nextLocalMidnight(now)
-  const today = started.filter(
-    (session) => session.createdAt >= dayStart && session.createdAt < dayEnd,
-  ).length
-  if (today >= limits.daily) return { kind: 'day', limit: limits.daily, resetsAt: dayEnd }
-  if (limits.unarchived !== undefined) {
+  if (limits.working !== null) {
+    const working = started.filter((session) => WORKING.has(session.status)).length
+    if (working >= limits.working) return { kind: 'working', limit: limits.working }
+  }
+  if (limits.unarchived !== undefined && limits.unarchived !== null) {
     const unarchived = started.filter((session) => session.archived === false).length
     if (unarchived >= limits.unarchived) {
       return { kind: 'unarchived', limit: limits.unarchived, count: unarchived }
@@ -593,12 +617,19 @@ const PROJECT_FILTER: Schema = {
 const PROJECT_TARGET: Schema = {
   type: ['string', 'null'],
   maxLength: PROJECT_CHARS,
-  description: 'Project path/name from list_targets; null for scratch.',
+  description: 'Project from list_targets (omit for current/Bot space); null for scratch.',
 }
 const WORKTREE: Schema = {
   type: 'boolean',
   default: false,
-  description: 'Use isolated git worktree.',
+  description:
+    'Create new git worktree (write-capable Bot work in projects always isolates in a worktree).',
+}
+const REPOSITORIES: Schema = {
+  type: 'array',
+  items: { type: 'string', minLength: 1, maxLength: PROJECT_CHARS },
+  maxItems: 64,
+  description: 'Git repos to include in a multi-repo worktree (relative or full paths).',
 }
 const TITLE: Schema = {
   type: 'string',
@@ -710,10 +741,15 @@ function object(properties: Record<string, Schema>, required: string[] = []): Ob
 const ERROR_CODES: SessionToolErrorCode[] = ['not_found', 'not_allowed', 'busy', 'limit', 'invalid']
 
 // The message too, since the agents give the model the structured value rather than the text.
-const ERROR = object({ code: { type: 'string', enum: ERROR_CODES }, message: { type: 'string' } }, [
-  'code',
-  'message',
-])
+const ERROR = object(
+  {
+    code: { type: 'string', enum: ERROR_CODES },
+    message: { type: 'string' },
+    reason: { type: 'string' },
+    worktree_gone: { type: 'boolean' },
+  },
+  ['code', 'message'],
+)
 
 const CONTEXT_USAGE: Schema = {
   type: ['object', 'null'],
@@ -761,6 +797,8 @@ const INFO: Record<string, Schema> = {
   title: { type: 'string' },
   agent: { type: 'string' },
   status: { type: 'string', enum: [...TOOL_STATUSES] },
+  error: { type: 'string' },
+  worktree_gone: { type: 'boolean' },
   updated_at: TIME,
   parent_id: { type: ['string', 'null'] },
   started_by_you: { type: 'boolean' },
@@ -1000,6 +1038,45 @@ export const SESSION_TOOLS: Tool[] = [
     annotations: { destructiveHint: false, openWorldHint: false },
   },
   {
+    name: 'unarchive_session',
+    title: 'Unarchive session',
+    description:
+      'Restores an archived session (local or on a paired remote host) back to the active ' +
+      'session list. Idempotent when the session is already unarchived.',
+    inputSchema: object({ id: ID, host: HOST }, ['id']),
+    outputSchema: {
+      type: 'object',
+      anyOf: [
+        object({ id: ID, unarchived: { type: 'boolean' } }, ['id', 'unarchived']),
+        UNARCHIVED_LIMIT_ERROR,
+        ERROR,
+      ],
+    },
+    annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'mark_session_read',
+    title: 'Mark session read',
+    description:
+      'Clears the unread marker on a session (local or on a paired remote host), or keeps your ' +
+      'own session read when its current turn ends normally. Idempotent when already read; ' +
+      'refuses sessions waiting for user input/permission or requiring error attention.',
+    inputSchema: object({
+      id: {
+        ...ID,
+        description: 'Session id from list_sessions; omit for your own session locally.',
+      },
+      host: HOST,
+    }),
+    outputSchema: output({
+      id: ID,
+      cleared: { type: 'boolean' },
+      attention: { type: 'string', enum: ['none', 'permission', 'unread', 'error'] },
+      when: { type: 'string', enum: ['now', 'after_turn'] },
+    }),
+    annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
     name: 'start_session',
     title: 'Start session',
     description:
@@ -1010,6 +1087,7 @@ export const SESSION_TOOLS: Tool[] = [
         host: HOST,
         project: PROJECT_TARGET,
         worktree: WORKTREE,
+        repositories: REPOSITORIES,
         title: TITLE,
         agent: AGENT,
         model: MODEL,
@@ -1030,6 +1108,7 @@ export const SESSION_TOOLS: Tool[] = [
           {
             ...INFO,
             mode_lowered: { type: 'boolean' },
+            worktree_forced: { type: 'boolean' },
             held: { type: 'boolean' },
             role: { type: 'string' },
             request_id: { type: 'string' },
@@ -1041,8 +1120,9 @@ export const SESSION_TOOLS: Tool[] = [
       ],
     },
     annotations: { destructiveHint: false, openWorldHint: true },
-    // Claude Code defers MCP tools behind a search; an entry tool must be listed from the start.
-    _meta: { 'anthropic/alwaysLoad': true },
+    // 不预先加载：Claude Code 每次请求都要带上预加载工具的完整 schema，而委派只在少数回合发生。
+    // 对照实测（Sonnet、Opus 各 9 次委派请求）中，按需加载时 agent 都先搜到它再调用，委派率与
+    // 预先加载相同，没有因缺 schema 失败的调用。
   },
   {
     name: HISTORY_TOOL,
@@ -1136,6 +1216,20 @@ const LEVEL_NAMES: Record<BotGrantLevel, string> = {
   full: 'full access',
 }
 
+// retry_of 与 after 只对 Bot 派发的工作生效，其他会话传了也会被拒绝；Claude Code 每次请求都发送
+// start_session 的完整 schema，所以已知不是 Bot 的会话不再声明这两个参数，调用时照常校验。
+const BOT_ONLY_START_ARGS: ReadonlySet<string> = new Set(['retry_of', 'after'])
+
+const START_OUTSIDE_BOTS: Tool = (() => {
+  const tool = SESSION_TOOLS.find((item) => item.name === 'start_session')!
+  const properties = Object.fromEntries(
+    Object.entries(tool.inputSchema.properties ?? {}).filter(
+      ([key]) => !BOT_ONLY_START_ARGS.has(key),
+    ),
+  )
+  return { ...tool, inputSchema: { ...tool.inputSchema, properties } }
+})()
+
 /** The self-management tools a started (leaf) sub-session may use. */
 const CHILD_SESSION_TOOL_NAMES: ReadonlySet<string> = new Set([
   'get_session',
@@ -1163,6 +1257,10 @@ export function sessionToolsForRole(params: {
   // Routine runs only expose `start_session` when explicitly opted in via `allowSubsessions`.
   if (origin === 'routine' && routineAllowSubsessions !== true) {
     return SESSION_TOOLS.filter((tool) => tool.name !== 'start_session')
+  }
+  // 来源未知时（如共享目录授权或 Marketplace 页面）保留完整声明。
+  if (origin !== null && origin !== 'bot_main' && origin !== 'bot_work') {
+    return SESSION_TOOLS.map((tool) => (tool.name === 'start_session' ? START_OUTSIDE_BOTS : tool))
   }
   return SESSION_TOOLS
 }
@@ -1246,14 +1344,11 @@ function listed(items: readonly string[]): string {
   return `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`
 }
 
-function limitError(limit: Exclude<StartLimitInfo, { kind: 'unarchived' }>): SessionToolError {
+function limitError(limit: Extract<StartLimitInfo, { kind: 'working' }>): SessionToolError {
   return new SessionToolError(
     'limit',
-    limit.kind === 'working'
-      ? `You have ${limit.limit} sessions working, the most at once. ` +
-          'You can start another when one of them ends.'
-      : `You started ${limit.limit} sessions today, the most in a local day. ` +
-          'You can start another after midnight.',
+    `You have ${limit.limit} sessions working, the most at once. ` +
+      'You can start another when one of them ends.',
   )
 }
 
@@ -1336,6 +1431,35 @@ function worktreeArg(o: Args): boolean {
   if (value === undefined || value === null) return false
   if (typeof value !== 'boolean') throw invalid('worktree must be true or false.')
   return value
+}
+
+const MAX_START_REPOSITORIES = 64
+
+function repositoriesArg(o: Args): string[] | undefined {
+  const value = o.repositories
+  if (value === undefined || value === null) return undefined
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_START_REPOSITORIES) {
+    throw invalid(
+      `repositories must be a non-empty list of 1 to ${MAX_START_REPOSITORIES} repository paths or names.`,
+    )
+  }
+  const seen = new Set<string>()
+  const list: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string') {
+      throw invalid('Each entry in repositories must be a non-empty string.')
+    }
+    const trimmed = item.trim()
+    if (trimmed === '' || longer(trimmed, PROJECT_CHARS) || trimmed.includes('\0')) {
+      throw invalid(
+        `Each entry in repositories must be 1 to ${PROJECT_CHARS} characters without null bytes.`,
+      )
+    }
+    if (seen.has(trimmed)) continue
+    seen.add(trimmed)
+    list.push(trimmed)
+  }
+  return list
 }
 
 function title(o: Args): string {
@@ -1474,13 +1598,39 @@ function basenameOf(filePath: string): string {
   return sep >= 0 ? trimmed.slice(sep + 1) : trimmed
 }
 
-function mapHostError(error: unknown): never {
+function mapHostError(
+  error: unknown,
+  context?: { worktreeGone?: boolean; sessionError?: string | null },
+): never {
   if (error instanceof SessionToolError) throw error
   if (error instanceof HostError) {
-    if (error.code === 'not_found') throw new SessionToolError('not_found', error.message)
-    if (error.code === 'invalid_params') throw new SessionToolError('invalid', error.message)
-    if (error.code === 'conflict') throw new SessionToolError('busy', error.message)
-    throw new SessionToolError('not_allowed', error.message)
+    const data =
+      error.data !== null && typeof error.data === 'object'
+        ? (error.data as Record<string, unknown>)
+        : null
+    const worktreeGone = data?.worktreeGone === true || context?.worktreeGone === true
+    const dataError =
+      typeof data?.error === 'string' && data.error.trim() !== '' ? data.error : null
+    const fallbackError =
+      context?.sessionError && context.sessionError.trim() !== ''
+        ? context.sessionError.trim()
+        : null
+    const extraError = dataError ?? fallbackError
+    const message =
+      extraError && !error.message.includes(extraError)
+        ? `${error.message}: ${extraError}`
+        : error.message
+    const details: Record<string, unknown> = {
+      ...(extraError ? { reason: extraError } : {}),
+      ...(worktreeGone ? { worktree_gone: true } : {}),
+    }
+    const extra = Object.keys(details).length > 0 ? details : undefined
+    if (error.code === 'not_found') throw new SessionToolError('not_found', message, extra)
+    if (error.code === 'invalid_params') throw new SessionToolError('invalid', message, extra)
+    if (error.code === 'conflict' || error.code === 'busy') {
+      throw new SessionToolError('busy', message, extra)
+    }
+    throw new SessionToolError('not_allowed', message, extra)
   }
   throw error
 }
@@ -1553,6 +1703,8 @@ function infoOf(
     title: titleOf(session),
     agent: session.agentId,
     status: toolStatus(session.status),
+    ...(session.error ? { error: session.error } : {}),
+    ...(session.worktreeGone ? { worktree_gone: true } : {}),
     updated_at: iso(session.updatedAt),
     parent_id: session.parentId,
     started_by_you: session.startedBy === callerId,
@@ -1572,11 +1724,24 @@ function summaryToToolSession(
   startedByCaller: boolean,
   callerId: string,
 ): ToolSession {
+  const worktreeGone = summary.worktree?.state === 'gone'
+  const turnError =
+    summary.lastTurn?.reason === 'failed' || summary.lastTurn?.reason === 'limit'
+      ? (summary.lastTurn.error ?? null)
+      : null
+  const error =
+    summary.error ??
+    turnError ??
+    (worktreeGone
+      ? "This session's worktree and its branch were removed, so it can't continue."
+      : null)
   return {
     id: summary.id,
     title: summary.title,
     agentId: summary.agentId,
     status: summary.status,
+    ...(error ? { error } : {}),
+    ...(worktreeGone ? { worktreeGone: true } : {}),
     updatedAt: summary.updatedAt,
     createdAt: summary.createdAt,
     parentId: summary.parentId,
@@ -1625,6 +1790,10 @@ export class SessionTools {
         return this.rename(caller, args(input, ['title', 'id', 'host']))
       case 'archive_session':
         return this.archive(caller, args(input, ['id', 'host']))
+      case 'unarchive_session':
+        return this.unarchive(caller, args(input, ['id', 'host']))
+      case 'mark_session_read':
+        return this.markRead(caller, args(input, ['id', 'host']))
       case 'start_session':
         return this.start(
           caller,
@@ -1633,6 +1802,7 @@ export class SessionTools {
             'host',
             'project',
             'worktree',
+            'repositories',
             'title',
             'agent',
             'model',
@@ -1686,8 +1856,42 @@ export class SessionTools {
     return resolved
   }
 
+  /** 归属标识：外部 MCP 跨连接稳定使用 `starterId`，内部会话使用自身 `sessionId`。 */
+  private ownerId(caller: Caller): string {
+    return caller.external?.starterId ?? caller.sessionId
+  }
+
+  /** 外部 MCP 严格归属校验：禁止操控（发消息/停止/改名/归档）用户已有的非外部会话。 */
+  private ensureExternalOwnership(caller: Caller, session: ToolSession, action: string): void {
+    if (!caller.external) return
+    if (session.startedBy !== caller.external.starterId) {
+      throw notAllowed(
+        `External MCP can only ${action} sessions it started, not existing user sessions. ` +
+          'Start a new session with start_session first.',
+      )
+    }
+  }
+
+  /** 外部 MCP 远端会话严格归属校验：仅允许操控外部 MCP 自己发起的远端会话。 */
+  private ensureExternalRemoteOwnership(
+    caller: Caller,
+    hostId: string,
+    targetId: string,
+    action: string,
+  ): void {
+    if (!caller.external) return
+    if (!this.deps.dispatcher?.isRemoteStartedBy(caller.external.starterId, hostId, targetId)) {
+      throw notAllowed(
+        `External MCP can only ${action} remote sessions it started, not existing user sessions.`,
+      )
+    }
+  }
+
   /** Finds a local target session in any project, not only the caller's. */
   private localTarget(caller: Caller, sessionId: string | undefined): ToolSession {
+    if (sessionId === undefined && caller.external) {
+      throw invalid('id is required when calling from external MCP.')
+    }
     const id = sessionId ?? caller.sessionId
     const session = this.deps.info(id)
     if (!session) throw notFound(id)
@@ -1773,7 +1977,7 @@ export class SessionTools {
     }
     if (action === 'manage') {
       throw notAllowed(
-        "A Bot can read the user's sessions and send them messages, but cannot stop, archive or rename them.",
+        "A Bot can read the user's sessions and send them messages, but cannot stop, archive, unarchive or rename them.",
       )
     }
     const level = this.botLevelFor(caller, session, remoteHost)
@@ -1860,7 +2064,10 @@ export class SessionTools {
           `  agents: ${agents}`
         )
       })
-      return result(lines.join('\n') || '(none)', { targets: structured })
+      const workspaceHint =
+        "For non-project tasks (e.g. SSH/server/Docker ops or general work), omit project (or pass project: null) on this computer to run in this Bot's own workspace instead of picking an unrelated project."
+      const textOut = lines.length > 0 ? `${lines.join('\n')}\n\n${workspaceHint}` : workspaceHint
+      return result(textOut, { targets: structured })
     }
 
     let targets: HostBridgeTarget[]
@@ -2296,6 +2503,7 @@ export class SessionTools {
   }
 
   private async list(caller: Caller, o: Args): Promise<CallToolResult> {
+    const ownerId = this.ownerId(caller)
     const match = query(o)
     const archived = includeArchived(o)
     const limit =
@@ -2333,15 +2541,19 @@ export class SessionTools {
         .map((s) =>
           summaryToToolSession(
             s,
-            this.deps.dispatcher!.isRemoteStartedBy(caller.sessionId, remoteHost.hostId!, s.id),
-            caller.sessionId,
+            this.deps.dispatcher!.isRemoteStartedBy(ownerId, remoteHost.hostId!, s.id),
+            ownerId,
           ),
         )
       showProject = !resolvedProject
       remoteMeta = { hostId: remoteHost.hostId, hostName: remoteHost.name }
       const botId = this.callerBot(caller)
       if (botId) source = source.filter((s) => this.listedForBot(caller, botId, s, remoteHost))
-    } else if (projectFilter === '*' || projectFilter?.toLowerCase() === 'all') {
+    } else if (
+      projectFilter === '*' ||
+      projectFilter?.toLowerCase() === 'all' ||
+      (projectFilter === undefined && caller.external !== undefined && caller.project === '')
+    ) {
       source = this.deps.listAll ? this.deps.listAll() : this.deps.list(caller.project)
       showProject = true
     } else if (projectFilter !== undefined) {
@@ -2371,7 +2583,7 @@ export class SessionTools {
       match === '' ? all : all.filter((session) => folded(titleOf(session)).includes(match))
     const listed = matching.slice(0, limit)
     const sessions = listed.map((session) =>
-      infoOf(session, caller.sessionId, undefined, undefined, undefined, remoteMeta),
+      infoOf(session, ownerId, undefined, undefined, undefined, remoteMeta),
     )
     const scopeSuffix = remoteMeta
       ? ` on "${remoteMeta.hostName}"`
@@ -2391,7 +2603,7 @@ export class SessionTools {
         ? header
         : `${header}\n${listed
             .map((session) =>
-              sessionLine(session, caller.sessionId, {
+              sessionLine(session, ownerId, {
                 ...(remoteMeta ? { hostName: remoteMeta.hostName } : {}),
                 showProject,
               }),
@@ -2401,6 +2613,7 @@ export class SessionTools {
   }
 
   private async get(caller: Caller, o: Args): Promise<CallToolResult> {
+    const ownerId = this.ownerId(caller)
     const replyOffset =
       o.reply_offset === undefined || o.reply_offset === null
         ? 0
@@ -2427,8 +2640,8 @@ export class SessionTools {
       }
       session = summaryToToolSession(
         inspected.summary,
-        this.deps.dispatcher!.isRemoteStartedBy(caller.sessionId, remoteHost.hostId, targetId),
-        caller.sessionId,
+        this.deps.dispatcher!.isRemoteStartedBy(ownerId, remoteHost.hostId, targetId),
+        ownerId,
       )
       whole = inspected.lastReply
       current = inspected.mode
@@ -2450,10 +2663,16 @@ export class SessionTools {
     const slice = whole === null ? null : sliceReply(whole, replyOffset, replyLimit)
     const cut = slice !== null && slice.nextOffset !== null
     const hostSuffix = remoteMeta ? `, host: ${remoteMeta.hostName}` : ''
+    const errorSuffix = session.error ? ` Failure reason: ${session.error}` : ''
+    const worktreeSuffix =
+      session.worktreeGone && !session.error?.toLowerCase().includes('worktree')
+        ? ' Worktree and branch were removed.'
+        : ''
     const header =
       `${titleOf(session)} (id: ${session.id}, agent: ${session.agentId}${hostSuffix}), ` +
       `${toolStatus(session.status)}${session.archived ? ', archived' : ''}` +
-      `${modeText(current)}${choicesText(choices)}, updated ${iso(session.updatedAt)}.`
+      `${modeText(current)}${choicesText(choices)}, updated ${iso(session.updatedAt)}.` +
+      `${errorSuffix}${worktreeSuffix}`
     let text = header
     if (slice !== null) {
       if (slice.text === '') {
@@ -2478,7 +2697,7 @@ export class SessionTools {
     return result(text, {
       ...infoOf(
         session,
-        caller.sessionId,
+        ownerId,
         slice && slice.text !== '' ? slice.text : null,
         current,
         choices,
@@ -2496,11 +2715,13 @@ export class SessionTools {
   }
 
   private async rename(caller: Caller, o: Args): Promise<CallToolResult> {
+    const ownerId = this.ownerId(caller)
     const value = title(o)
     const remoteHost = await this.resolveRemoteHost(hostArg(o))
     const botId = this.callerBot(caller)
     if (remoteHost && remoteHost.hostId) {
       const targetId = id(o, true)!
+      this.ensureExternalRemoteOwnership(caller, remoteHost.hostId, targetId, 'rename')
       if (botId) {
         const { session } = await this.inspectForBot(remoteHost, targetId, caller)
         await this.guardBot(caller, botId, session, remoteHost, 'manage')
@@ -2513,12 +2734,12 @@ export class SessionTools {
         )
         const updated = summaryToToolSession(
           inspected.summary,
-          this.deps.dispatcher!.isRemoteStartedBy(caller.sessionId, remoteHost.hostId, targetId),
-          caller.sessionId,
+          this.deps.dispatcher!.isRemoteStartedBy(ownerId, remoteHost.hostId, targetId),
+          ownerId,
         )
         return result(
           `Renamed session ${updated.id} on "${remoteHost.name}" to "${value}".`,
-          infoOf(updated, caller.sessionId, undefined, undefined, undefined, {
+          infoOf(updated, ownerId, undefined, undefined, undefined, {
             hostId: remoteHost.hostId,
             hostName: remoteHost.name,
           }),
@@ -2528,6 +2749,7 @@ export class SessionTools {
       }
     }
     const session = this.localTarget(caller, id(o))
+    this.ensureExternalOwnership(caller, session, 'rename')
     if (session.origin === 'bot_main' && session.id !== caller.sessionId) {
       throw notAllowed('You cannot rename a Bot main conversation.')
     }
@@ -2536,22 +2758,30 @@ export class SessionTools {
     }
     this.deps.rename(session.id, value)
     const updated = this.deps.info(session.id) ?? session
-    return result(`Renamed session ${updated.id} to "${value}".`, infoOf(updated, caller.sessionId))
+    return result(`Renamed session ${updated.id} to "${value}".`, infoOf(updated, ownerId))
   }
 
   private async archive(caller: Caller, o: Args): Promise<CallToolResult> {
-    const agentName = this.deps.agentName(caller.sessionId)
+    const ownerId = this.ownerId(caller)
+    const agentName = caller.external
+      ? caller.external.label
+      : this.deps.agentName(caller.sessionId)
     const remoteHost = await this.resolveRemoteHost(hostArg(o))
     const botId = this.callerBot(caller)
     if (remoteHost && remoteHost.hostId) {
       const targetId = id(o, true)!
+      this.ensureExternalRemoteOwnership(caller, remoteHost.hostId, targetId, 'archive')
       if (botId) {
         const { session } = await this.inspectForBot(remoteHost, targetId, caller)
         await this.guardBot(caller, botId, session, remoteHost, 'manage')
+        const remotePolicy = this.checkAutoArchiveAllowed(session, false)
+        if (!remotePolicy.allowed) {
+          throw notAllowed(autoArchiveRefusalMessage(remotePolicy.reason, titleOf(session)))
+        }
       }
       try {
         await this.deps.dispatcher!.archiveRemoteSession(
-          caller.sessionId,
+          ownerId,
           remoteHost.hostId,
           targetId,
           agentName,
@@ -2566,7 +2796,15 @@ export class SessionTools {
     }
 
     const session = this.localTarget(caller, id(o))
+    this.ensureExternalOwnership(caller, session, 'archive')
     if (session.id === caller.sessionId) {
+      const policy = this.checkAutoArchiveAllowed(
+        session,
+        this.deps.isShowing?.(session.id) ?? false,
+      )
+      if (!policy.allowed) {
+        throw notAllowed(autoArchiveRefusalMessage(policy.reason, titleOf(session)))
+      }
       const running = workNames(this.deps.work(session.id), session.id, true)
       if (running.length > 0) throw stillRunningHere(running)
       this.deps.archiveAfterTurn(session.id, agentName)
@@ -2582,17 +2820,264 @@ export class SessionTools {
     if (isAncestorOf(caller.sessionId, session.id, (sid) => this.deps.info(sid))) {
       throw notAllowed('You cannot archive an ancestor session.')
     }
+    const policy = this.checkAutoArchiveAllowed(session, this.deps.isShowing?.(session.id) ?? false)
+    if (!policy.allowed) {
+      throw notAllowed(autoArchiveRefusalMessage(policy.reason, titleOf(session)))
+    }
     const running = workNames(this.deps.work(session.id), session.id, false)
     if (running.length > 0) throw stillRunning(session, running)
     if (WORKING.has(session.status)) throw busy(session)
-    await this.deps.archiveNow(session.id, agentName)
+    try {
+      await this.deps.archiveNow(session.id, agentName)
+    } catch (error) {
+      mapHostError(error)
+    }
     return result(`Archived "${titleOf(session)}" (id: ${session.id}).`, {
       id: session.id,
       archived: 'now',
     })
   }
 
+  /** Evaluates auto-archive policy for `archive_session`; omitted settings stay permissive in isolated unit tests. */
+  private checkAutoArchiveAllowed(session: ToolSession, inView: boolean) {
+    const settings: AutoArchiveSettings = this.deps.autoArchiveSettings?.() ?? {
+      finishedSessions: true,
+      finishedBotWork: true,
+    }
+    return checkAutoArchivePolicy({
+      origin: session.origin,
+      parentId: session.parentId,
+      startedBy: session.startedBy,
+      inView,
+      settings,
+    })
+  }
+
+  /** 返回指定发起会话下属的本地非 subagent 子会话列表，用于未归档子会话数上限校验。 */
+  private localStartedChildren(starterId: string): ToolSession[] {
+    const keepFinishedBotWork = this.deps.autoArchiveSettings?.().finishedBotWork === false
+    return (this.deps.started?.(starterId) ?? []).filter(
+      (item) =>
+        item.startedBy === starterId &&
+        item.origin !== 'subagent' &&
+        !(keepFinishedBotWork && item.origin === 'bot_work' && !WORKING.has(item.status)),
+    )
+  }
+
+  /** 检查目标会话是否位于已归档的 Bot 主对话子树下，防止经子会话间接解除 Bot 主对话归档。 */
+  private hasArchivedBotMainAncestor(session: ToolSession): boolean {
+    let cursor: ToolSession | null = session
+    const seen = new Set<string>([session.id])
+    while (cursor.parentId && !seen.has(cursor.parentId)) {
+      seen.add(cursor.parentId)
+      const parent = this.deps.info(cursor.parentId)
+      if (!parent) break
+      if (parent.origin === 'bot_main' && parent.archived) return true
+      cursor = parent
+    }
+    return false
+  }
+
+  /** 探测已配对远端目标会话的精简视图（用于权限与归档态判断）。 */
+  private async inspectRemoteSessionInfo(
+    remoteHost: HostBridgeTarget,
+    targetId: string,
+    ownerId: string,
+  ): Promise<ToolSession> {
+    try {
+      const inspected = await this.deps.dispatcher!.inspectRemoteSession(
+        remoteHost.hostId!,
+        targetId,
+      )
+      return summaryToToolSession(
+        inspected.summary,
+        this.deps.dispatcher!.isRemoteStartedBy(ownerId, remoteHost.hostId!, targetId),
+        ownerId,
+      )
+    } catch (error) {
+      mapHostError(error)
+    }
+  }
+
+  /** 取消归档指定会话（支持本机与已配对远端主机，幂等，权限与未归档子会话上限对齐 archive_session）。 */
+  private async unarchive(caller: Caller, o: Args): Promise<CallToolResult> {
+    const ownerId = this.ownerId(caller)
+    const callerInfo = this.deps.info(caller.sessionId)
+    // 派生叶节点子会话不允许取消归档会话，仅由顶层编排会话、Bot 或外部 MCP 受控调用。
+    if (
+      callerInfo &&
+      callerInfo.startedBy !== null &&
+      callerInfo.origin !== 'bot_work' &&
+      callerInfo.origin !== 'bot_main'
+    ) {
+      throw notAllowed('A session started by another session cannot unarchive sessions.')
+    }
+    const targetId = id(o, true)!
+    const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const botId = this.callerBot(caller)
+    if (remoteHost && remoteHost.hostId) {
+      this.ensureExternalRemoteOwnership(caller, remoteHost.hostId, targetId, 'unarchive')
+      let inspectedSession: ToolSession | null = null
+      if (botId) {
+        const { session } = await this.inspectForBot(remoteHost, targetId, caller)
+        inspectedSession = session
+        if (session.origin === 'bot_main') {
+          throw notAllowed('You cannot unarchive a Bot main conversation.')
+        }
+        await this.guardBot(caller, botId, session, remoteHost, 'manage')
+      }
+      const unarchivedLimit = this.deps.limits().unarchived
+      if (
+        unarchivedLimit !== null &&
+        this.deps.dispatcher!.isRemoteStartedBy(ownerId, remoteHost.hostId, targetId)
+      ) {
+        const localStarted = this.localStartedChildren(ownerId)
+        const unarchivedCount = localStarted.filter((item) => !item.archived).length
+        if (unarchivedCount >= unarchivedLimit) {
+          const remoteSession =
+            inspectedSession ?? (await this.inspectRemoteSessionInfo(remoteHost, targetId, ownerId))
+          if (remoteSession.archived) {
+            throw await this.unarchivedLimitError(
+              localStarted,
+              {
+                kind: 'unarchived',
+                limit: unarchivedLimit,
+                count: unarchivedCount,
+              },
+              { action: 'unarchive', ownerIsSelf: true },
+            )
+          }
+        }
+      }
+      let outcome: RemoteToolUnarchiveResult
+      try {
+        outcome = await this.deps.dispatcher!.unarchiveRemoteSession(remoteHost.hostId, targetId)
+      } catch (error) {
+        mapHostError(error)
+      }
+      const message = outcome.unarchived
+        ? `Unarchived session ${targetId} on "${remoteHost.name}".`
+        : `Session ${targetId} on "${remoteHost.name}" is already unarchived.`
+      return result(message, { id: targetId, unarchived: outcome.unarchived })
+    }
+
+    const session = this.localTarget(caller, targetId)
+    this.ensureExternalOwnership(caller, session, 'unarchive')
+    if (session.origin === 'bot_main' || this.hasArchivedBotMainAncestor(session)) {
+      throw notAllowed('You cannot unarchive a Bot main conversation.')
+    }
+    if (botId) await this.guardBot(caller, botId, session, null, 'manage')
+    if (isAncestorOf(caller.sessionId, session.id, (sid) => this.deps.info(sid))) {
+      throw notAllowed('You cannot unarchive an ancestor session.')
+    }
+    if (!session.archived) {
+      return result(`"${titleOf(session)}" (id: ${session.id}) is already unarchived.`, {
+        id: session.id,
+        unarchived: false,
+      })
+    }
+    const unarchivedLimit = this.deps.limits().unarchived
+    if (unarchivedLimit !== null && session.startedBy !== null && session.origin !== 'subagent') {
+      const starterId = session.startedBy
+      const localStarted = this.localStartedChildren(starterId)
+      const unarchivedCount = localStarted.filter((item) => !item.archived).length
+      if (unarchivedCount >= unarchivedLimit) {
+        throw await this.unarchivedLimitError(
+          localStarted,
+          {
+            kind: 'unarchived',
+            limit: unarchivedLimit,
+            count: unarchivedCount,
+          },
+          { action: 'unarchive', ownerIsSelf: starterId === ownerId, parentId: starterId },
+        )
+      }
+    }
+    try {
+      await this.deps.unarchive(session.id)
+    } catch (error) {
+      mapHostError(error)
+    }
+    const updated = this.deps.info(session.id) ?? session
+    return result(`Unarchived "${titleOf(updated)}" (id: ${updated.id}).`, {
+      id: updated.id,
+      unarchived: true,
+    })
+  }
+
+  /** 受控清除目标会话的未读状态（支持本机与已配对远端主机，严禁清除待审批或报错状态）。 */
+  private async markRead(caller: Caller, o: Args): Promise<CallToolResult> {
+    const callerInfo = this.deps.info(caller.sessionId)
+    // 派生叶节点子会话不应擅自消除自身或父/兄弟会话的未读提醒，仅由编排会话或 Bot 受控调用。
+    if (
+      callerInfo &&
+      callerInfo.startedBy !== null &&
+      callerInfo.origin !== 'bot_work' &&
+      callerInfo.origin !== 'bot_main'
+    ) {
+      throw notAllowed('A session started by another session cannot mark sessions as read.')
+    }
+    const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const botId = this.callerBot(caller)
+    if (remoteHost && remoteHost.hostId) {
+      const targetId = id(o, true)!
+      this.ensureExternalRemoteOwnership(caller, remoteHost.hostId, targetId, 'mark as read')
+      if (botId) {
+        const { session } = await this.inspectForBot(remoteHost, targetId, caller)
+        await this.guardBot(caller, botId, session, remoteHost, 'manage')
+      }
+      let outcome: ToolMarkReadResult
+      try {
+        outcome = await this.deps.dispatcher!.markRemoteSessionRead(remoteHost.hostId, targetId)
+      } catch (error) {
+        mapHostError(error)
+      }
+      const text = outcome.cleared
+        ? `Marked session ${targetId} on "${remoteHost.name}" as read.`
+        : `Session ${targetId} on "${remoteHost.name}" is already read.`
+      return result(text, {
+        id: targetId,
+        cleared: outcome.cleared,
+        attention: outcome.attention,
+        when: outcome.when,
+      })
+    }
+
+    const session = this.localTarget(caller, id(o))
+    this.ensureExternalOwnership(caller, session, 'mark as read')
+    const isSelf = session.id === caller.sessionId
+    if (!isSelf) {
+      if (session.origin === 'bot_main') {
+        throw notAllowed('You cannot mark a Bot main conversation as read.')
+      }
+      if (botId) await this.guardBot(caller, botId, session, null, 'manage')
+      if (isAncestorOf(caller.sessionId, session.id, (sid) => this.deps.info(sid))) {
+        throw notAllowed('You cannot mark an ancestor session as read.')
+      }
+    }
+    let outcome: ToolMarkReadResult
+    try {
+      outcome = this.deps.markRead(session.id, { deferIfRunning: isSelf })
+    } catch (error) {
+      mapHostError(error)
+    }
+    const text =
+      outcome.when === 'after_turn'
+        ? `Session ${session.id} will stay marked as read when its turn ends, unless it fails or needs user input.`
+        : outcome.cleared
+          ? `Marked "${titleOf(session)}" (id: ${session.id}) as read.`
+          : `"${titleOf(session)}" (id: ${session.id}) is already read.`
+    return result(text, {
+      id: session.id,
+      cleared: outcome.cleared,
+      attention: outcome.attention,
+      when: outcome.when,
+    })
+  }
+
   private async start(caller: Caller, o: Args): Promise<CallToolResult> {
+    const ownerId = this.ownerId(caller)
+    const external = caller.external !== undefined
     const prompt = text(o, 'prompt')
     const value = o.title === undefined || o.title === null ? undefined : title(o)
     const asked = agent(o)
@@ -2602,18 +3087,21 @@ export class SessionTools {
       serviceTier: option(o, 'service_tier'),
     }
     const rawWantedMode = mode(o)
-    const reported = report(o)
+    // 外部 MCP 无法接收 Kettu 内部回合完成回调，始终关闭 report 并指引外部按需查询。
+    const reported = external ? false : report(o)
     const named = roleRef(o)
     const projectParam = projectTargetArg(o)
+    const explicitWorktreeFalse = o.worktree === false
+    const repositories = repositoriesArg(o)
     const useWorktree = worktreeArg(o)
     const retryOf = retryOfArg(o)
     const after = afterArg(o)
 
-    const callerInfo = this.deps.info(caller.sessionId)
-    if (!callerInfo) throw notFound(caller.sessionId)
+    const callerInfo = external ? null : this.deps.info(caller.sessionId)
+    if (!external && !callerInfo) throw notFound(caller.sessionId)
 
     // Routines must explicitly enable `allowSubsessions` before calling `start_session`.
-    if (callerInfo.origin === 'routine' && callerInfo.routineAllowSubsessions !== true) {
+    if (callerInfo?.origin === 'routine' && callerInfo.routineAllowSubsessions !== true) {
       throw new SessionToolError(
         'not_allowed',
         'This Routine is not allowed to start sub-sessions. Enable "Allow sub-sessions" in the Routine settings first.',
@@ -2621,11 +3109,11 @@ export class SessionTools {
     }
 
     const botMainId =
-      callerInfo.origin === 'bot_main' && this.deps.botDispatch && this.deps.botIdOfSession
+      callerInfo?.origin === 'bot_main' && this.deps.botDispatch && this.deps.botIdOfSession
         ? this.deps.botIdOfSession(caller.sessionId)
         : null
     const botFolderId =
-      callerInfo.origin === 'bot_work' &&
+      callerInfo?.origin === 'bot_work' &&
       this.deps.botDispatch &&
       this.deps.botIdOfSession &&
       this.deps.botFolderWork?.(caller.sessionId) === true
@@ -2636,11 +3124,14 @@ export class SessionTools {
       botMainId === null && botFolderId === null,
     )
     // Work in the Bot's own folder goes to a project through the same path as the main chat.
+    const hasExplicitProject = typeof projectParam === 'string' && projectParam.trim() !== ''
     const botDispatchId =
       botMainId ??
-      (botFolderId !== null && (remoteHost !== null || typeof projectParam === 'string')
-        ? botFolderId
-        : null)
+      (botFolderId !== null && (remoteHost !== null || hasExplicitProject) ? botFolderId : null)
+
+    if (repositories && explicitWorktreeFalse) {
+      throw new SessionToolError('invalid', 'repositories cannot be combined with worktree: false.')
+    }
 
     // Bot main conversations share `start_session`, routing through Bot quotas, offline queue, and ledger.
     if (botDispatchId && this.deps.botDispatch) {
@@ -2656,6 +3147,8 @@ export class SessionTools {
         mode: rawWantedMode,
         serviceTier: pick.serviceTier,
         worktree: useWorktree,
+        explicitWorktreeFalse,
+        ...(repositories ? { repositories } : {}),
         ...(retryOf ? { retryOf } : {}),
         ...(after ? { after } : {}),
       })
@@ -2666,35 +3159,31 @@ export class SessionTools {
     if (after) {
       throw new SessionToolError('invalid', 'after applies only to work a Bot starts.')
     }
+    const effectiveWorktree = useWorktree || repositories !== undefined
 
     // A started session may not start another, which rules out loops across hosts; a Bot work
     // session may start only a local sub-session in its own project.
-    if (callerInfo.origin === 'bot_work') {
+    if (callerInfo?.origin === 'bot_work') {
       if (remoteHost !== null || projectParam !== undefined) {
         throw new SessionToolError(
           'not_allowed',
           "A Bot work session in a project may only start a local sub-session inside that project; only work in the Bot's own folder may start work in another project or computer.",
         )
       }
-    } else if (callerInfo.startedBy !== null) {
+    } else if (callerInfo && callerInfo.startedBy !== null) {
       throw new SessionToolError(
         'not_allowed',
         'A session started by another session cannot start sessions (max depth is 1). Only a top-level user session can.',
       )
     }
 
-    // Enforce concurrency, daily, and per-parent unarchived child limits.
-    const localStarted = this.deps
-      .started(caller.sessionId)
-      .filter((session) => session.startedBy === caller.sessionId && session.origin !== 'subagent')
+    // Check optional working concurrency and unarchived child limits.
+    const localStarted = this.localStartedChildren(ownerId)
     const candidates: StartCandidate[] = [
       ...localStarted,
-      ...(this.deps.dispatcher?.remoteStartedCandidates(caller.sessionId) ?? []),
+      ...(this.deps.dispatcher?.remoteStartedCandidates(ownerId) ?? []),
     ]
-    const limit = startLimit(caller.sessionId, candidates, this.now(), {
-      ...this.deps.limits(),
-      unarchived: DEFAULT_UNARCHIVED_CHILD_LIMIT,
-    })
+    const limit = startLimit(ownerId, candidates, this.deps.limits())
     if (limit) {
       if (limit.kind === 'unarchived') {
         throw await this.unarchivedLimitError(localStarted, limit)
@@ -2711,7 +3200,8 @@ export class SessionTools {
         pick,
         rawWantedMode,
         roleRef: named,
-        worktree: useWorktree,
+        worktree: effectiveWorktree,
+        ...(repositories ? { repositories } : {}),
         report: reported,
       })
     }
@@ -2733,6 +3223,16 @@ export class SessionTools {
       } else {
         targetProjectPath = projectParam
       }
+    } else if (external) {
+      if (caller.project !== '') {
+        targetProjectPath = caller.project
+      } else {
+        throw invalid(
+          'project is required when calling start_session from external MCP without a project ' +
+            'directory. Pass a registered project path or name from list_targets, or null for a ' +
+            'no-project scratch session.',
+        )
+      }
     }
 
     const role = named === undefined ? null : await this.deps.role(named)
@@ -2751,17 +3251,36 @@ export class SessionTools {
     if (asked === undefined && wantedAgent !== undefined) {
       if (suggested) {
         agentId = suggested.id
-        if (suggested.id !== callerInfo.agentId) set.push(`the agent ${suggested.name}`)
+        if (suggested.id !== callerInfo?.agentId) set.push(`the agent ${suggested.name}`)
       } else {
         left.push(`the agent ${wantedAgent}`)
       }
     }
-    if (agentId !== undefined && agentId !== callerInfo.agentId) this.checkAgent(agentId)
-    const target = agentId ?? callerInfo.agentId
+    if (agentId !== undefined && agentId !== callerInfo?.agentId) this.checkAgent(agentId)
+    let target = agentId ?? callerInfo?.agentId
+    if (!target) {
+      const configuredDefault = this.deps.defaultAgent?.()
+      const defaultUsable = configuredDefault ? this.startableAgent(configuredDefault) : null
+      const fallback =
+        defaultUsable ??
+        this.deps.agents().find((status) => toolAgentStatus(status) === 'ready') ??
+        this.deps.agents().find((status) => {
+          const state = toolAgentStatus(status)
+          return state !== null && state !== 'not_installed'
+        })
+      if (!fallback) {
+        throw new SessionToolError(
+          'not_allowed',
+          'No installed agent is available on this computer. Call list_agents to inspect agents.',
+        )
+      }
+      target = fallback.id
+      agentId = target
+    }
     const resolvedWanted =
       rawWantedMode === undefined ? undefined : await this.resolveWantedMode(target, rawWantedMode)
     const wanted = resolvedWanted?.kind === 'ranked' ? resolvedWanted.mode : undefined
-    const carried = this.deps.carried(caller.sessionId, target)
+    const carried = external ? {} : this.deps.carried(caller.sessionId, target)
     const fits = role !== null && (wantedAgent === undefined || suggested?.id === target)
     const wished = fits ? await this.wishedPick(target, role.suggests, pick) : null
     let options: Record<string, string | boolean>
@@ -2784,19 +3303,21 @@ export class SessionTools {
 
     let started: string
     try {
-      started = await this.deps.start(caller.sessionId, {
+      started = await this.deps.start(ownerId, {
         prompt,
         ...(value === undefined ? {} : { title: value }),
         ...(agentId === undefined ? {} : { agentId }),
         ...(wanted === undefined ? {} : { mode: wanted }),
         ...(role ? { role: role.ref } : {}),
         ...(targetProjectPath === undefined ? {} : { projectPath: targetProjectPath }),
-        ...(useWorktree ? { worktree: true } : {}),
+        ...(effectiveWorktree ? { worktree: true } : {}),
+        ...(repositories ? { repositories } : {}),
+        ...(caller.external ? { externalTitle: caller.external.label } : {}),
         options,
         report: reported,
       })
     } catch (error) {
-      if (role && error instanceof HostError && error.code === 'invalid_params') {
+      if (error instanceof HostError && error.code === 'invalid_params') {
         throw new SessionToolError('invalid', error.message)
       }
       throw error
@@ -2820,9 +3341,11 @@ export class SessionTools {
         (held
           ? ' Kettu could not set every value it starts with, so its first message waits for ' +
             'the user in that session, and no report comes until they send it.'
-          : ''),
+          : external
+            ? ' Use get_session or read_session_history to check progress and read the reply.'
+            : ''),
       {
-        ...infoOf(session, caller.sessionId, undefined, current, choices),
+        ...infoOf(session, ownerId, undefined, current, choices),
         ...(lowered ? { mode_lowered: true } : {}),
         ...(held ? { held: true } : {}),
         ...(role ? { role: role.title } : {}),
@@ -2834,7 +3357,14 @@ export class SessionTools {
   private async unarchivedLimitError(
     localStarted: readonly ToolSession[],
     limit: Extract<StartLimitInfo, { kind: 'unarchived' }>,
+    options?: { action?: 'start' | 'unarchive'; ownerIsSelf?: boolean; parentId?: string },
   ): Promise<SessionToolError> {
+    const action = options?.action ?? 'start'
+    const ownerIsSelf = options?.ownerIsSelf ?? true
+    const callAgain = action === 'unarchive' ? 'unarchive_session' : 'start_session'
+    const subject = ownerIsSelf
+      ? 'You already have'
+      : `Parent session ${options?.parentId ?? ''} already has`
     const idleAll = localStarted
       .filter((session) => !session.archived && !WORKING.has(session.status))
       .sort(
@@ -2857,15 +3387,15 @@ export class SessionTools {
     }))
     const message =
       idleChildren.length === 0
-        ? `You already have ${count(limit.count, 'unarchived child session', 'unarchived child sessions')} ` +
+        ? `${subject} ${count(limit.count, 'unarchived child session', 'unarchived child sessions')} ` +
           `(limit: ${limit.limit} per parent session), and all of them are currently working. ` +
           'Wait for one to finish (or stop one with stop_session), then reuse it with send_message ' +
-          'or archive it with archive_session before calling start_session again.'
+          `or archive it with archive_session before calling ${callAgain} again.`
         : [
-            `You already have ${count(limit.count, 'unarchived child session', 'unarchived child sessions')} ` +
+            `${subject} ${count(limit.count, 'unarchived child session', 'unarchived child sessions')} ` +
               `(limit: ${limit.limit} per parent session). ` +
               'Reuse an idle child with send_message (same task, same agent/config, manageable context) ' +
-              'or archive finished children with archive_session before calling start_session again ' +
+              `or archive finished children with archive_session before calling ${callAgain} again ` +
               '(independent task, fresh review perspective, heavy/drifted context, or different model/worktree).',
             '',
             'Idle child sessions (newest first):',
@@ -2898,6 +3428,8 @@ export class SessionTools {
       mode?: string
       serviceTier?: string
       worktree: boolean
+      explicitWorktreeFalse: boolean
+      repositories?: string[]
       fromFolderWork?: true
       retryOf?: string
       after?: string
@@ -2912,11 +3444,25 @@ export class SessionTools {
     } else {
       throw new SessionToolError('not_allowed', 'Target discovery is unavailable.')
     }
-    let projectPath: string
+    let projectPath = ''
+    let dispatchWorkspace = false
     let matchedExtraFolder: string | null = null
     let hostEntry: BotHostTarget | undefined
     const cleanParam = typeof params.projectParam === 'string' ? params.projectParam.trim() : ''
-    if (cleanParam !== '' && this.deps.botTargets) {
+    if (cleanParam === '') {
+      if (targetHost.hostId !== null) {
+        // Never silently fall back to the first/only project on a paired remote computer.
+        throw new SessionToolError(
+          'invalid',
+          `Specify an authorized project or extra folder path/name when targeting remote computer "${targetHost.name}". ` +
+            "For non-project work that belongs to no project, omit host and omit project (or pass project: null) to run in this Bot's own workspace on the Home Host.",
+        )
+      }
+      if (params.repositories && params.repositories.length > 0) {
+        throw new SessionToolError('invalid', 'repositories requires a git project path or name.')
+      }
+      dispatchWorkspace = true
+    } else if (this.deps.botTargets) {
       const botTargets = await this.deps.botTargets(botId, caller.sessionId)
       const entry = botTargets.find((h) => h.hostId === targetHost.hostId)
       hostEntry = entry
@@ -2938,9 +3484,11 @@ export class SessionTools {
         if (byNameExtra) matchedExtraFolder = byNameExtra.path
       }
     }
-    if (matchedExtraFolder !== null) {
+    if (dispatchWorkspace) {
+      projectPath = ''
+    } else if (matchedExtraFolder !== null) {
       projectPath = matchedExtraFolder
-    } else if (targetHost.hostId !== null && !targetHost.online && cleanParam !== '') {
+    } else if (targetHost.hostId !== null && !targetHost.online) {
       // An offline computer lists no projects, so a name resolves against what the Bot knows there.
       const known = resolveOfflineBotProject(
         cleanParam,
@@ -2954,7 +3502,7 @@ export class SessionTools {
       projectPath = known.path
     } else if (this.deps.dispatcher) {
       try {
-        const resolved = this.deps.dispatcher.resolveProject(targetHost, params.projectParam, null)
+        const resolved = this.deps.dispatcher.resolveProject(targetHost, cleanParam, null)
         if (!resolved.path) {
           throw new SessionToolError('invalid', 'A registered project path or name is required.')
         }
@@ -2962,16 +3510,15 @@ export class SessionTools {
       } catch (error) {
         mapHostError(error)
       }
-    } else if (typeof params.projectParam === 'string' && params.projectParam.trim() !== '') {
-      projectPath = params.projectParam.trim()
     } else {
-      throw new SessionToolError('invalid', 'project is required.')
+      projectPath = cleanParam
     }
     const dispatchTitle = params.title ?? params.prompt.replace(/\s+/g, ' ').trim().slice(0, 80)
     const outcome = await this.deps.botDispatch!({
       botId,
       hostId: targetHost.hostId,
       projectPath,
+      ...(dispatchWorkspace ? { workspace: true } : {}),
       title: dispatchTitle,
       prompt: params.prompt,
       ...(params.agentId ? { agentId: params.agentId } : {}),
@@ -2979,7 +3526,8 @@ export class SessionTools {
       ...(params.effort ? { effort: params.effort } : {}),
       ...(params.mode ? { mode: params.mode } : {}),
       ...(params.serviceTier ? { serviceTier: params.serviceTier } : {}),
-      worktree: params.worktree,
+      worktree: dispatchWorkspace ? false : params.worktree,
+      ...(params.repositories ? { repositories: params.repositories } : {}),
       sourceSessionId: caller.sessionId,
       ...(params.fromFolderWork ? { fromFolderWork: true as const } : {}),
       ...(params.retryOf ? { retryOf: params.retryOf } : {}),
@@ -2990,21 +3538,34 @@ export class SessionTools {
     }
     const sessionId = outcome.sessionId ?? outcome.requestId
     const nowIso = iso(this.now())
-    const message =
+    const isPending = outcome.status === 'waiting_host' || outcome.status === 'queued'
+    const isWorkspaceRun = dispatchWorkspace || outcome.workspace === true
+    const targetPlace = isWorkspaceRun ? `${outcome.projectName} workspace` : outcome.projectName
+    const isolatedInWorktree =
+      typeof outcome.branch === 'string' && outcome.branch !== ''
+        ? true
+        : isPending && outcome.worktree === true
+    const worktreeForced = params.explicitWorktreeFalse && isolatedInWorktree
+    const worktreeNote = worktreeForced
+      ? (outcome.branch
+          ? ` Note: worktree: false was overridden because write-capable Bot work in registered projects always isolates in a git worktree (branch: ${outcome.branch}).`
+          : ' Note: worktree: false was overridden because write-capable Bot work in registered projects always isolates in a git worktree.') +
+        ' To run directly in the project folder without a worktree, use a read-only grant, an authorized extra folder, or a regular user session.'
+      : ''
+    const baseMessage =
       outcome.status === 'waiting_host'
-        ? `Target computer "${outcome.targetHostName}" is offline. Saved request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.projectName} as waiting for the computer: it starts by itself once the computer is back online, or expires if it is not back within 24 hours, and the user is notified once at each. Kettu will report back when it finishes.`
+        ? `Target computer "${outcome.targetHostName}" is offline. Saved request ${outcome.requestId} for "${dispatchTitle}" on ${targetPlace} as waiting for the computer: it starts by itself once the computer is back online, or expires if it is not back within 24 hours, and the user is notified once at each. Kettu will report back when it finishes.`
         : outcome.status === 'queued' && outcome.waitsFor
-          ? `Queued request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.targetHostName} / ${outcome.projectName}; it starts once request ${outcome.waitsFor} is done, and fails if that is not done. Kettu will report back when it finishes.`
+          ? `Queued request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.targetHostName} / ${targetPlace}; it starts once request ${outcome.waitsFor} is done, and fails if that is not done. Kettu will report back when it finishes.`
           : outcome.status === 'queued'
-            ? `Concurrency limit reached. Queued request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.targetHostName} / ${outcome.projectName}.`
-            : `Started "${dispatchTitle}" (id: ${sessionId}, request: ${outcome.requestId}) on "${outcome.targetHostName}" / ${outcome.projectName}. Kettu will report back when it finishes.`
-    return result(message, {
+            ? `Concurrency limit reached. Queued request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.targetHostName} / ${targetPlace}.`
+            : `Started "${dispatchTitle}" (id: ${sessionId}, request: ${outcome.requestId}) on "${outcome.targetHostName}" / ${targetPlace}. Kettu will report back when it finishes.`
+    return result(`${baseMessage}${worktreeNote}`, {
       id: sessionId,
       request_id: outcome.requestId,
       title: dispatchTitle,
       agent: params.agentId ?? 'auto',
-      status:
-        outcome.status === 'waiting_host' || outcome.status === 'queued' ? 'starting' : 'running',
+      status: isPending ? 'starting' : 'running',
       updated_at: nowIso,
       parent_id: null,
       started_by_you: true,
@@ -3012,14 +3573,15 @@ export class SessionTools {
       archived: false,
       host_id: targetHost.hostId,
       host_name: outcome.targetHostName,
-      project: projectPath,
+      project: outcome.projectPath ?? projectPath,
+      ...(worktreeForced ? { worktree_forced: true } : {}),
     })
   }
 
   /** Starts a session on a paired host, with an inherited or named mode, a worktree and a report. */
   private async startRemote(
     caller: Caller,
-    callerInfo: ToolSession,
+    callerInfo: ToolSession | null,
     remoteHost: HostBridgeTarget,
     params: {
       projectParam: string | null | undefined
@@ -3030,9 +3592,12 @@ export class SessionTools {
       rawWantedMode?: string
       roleRef?: string
       worktree: boolean
+      repositories?: string[]
       report: boolean
     },
   ): Promise<CallToolResult> {
+    const ownerId = this.ownerId(caller)
+    const external = caller.external !== undefined
     const dispatcher = this.deps.dispatcher!
     let resolvedProject: { path: string | null; name: string | null }
     try {
@@ -3064,10 +3629,15 @@ export class SessionTools {
         )
       }
     } else {
-      const callerHarness = harnessOf(callerInfo.agentId)
+      const preferredAgent = callerInfo?.agentId ?? this.deps.defaultAgent?.() ?? null
+      const preferredHarness = preferredAgent ? harnessOf(preferredAgent) : null
       chosenAgent =
-        usable.find((a) => a.id === callerInfo.agentId && a.status === 'ready') ??
-        usable.find((a) => harnessOf(a.id) === callerHarness && a.status === 'ready') ??
+        (preferredAgent
+          ? usable.find((a) => a.id === preferredAgent && a.status === 'ready')
+          : undefined) ??
+        (preferredHarness
+          ? usable.find((a) => harnessOf(a.id) === preferredHarness && a.status === 'ready')
+          : undefined) ??
         usable.find((a) => a.status === 'ready') ??
         usable[0]
       if (!chosenAgent) {
@@ -3165,7 +3735,7 @@ export class SessionTools {
     let created: SessionSummary
     try {
       const started = await dispatcher.startRemoteFromTool({
-        originSessionId: caller.sessionId,
+        originSessionId: ownerId,
         targetHost: remoteHost,
         targetProjectPath: resolvedProject.path,
         targetProjectName: resolvedProject.name,
@@ -3176,6 +3746,7 @@ export class SessionTools {
         ...(Object.keys(options).length > 0 ? { options } : {}),
         ...(params.roleRef ? { role: params.roleRef } : {}),
         worktree: params.worktree,
+        ...(params.repositories ? { repositories: params.repositories } : {}),
         report: params.report,
       })
       created = started.summary
@@ -3183,14 +3754,25 @@ export class SessionTools {
       mapHostError(error)
     }
 
-    const session = summaryToToolSession(created, true, caller.sessionId)
-    const whereProject = resolvedProject.name ? ` / ${resolvedProject.name}` : ' (no project)'
+    const session = summaryToToolSession(created, true, ownerId)
+    const effectiveProjectName =
+      resolvedProject.path === null || created.scratch
+        ? null
+        : (remoteHost.projects.find((p) =>
+            samePath(p.path, created.projectPath, remoteHost.platform),
+          )?.name ??
+          (samePath(resolvedProject.path, created.projectPath, remoteHost.platform)
+            ? resolvedProject.name
+            : basenameOf(created.projectPath)))
+    const whereProject = effectiveProjectName ? ` / ${effectiveProjectName}` : ' (no project)'
     const text =
       `Started "${titleOf(session)}" (id: ${session.id}, agent: ${session.agentId}) ` +
       `on "${remoteHost.name}"${whereProject}${modeText(resolvedMode)}. ` +
-      'Kettu will report back when its turn ends; do not poll in a loop.'
+      (external
+        ? 'Use get_session or read_session_history to check progress and read the reply.'
+        : 'Kettu will report back when its turn ends; do not poll in a loop.')
     return result(text, {
-      ...infoOf(session, caller.sessionId, undefined, resolvedMode, undefined, {
+      ...infoOf(session, ownerId, undefined, resolvedMode, undefined, {
         hostId: remoteHost.hostId,
         hostName: remoteHost.name,
       }),
@@ -3325,8 +3907,7 @@ export class SessionTools {
     if (botId && session.id !== caller.sessionId) {
       await this.guardBot(caller, botId, session, null, 'read')
     }
-    const all = await this.deps.history(session.id)
-    const page = historyPage(all, before, limit)
+    const { turns: page, total } = await this.deps.history(session.id, before, limit)
     const turns: { number: number; agent: string; text: string }[] = []
     let used = 0
     for (let i = page.length - 1; i >= 0; i--) {
@@ -3342,30 +3923,39 @@ export class SessionTools {
     const moreBefore = first !== null && first > 1 ? first : null
     const summary =
       turns.length === 0
-        ? all.length === 0
+        ? total === 0
           ? 'This session has no turns yet.'
           : `No turns before turn ${before}.`
-        : `${range(turns[0]!.number, turns[turns.length - 1]!.number)} of ${all.length}.` +
+        : `${range(turns[0]!.number, turns[turns.length - 1]!.number)} of ${total}.` +
           (moreBefore === null ? '' : ` Earlier turns: before_turn ${moreBefore}.`)
     const text = [
       summary,
       ...turns.map((turn) => `[Turn ${turn.number}, ${turn.agent}]\n${turn.text}`),
     ].join('\n\n')
-    return result(text, { total_turns: all.length, turns, more_before: moreBefore })
+    return result(text, { total_turns: total, turns, more_before: moreBefore })
   }
 
   private async send(caller: Caller, o: Args): Promise<CallToolResult> {
+    const ownerId = this.ownerId(caller)
+    const external = caller.external !== undefined
     const value = text(o, 'text')
-    const reported = report(o)
+    const reported = external ? false : report(o)
     const urgent = now(o)
     const remoteHost = await this.resolveRemoteHost(hostArg(o))
     const botId = this.callerBot(caller)
 
     if (remoteHost && remoteHost.hostId) {
       const targetId = id(o, true)!
+      this.ensureExternalRemoteOwnership(caller, remoteHost.hostId, targetId, 'send messages to')
       let bot: FromBot | undefined
+      let remoteOrigin: ToolSessionOrigin | undefined
+      let remoteSessionError: string | null = null
+      let remoteWorktreeGone = false
       if (botId) {
         const { session, mode } = await this.inspectForBot(remoteHost, targetId, caller)
+        remoteOrigin = session.origin
+        remoteSessionError = session.error ?? null
+        remoteWorktreeGone = session.worktreeGone === true
         const harness = harnessOf(session.agentId)
         const rank = mode && isRanked(harness) ? modeRank(harness, mode.id) : null
         const level = await this.guardBot(
@@ -3378,10 +3968,16 @@ export class SessionTools {
         )
         if (level !== null) bot = this.fromBot(botId, level)
       }
+      // 鉴权通过后、实际跨主机投递前，若目标可能是本机 Bot 派发的远端工作会话，显式重新武装任务状态。
+      const shouldRearm =
+        !bot && (!botId || remoteOrigin === 'bot_work' || remoteOrigin === undefined)
+      const rearmed = shouldRearm
+        ? await this.deps.rearmBotWork?.(remoteHost.hostId, targetId)
+        : null
       let delivery: ToolDelivery
       try {
         delivery = await this.deps.dispatcher!.sendRemoteFromTool({
-          originSessionId: caller.sessionId,
+          originSessionId: ownerId,
           targetHost: remoteHost,
           targetSessionId: targetId,
           text: value,
@@ -3390,7 +3986,11 @@ export class SessionTools {
           ...(bot ? { bot } : {}),
         })
       } catch (error) {
-        mapHostError(error)
+        await rearmed?.rollback().catch(() => {})
+        mapHostError(error, {
+          worktreeGone: remoteWorktreeGone,
+          sessionError: remoteSessionError,
+        })
       }
       const label = `session ${targetId} on "${remoteHost.name}"`
       if (bot) return this.botSent(label, targetId, bot, delivery, urgent)
@@ -3412,6 +4012,7 @@ export class SessionTools {
     }
 
     const session = this.localTarget(caller, id(o, true))
+    this.ensureExternalOwnership(caller, session, 'send messages to')
     if (session.id === caller.sessionId) {
       throw notAllowed('You cannot send a message to your own session.')
     }
@@ -3457,7 +4058,10 @@ export class SessionTools {
         try {
           delivery = await this.deps.sendFromBot(session.id, value, from)
         } catch (error) {
-          mapHostError(error)
+          mapHostError(error, {
+            worktreeGone: session.worktreeGone === true,
+            sessionError: session.error ?? null,
+          })
         }
         return this.botSent(
           `"${titleOf(session)}" (id: ${session.id})`,
@@ -3468,16 +4072,29 @@ export class SessionTools {
         )
       }
     }
-    const { delivered, reason } = await this.deps.send(
-      session.id,
-      value,
-      {
-        sessionId: caller.sessionId,
-        title: this.deps.name(caller.sessionId),
-        ...(reported ? {} : { report: false }),
-      },
-      urgent,
-    )
+    // 鉴权通过且未走 handoffFollowUp / sendFromBot 时，向本地 bot_work 返工前显式重新武装任务状态。
+    const rearmed =
+      session.origin === 'bot_work' ? await this.deps.rearmBotWork?.(null, session.id) : null
+    let delivery: ToolDelivery
+    try {
+      delivery = await this.deps.send(
+        session.id,
+        value,
+        {
+          sessionId: ownerId,
+          title: caller.external ? caller.external.label : this.deps.name(caller.sessionId),
+          ...(reported ? {} : { report: false }),
+        },
+        urgent,
+      )
+    } catch (error) {
+      await rearmed?.rollback().catch(() => {})
+      mapHostError(error, {
+        worktreeGone: session.worktreeGone === true,
+        sessionError: session.error ?? null,
+      })
+    }
+    const { delivered, reason } = delivery
     const title = titleOf(session)
     const label = `"${title}" (id: ${session.id})`
     const message =
@@ -3527,11 +4144,13 @@ export class SessionTools {
   }
 
   private async stop(caller: Caller, o: Args): Promise<CallToolResult> {
+    const ownerId = this.ownerId(caller)
     const cascade = cascadeArg(o)
     const remoteHost = await this.resolveRemoteHost(hostArg(o))
     const botId = this.callerBot(caller)
     if (remoteHost && remoteHost.hostId) {
       const targetId = id(o, true)!
+      this.ensureExternalRemoteOwnership(caller, remoteHost.hostId, targetId, 'stop')
       if (botId) {
         const { session } = await this.inspectForBot(remoteHost, targetId, caller)
         await this.guardBot(caller, botId, session, remoteHost, 'manage')
@@ -3540,7 +4159,7 @@ export class SessionTools {
       let updatedTitle = targetId
       let updatedStatus: ToolSessionStatus = 'ready'
       const stopId = this.deps.beginStop?.({
-        callerSessionId: caller.sessionId,
+        callerSessionId: ownerId,
         targetHostId: remoteHost.hostId,
         sessionId: targetId,
         cascade,
@@ -3550,7 +4169,7 @@ export class SessionTools {
           remoteHost.hostId,
           targetId,
           cascade,
-          caller.sessionId,
+          ownerId,
         )
       } catch (error) {
         if (stopId !== undefined) this.deps.cancelStop?.(stopId)
@@ -3559,12 +4178,12 @@ export class SessionTools {
       const stoppedIds = [targetId, ...outcome.stoppedSessions.map((item) => item.id)]
       await this.deps.finishStop?.({
         ...(stopId !== undefined ? { stopId } : {}),
-        callerSessionId: caller.sessionId,
+        callerSessionId: ownerId,
         targetHostId: remoteHost.hostId,
         sessionIds: stoppedIds,
         cascade,
       })
-      this.deps.dropPendingReports?.(caller.sessionId, stoppedIds, remoteHost.hostId)
+      this.deps.dropPendingReports?.(ownerId, stoppedIds, remoteHost.hostId)
       const inspected = await this.deps
         .dispatcher!.inspectRemoteSession(remoteHost.hostId, targetId)
         .catch(() => null)
@@ -3583,6 +4202,7 @@ export class SessionTools {
     }
 
     const session = this.localTarget(caller, id(o, true))
+    this.ensureExternalOwnership(caller, session, 'stop')
     if (session.id === caller.sessionId) {
       throw new SessionToolError('not_allowed', 'You cannot stop your own session.')
     }
@@ -3594,7 +4214,7 @@ export class SessionTools {
     }
     if (botId) await this.guardBot(caller, botId, session, null, 'manage')
     const stopId = this.deps.beginStop?.({
-      callerSessionId: caller.sessionId,
+      callerSessionId: ownerId,
       targetHostId: null,
       sessionId: session.id,
       cascade,
@@ -3609,12 +4229,12 @@ export class SessionTools {
     const stoppedIds = [session.id, ...outcome.stoppedSessions.map((item) => item.id)]
     await this.deps.finishStop?.({
       ...(stopId !== undefined ? { stopId } : {}),
-      callerSessionId: caller.sessionId,
+      callerSessionId: ownerId,
       targetHostId: null,
       sessionIds: stoppedIds,
       cascade,
     })
-    this.deps.dropPendingReports?.(caller.sessionId, stoppedIds, null)
+    this.deps.dropPendingReports?.(ownerId, stoppedIds, null)
     const updated = this.deps.info(session.id) ?? session
     return this.formatStopResult(
       updated.id,

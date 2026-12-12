@@ -10,6 +10,7 @@ import { ArtifactConsentDialog } from '@renderer/features/artifacts/consent-dial
 import { GitDialogsHost } from '@renderer/features/git/git-dialogs'
 import { BoardDragOverlay } from '@renderer/features/board/drag-overlay'
 import { FileDragOverlay } from '@renderer/features/files/file-drag-overlay'
+import { TransferTray } from '@renderer/features/files/transfer-tray'
 import { LinkConfirmHost } from '@renderer/features/session/link-confirm'
 import { MediaViewer } from '@renderer/features/session/media/media-viewer'
 import { HostBanner } from '@renderer/features/shell/host-banner'
@@ -24,9 +25,11 @@ import {
   DrawerDragHole,
   PeekDragHole,
   TitleBand,
+  TitleBandActions,
 } from '@renderer/features/shell/top-bar'
 import { NARROW_WINDOW_MAX_WIDTH } from '@renderer/features/shell/narrow'
-import { useSidebarHeadFit } from '@renderer/features/shell/use-sidebar-head-fit'
+import { SIDEBAR_WIDTH_STORAGE_KEY, useToolbarStore } from '@renderer/features/shell/toolbar-model'
+import { useToolbarLayout } from '@renderer/features/shell/use-toolbar-layout'
 import { useSidebarPeek } from '@renderer/features/shell/sidebar-peek'
 import { useMobileHistory } from '@renderer/features/shell/use-mobile-history'
 import { useMobilePanelSwipe } from '@renderer/features/shell/use-mobile-swipe'
@@ -34,6 +37,7 @@ import { QuitConfirm } from '@renderer/features/updates/quit-confirm'
 import { CommandConfirmDialog } from '@renderer/features/updates/command-confirm'
 import { useInstallWindow } from '@renderer/features/settings/harness-install'
 import { useAccountShell } from '@renderer/features/account/account-row'
+import { HostSwitcher } from '@renderer/features/account/host-switcher'
 import { SidebarList, SidebarNotices } from '@renderer/features/sidebar/app-sidebar'
 import { SidebarHeadActions } from '@renderer/features/sidebar/sidebar-head-actions'
 import { useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
@@ -46,13 +50,14 @@ import { ReportDialog } from '@renderer/features/report/report-dialog'
 import { SignInsDialog } from '@renderer/features/browser/sign-ins-dialog'
 import { DiscoveryRequestDialog } from '@renderer/features/settings/discovery-request'
 import { useReportNotices } from '@renderer/features/report/report-notices'
-import { formatShortcut, hasBand, isWeb } from '@renderer/lib/platform'
+import { hasBand, isWeb } from '@renderer/lib/platform'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import {
   SIDEBAR_WIDTH_DEFAULT,
   SIDEBAR_WIDTH_MAX,
   SIDEBAR_WIDTH_MIN,
   clampSidebarWidth,
-} from '@renderer/lib/sidebar-head-fit'
+} from '@renderer/lib/toolbar-fold'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
 import { useOverlayPresence } from '@renderer/stores/overlays'
@@ -161,8 +166,8 @@ export function App() {
         <ReportDialog />
         {/* Kettu's browser, which sign-ins are brought into, runs in the desktop app alone. */}
         {!isWeb && <SignInsDialog />}
-        {/* Devices of the account ask every window of the hosts it uses, a browser's too. */}
-        {(isWeb || cloud) && <DiscoveryRequestDialog />}
+        {/* Mount unconditionally so local-mode own-relay account-free discovery prompts work too. */}
+        <DiscoveryRequestDialog />
         {pathPicker && (
           <Suspense fallback={null}>
             <HostPathDialog />
@@ -172,6 +177,7 @@ export function App() {
         <LinkConfirmHost />
         <BoardDragOverlay />
         <FileDragOverlay />
+        <TransferTray />
         <Toaster />
         {screenshotOpen && !isWeb && (
           <ScreenshotSelection onClose={() => setScreenshotOpen(false)} />
@@ -183,10 +189,11 @@ export function App() {
 }
 
 // The sidebar's width as last set, kept across launches.
-const SIDEBAR_WIDTH = 'sidebar-width'
+const SIDEBAR_WIDTH = SIDEBAR_WIDTH_STORAGE_KEY
 
 // Made once, so the frame's renders for its own props pass over them; each follows its stores.
 const SIDEBAR_HEAD_ACTIONS = <SidebarHeadActions />
+const HOST_SWITCHER = <HostSwitcher />
 const SIDEBAR_LIST = <SidebarList />
 const SIDEBAR_NOTICES = <SidebarNotices />
 const CORNER = <CornerControls />
@@ -197,6 +204,7 @@ const CORNER = <CornerControls />
  */
 function Workbench() {
   const { t } = useTranslation('sidebar')
+  const searchKey = useFormattedShortcut('searchSessions')
   const collapsed = useViewStore((s) => s.sidebarCollapsed)
   const drawer = useViewStore((s) => s.sidebarDrawer)
   const nav = useSidebarNav()
@@ -204,7 +212,7 @@ function Workbench() {
   const peek = useViewStore((s) => s.sidebarPeek)
   const frame = useRef<HTMLDivElement>(null)
   useSidebarPeek(frame)
-  useSidebarHeadFit(frame)
+  useToolbarLayout(frame)
   useMobilePanelSwipe(frame)
   // Desktop narrow drawer suspends window drag regions and freezes native browser views under it.
   useOverlayPresence(!isWeb && drawer, { dismissible: true })
@@ -245,6 +253,7 @@ function Workbench() {
         list={SIDEBAR_LIST}
         footCards={SIDEBAR_NOTICES}
         sidebarActions={SIDEBAR_HEAD_ACTIONS}
+        switcher={HOST_SWITCHER}
         onSearch={() => showSearch(true)}
         collapsed={collapsed}
         onCollapsedChange={(next) => useViewStore.setState({ sidebarCollapsed: next })}
@@ -258,13 +267,14 @@ function Workbench() {
           initial,
         }}
         onSidebarWidthChange={(width) => {
+          useToolbarStore.setState({ sidebarWidth: Math.round(width) })
           clearTimeout(save.current)
           save.current = setTimeout(() => writeJson(SIDEBAR_WIDTH, width), 300)
         }}
         corner={CORNER}
         labels={{
           search: t('nav.searchField'),
-          searchKey: formatShortcut('Mod+K'),
+          searchKey,
           menu: t('nav.label'),
           resize: t('nav.resize'),
           account: t('account.signedOut'),
@@ -274,6 +284,7 @@ function Workbench() {
         {MAIN_FRAME}
       </AppShell>
       <CornerDragHole />
+      <TitleBandActions />
       {!isWeb && drawer && <DrawerDragHole />}
       {peek && <PeekDragHole />}
     </div>

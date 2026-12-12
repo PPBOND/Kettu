@@ -1,3 +1,4 @@
+import type { KettuBuiltinGroup } from './kettu-builtin'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
 import type {
   McpTerminalBackup,
@@ -20,8 +21,38 @@ import type {
   AutoFixWatch,
 } from './autofix'
 import type { DeviceAccessDecision } from './device-agent'
-import type { SshAccessLease, SshLeaseDurationMinutes, SshTestResult } from './ssh-vault'
+import type { ExternalMcpStatus } from './external-mcp'
+import type {
+  SshAccessLease,
+  SshLeaseDurationMinutes,
+  SshPortForward,
+  SshTestResult,
+} from './ssh-vault'
+import type {
+  AgentDefaultProviderChoice,
+  AgentProviderBindingUpdateInput,
+  AgentProviderImportResult,
+  AgentProviderSelectionInput,
+  AgentProvidersConfig,
+  DiscoveredConfigProvider,
+  SessionProviderSwitchResult,
+} from './agent-providers'
+import type {
+  ModelProvider as ProviderEntry,
+  ProviderBalance as ProviderBalanceReading,
+  ProviderCreateInput,
+  ProviderDiscoverInput,
+  ProviderImportInput,
+  ProviderImportResult,
+  ProviderPresetsState,
+  ProviderSyncApplyInput,
+  ProviderSyncModelsResult,
+  ProviderTestInput,
+  ProviderTestResult,
+  ProviderUpdatePatch,
+} from './providers'
 import type { GenUiState } from './genui'
+import type { DecisionAnswerKind } from './decision'
 import type { ArtifactChanges } from './artifact-changes'
 import type { OfficeSummary } from './artifact-office-file'
 import type { ArtifactConsentAsk, ArtifactConsentRow, RuntimeAnswer } from './artifact-capabilities'
@@ -88,6 +119,9 @@ import type {
   FileSearch,
   FileWritten,
   FolderList,
+  HostFsListDirResult,
+  HostFsRootsResult,
+  HostFsStatResult,
 } from './files'
 import type { ArtifactContentFile, BackgroundWork } from './host-control'
 import type {
@@ -98,13 +132,31 @@ import type {
   RemoteSessionInspect,
   RemoteStarterRef,
   RemoteToolDelivery,
+  RemoteToolMarkReadResult,
   RemoteToolStopResult,
 } from './host-dispatch'
 import type { HostLoad, HostLoadWatch } from './host-load'
 import type { IdleReleaseState } from './idle-release'
 import type { WorkflowPermissionMode } from './permission-modes'
-import type { ProjectIcon } from './project-icon'
-export type { ProjectIcon, ProjectIconColor, ProjectIconName } from './project-icon'
+import type { ProjectGroup } from './project-groups'
+export {
+  MAX_PROJECT_GROUP_ID,
+  MAX_PROJECT_GROUP_NAME,
+  MAX_PROJECT_GROUPS,
+  type ProjectGroup,
+} from './project-groups'
+import type { DetectedProjectIcon, ProjectIcon } from './project-icon'
+export type {
+  DetectedProjectIcon,
+  ProjectIcon,
+  ProjectIconColor,
+  ProjectIconImageMimeType,
+  ProjectIconName,
+  ProjectIconSourceMimeType,
+} from './project-icon'
+import type { ProjectScript } from './project-scripts'
+import type { ProtocolBridgeStatus } from './protocol-bridge'
+export type { ProjectScript, ProjectScriptIcon } from './project-scripts'
 export type { SessionInterrupted, SessionInterruptedReason } from './thread'
 import type {
   AgentOwnPlugins,
@@ -208,6 +260,7 @@ import type {
   RepositorySummary,
   RepositoryVisibility,
   SessionWorktree,
+  StashEntry,
   WorktreeInspection,
 } from './git'
 import type { PortConnectionState } from './port-rpc'
@@ -225,6 +278,21 @@ import type {
 } from './routines'
 import type { AgentColor } from './settings'
 import type { CatalogSection } from './settings-catalog'
+import type { SwarmBadgeSummary } from './swarm'
+export type { SwarmBadgeSummary } from './swarm'
+import type { AllowProjectConfigResult, ProjectConfigConsentRow } from './project-config-consent'
+export type {
+  AllowProjectConfigResult,
+  ProjectConfigConsentRow,
+  ProjectConfigConsentStatus,
+  ProjectConfigSkippedView,
+} from './project-config-consent'
+import type { ProjectMcpOverview } from './project-mcp-view'
+export type {
+  ProjectDeclaredMcpConsent,
+  ProjectDeclaredMcpServer,
+  ProjectMcpOverview,
+} from './project-mcp-view'
 import type { TurnPhase } from './turn-phase'
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from './turn-undo'
 import type {
@@ -234,11 +302,13 @@ import type {
   WorkflowSaveParams,
   WorkflowSaveResult,
   WireWorkflowEntry,
+  AutoModelCandidate,
   WorkflowSettings,
   WorkflowSettingsChange,
   WorkflowSuggestion,
   StepPick,
   TaskStart,
+  TaskStepModelPolicy,
   TaskSummary,
   TaskView,
 } from './workflow'
@@ -266,6 +336,7 @@ import type {
   FromSession,
   MarketPublishAsk,
   SessionInterrupted,
+  SessionProviderView,
   SessionSnapshot,
   SessionStatus,
   SessionUsage,
@@ -346,6 +417,15 @@ export type LimitsReason =
   | 'not-yet-supported'
   // Signed in with an API key or a cloud project, whose use the provider's console shows.
   | 'console-managed'
+
+/** Structured recovery details paired with a failed plan limits read. */
+export interface LimitsErrorAction {
+  kind: 'verify-account'
+  /** Optional vendor account verification URL (validated https URL). */
+  url?: string
+  /** Optional vendor help URL (validated https URL). */
+  learnMoreUrl?: string
+}
 
 export interface ProviderBalance {
   label: string
@@ -541,7 +621,7 @@ export interface InstalledCli {
 }
 
 export type InstalledCliProblem =
-  | { kind: 'unsupported' } // cannot run without a shell
+  | { kind: 'unsupported'; reason?: 'windows-shim' } // cannot run without a shell, or Windows .cmd/.bat shim for a native-exe CLI
   | { kind: 'failed'; reason: string } // its version could not be read
   | { kind: 'too-old'; minimum: string }
 
@@ -648,15 +728,6 @@ export interface AgyFolderProbe {
   hasSessions: boolean
 }
 
-/** Read-only probe of this computer's system keyring for a snapshotable Antigravity sign-in. */
-export interface AgyKeychainProbe {
-  available: boolean
-  email: string | null
-}
-
-/** Source used to import OAuth credentials into an isolated Antigravity agent folder. */
-export type AgyTokenImportSource = { kind: 'keychain' } | { kind: 'file'; content: string }
-
 /** Isolation status and fallback terminal commands for a Google Antigravity agent. */
 export interface AgyIsolationInfo {
   mode: 'file' | 'keychain'
@@ -706,6 +777,17 @@ export interface AgentStatus {
   // nothing is installed, and absent on older hosts.
   release?: { version: string; registry: boolean } | null
   signIn: 'unknown' | 'signed-in' | 'required'
+  /**
+   * True once a live request (such as `session/prompt`) failed with 401/`auth_required`,
+   * blocking local-only probes like `session/new` or cached user info from flipping `signIn`
+   * back to `'signed-in'` until real authentication or a prompt succeeds.
+   */
+  credentialExpired?: boolean
+  /**
+   * True when `credentialExpired` is active and the host supports safely removing the agent's
+   * local credential file on explicit user action.
+   */
+  canClearCredentials?: boolean
   authMethods: AgentAuthMethod[]
   canLogout: boolean
   account: AgentAccount | null // what the agent reports through `_auth/status_update`
@@ -734,6 +816,8 @@ export interface AgentStatus {
   movedAccounts?: { to: HarnessId; audience: string; refused: boolean }
   limits: PlanLimit[] // subscription windows, see plan limits in the session model
   limitsError?: string // why the last limits read failed, until one succeeds; `limits` stay
+  /** Structured recovery action paired with `limitsError`, such as vendor account verification. */
+  limitsErrorAction?: LimitsErrorAction
   /** Codex's reset credits on a ChatGPT sign-in; absent when none were read or it holds none. */
   resets?: PlanResets
   resetsError?: ResetsError
@@ -819,6 +903,8 @@ export interface AgentStatus {
     deleteSession: boolean
     forkSession: boolean
     forkAtMessage: boolean // `session/fork` up to a message, through the adapters' fork point
+    /** 上游仅原生支持末尾分叉时，历史消息点分叉自动降级为携带截断上下文的新会话。 */
+    forkAtMessageFallback?: boolean
     steering: boolean // `_session/steering` into a running turn
     rewind?: boolean // cuts a session's conversation before a turn, for an edit from a message
     rewindFiles?: boolean // that cut also takes back the files the agent changed since
@@ -840,6 +926,8 @@ export interface PromptCapabilities {
   image: boolean
   audio: boolean
   embeddedContext: boolean
+  /** Accepts embedded binary media resources (`application/pdf`, `video/*`, `audio/*`), e.g. agy 1.5.27+. */
+  embeddedMedia?: boolean
 }
 
 /**
@@ -959,24 +1047,8 @@ export interface AgentConfigItem {
   chosen: boolean // the agent's own folder, set by Kettu, whose env is then null
 }
 
-/** The groups Kettu's own tools are listed in, on its server's page in the Marketplace. */
-export type McpToolGroup =
-  | 'marketplace'
-  | 'sessions'
-  | 'artifacts'
-  | 'browser'
-  | 'computer'
-  | 'devices'
-  | 'terminal'
-  | 'memory'
-  | 'reports'
-  | 'workflows'
-  | 'settings'
-  | 'routines'
-  | 'mcp'
-  | 'bots'
-  | 'ssh'
-  | 'plugins'
+/** Kettu 内置 MCP 工具在市场详情页上的能力分组。 */
+export type McpToolGroup = KettuBuiltinGroup | 'plugins'
 
 export interface McpToolSummary {
   name: string
@@ -984,6 +1056,20 @@ export interface McpToolSummary {
   group: McpToolGroup
   /** It waits for the user's answer in the session before it acts. */
   asks: boolean
+  /** 工具声明序列化为 JSON 后的 UTF-8 字节数（与第三方 MCP 同口径），旧宿主可缺省。 */
+  bytes?: number
+  /** 当前是否被主机全局配置关闭（整组关闭或单工具关闭），旧宿主可缺省。 */
+  off?: boolean
+  /** 是否标记为 Claude Code 首轮预加载（anthropic/alwaysLoad）。 */
+  alwaysLoad?: boolean
+  /** 是否属于 Antigravity 核心直出工具清单（CORE_TOOLS）。 */
+  core?: boolean
+  /** 是否在全量声明型 Agent 中折叠至网关后（TIERED_TOOLS）。 */
+  tiered?: boolean
+  /** 是否带有只读标注（annotations.readOnlyHint）。 */
+  readOnly?: boolean
+  /** 协议基础设施工具（如 read_kettu_guide、list_skills、suggest_next_message），随上层开关自动显隐不可单独关闭。 */
+  locked?: boolean
 }
 
 /**
@@ -1017,6 +1103,8 @@ export interface McpStatus {
     project: string // a project's own file, relative to its folder, such as .mcp.json
     listCommand: string | null // what lists them with their status in a session, /mcp, or null
   }[]
+  /** 对外开放给本机其他 Agent 的 Kettu 内置 MCP 实时状态与连接信息。 */
+  external?: ExternalMcpStatus
 }
 
 /** Where the agent environment came from, for Settings › Agents. */
@@ -1049,6 +1137,14 @@ export type SessionSortMode = (typeof SESSION_SORT_MODES)[number]
 export const PINNED_SESSION_SORT_MODES = ['pin', ...SESSION_SORT_MODES] as const
 export type PinnedSessionSortMode = (typeof PINNED_SESSION_SORT_MODES)[number]
 
+/** Where a pinned top-level session stays in the sidebar. */
+export const SESSION_PIN_SCOPES = ['global', 'project'] as const
+export type SessionPinScope = (typeof SESSION_PIN_SCOPES)[number]
+
+export function isSessionPinScope(value: unknown): value is SessionPinScope {
+  return value === 'global' || value === 'project'
+}
+
 /** Maximum number of row IDs kept in a single custom session order list. */
 export const MAX_SESSION_ORDER = 5000
 
@@ -1073,7 +1169,7 @@ export interface Project {
   name: string
   /** True when `name` is a user-defined display name rather than the folder basename. */
   customName?: true
-  /** Custom sidebar icon (built-in icon with optional color, or emoji). Absent for the default folder. */
+  /** Custom sidebar icon (built-in icon with optional color, emoji, or cached image). Absent for the default folder. */
   icon?: ProjectIcon
   /**
    * All associated source folders for the project, starting with `path`, when the project has
@@ -1089,6 +1185,8 @@ export interface Project {
   // Its place in the host's order: null until the user moves a project there, absent on hosts
   // that cannot reorder projects. `projects.list` already gives them in this order.
   order?: number | null
+  /** Optional sidebar project group ID on this host (omitted when ungrouped). */
+  groupId?: string
   /** How this project's sessions and tasks are ordered; absent on hosts that lack session sorting. */
   sessionSort?: SessionSortMode
   /** Ordered row IDs (sessions and tasks) kept for `custom` sort (absent until custom-ordered). */
@@ -1106,6 +1204,10 @@ export interface Project {
    * and are not yet added to the project. Suggested only; never auto-authorized.
    */
   suggestedFolders?: SuggestedFolder[]
+  /** 项目级自定义一键脚本列表，按用户配置的顺序展示（未配置时省略）。 */
+  scripts?: ProjectScript[]
+  /** Project-level override for new sessions' default workspace; omitted when inheriting global. */
+  worktreeDefault?: 'local' | 'worktree'
 }
 
 /** One external folder suggested by a `.code-workspace` file in the project folder. */
@@ -1219,10 +1321,17 @@ export interface SessionSummary {
   scratch: boolean // started with No project: projectPath is its own scratch folder
   title: string | null
   status: SessionStatus
+  /** 会话当前或最近一次失败的具体错误信息（仅存在错误时提供，旧版本宿主可能省略）。 */
+  error?: string | null
   attention: SessionAttention
   // What waits for the user in this session alone: its requests, and on newer hosts its workflow
   // suggestions that wait for an answer, until answered or the session's next turn starts
   permissionCount: number
+  /**
+   * Bot 工作会话（`bot_work`）中不经 Bot 接管或上报、须由用户直接就地处理的等待项数量
+   * （如浏览器站点授权、应用/设备/界面授权、控制交接、决策/GenUI 卡片或工作流建议）；仅在值大于 0 时提供。
+   */
+  directPermissionCount?: number
   createdAt: number
   updatedAt: number
   parentId: string | null
@@ -1238,7 +1347,10 @@ export interface SessionSummary {
   dismissedReferences?: string[] // GitHub PR/issue/stack URLs manually detached from this session
   cache: PromptCache | null // the main thread's prompt cache as its last turn or request left it
   model: string | null // the model option then, for an estimate of the cache's lifetime
+  /** 会话选用的第三方模型服务商；为 null 或缺省表示走默认透传或官方登录。 */
+  provider?: SessionProviderView | null
   pinnedAt: number | null // when the user pinned it; a top-level session only
+  pinScope?: SessionPinScope // 'project' keeps it at top of its project; omitted or 'global' means Pinned group
   archivedAt: number | null // when the user archived it; off the sidebar while set
   acpSessionId: string | null // the harness's own id for it, which its CLI resumes; null until known
   /** Set on untouched bot_main sessions that have no conversation content yet. */
@@ -1269,6 +1381,8 @@ export interface SessionSummary {
   // Set when an actively running turn was interrupted by a restart, update, or crash; absent when
   // cleared or on older hosts
   interrupted?: SessionInterrupted | null
+  /** 活跃或历史 Swarm 协同的轻量徽标摘要；非 Swarm 会话缺省或为 null。 */
+  swarm?: SwarmBadgeSummary | null
 }
 
 /**
@@ -1369,6 +1483,30 @@ export interface SessionUsageItem {
 export interface SideChatAgent {
   agentId: AgentId
   name: string
+}
+
+/** An image attached to `sessions.sideAsk`: base64 bytes, or a session blob hash for retry/undo. */
+export type SideChatImageInput =
+  | {
+      mimeType: string
+      /** Base64-encoded image bytes without a data URL prefix. */
+      data: string
+      name?: string
+      thumb?: string | null
+    }
+  | {
+      /** SHA-256 hex hash of an image already kept in this session's thread blob store. */
+      blob: string
+      mimeType: string
+      name?: string
+      thumb?: string | null
+    }
+
+/** How `sessions.sideAsk` handled a side question. */
+export interface SideChatAskResult {
+  outcome: 'started' | 'queued' | 'steered'
+  /** The queued item id when `outcome === 'queued'`. */
+  itemId?: string
 }
 
 /** An agent the lightweight tasks' model may be pinned to: one that can ask in a hidden session. */
@@ -1579,9 +1717,24 @@ export interface DiagnosticsBundle {
   environmentInfo: EnvironmentInfo
   agents: AgentDiagnostics[]
   sessions: SessionSummary[]
-  log: { at: number; level: 'info' | 'warn' | 'error'; message: string }[]
+  log: {
+    at: number
+    level: 'info' | 'warn' | 'error'
+    message: string
+    data?: Record<string, unknown>
+  }[]
   /** The last stderr of each MCP server instance, keys masked; absent from older hosts. */
   mcpLogs?: (McpServerLog & { server: string })[]
+}
+
+/** Optional agent/account handoff parameters consumed before re-running a failed turn on retry. */
+export interface RetrySwitchAgentParams {
+  agentId: AgentId
+  options?: Record<string, string | boolean>
+  /** 交接目标使用的模型服务商；传 null 表示显式切回官方账号。 */
+  provider?: SessionProviderView | null
+  summarize?: boolean
+  language?: string
 }
 
 /** Every request the agent host accepts, keyed by method name. */
@@ -1608,14 +1761,9 @@ export interface HostContract {
   'agents.cancelAgyLogin': { params: { agentId: AgentId }; result: void }
   // Probes an existing folder for Antigravity tokens, config and sessions before adding it.
   'agents.probeAgyFolder': { params: { folder: string }; result: AgyFolderProbe }
-  // Read-only probe of this computer's system keyring for a snapshotable Antigravity sign-in.
-  'agents.probeAgyKeychain': { params: void; result: AgyKeychainProbe }
-  // Imports an OAuth token snapshot (from system keyring or token file) into an isolated agent.
-  'agents.importAgyToken': {
-    params: { agentId: AgentId; source: AgyTokenImportSource }
-    result: { email: string | null }
-  }
   'agents.logout': { params: { agentId: AgentId }; result: void }
+  /** Removes expired local credentials for an agent that supports explicit recovery cleanup. */
+  'agents.clearCredentials': { params: { agentId: AgentId }; result: void }
   'agents.providerAction': { params: AgentProviderAction; result: void }
   'agents.retry': { params: { agentId: AgentId }; result: void }
   'agents.reinstall': { params: { agentId: AgentId }; result: void }
@@ -1709,13 +1857,15 @@ export interface HostContract {
       error: string | null
       language: string
     }
-    result: { draft: string | null; agent: string | null }
+    result: { draft: string | null; agent: string | null; fallbackFrom?: string | null }
   }
   // For Marketplace › Installed: Kettu's own server and each agent's own file.
   // Neither starts an agent, and neither reads an agent's configuration file.
   'mcp.status': { params: void; result: McpStatus }
   // Listens again when Kettu's MCP server does not, then sends main its port.
   'mcp.retry': { params: void; result: McpStatus }
+  // 轮换对外开放 Kettu MCP 本地 HTTP 端点的 Bearer Token，立即踢掉旧令牌会话。
+  'mcp.rotateExternalToken': { params: void; result: McpStatus }
   // The Marketplace's catalog of MCP servers from the registry, cached for a day; refresh skips the
   // cache, and cached answers from it however old, unless there is none.
   'market.catalog': { params: { refresh?: boolean; cached?: boolean }; result: MarketCatalog }
@@ -1750,7 +1900,10 @@ export interface HostContract {
   'market.mcpChecks': { params: void; result: Record<string, McpCheck> }
   // Signs in to a server Kettu keeps that uses OAuth; it must already be in the settings. The window
   // opens the browser page or shows the code; `market.connectionChanged` tells how it ended.
-  'market.connect': { params: { serverId: string }; result: ConnectStart }
+  // 当远程设备或远端桌面传入 `openOnHost: true` 时，由宿主机尝试在本地浏览器打开授权页并返回 `openedOnHost`。
+  'market.connect': { params: { serverId: string; openOnHost?: boolean }; result: ConnectStart }
+  // 重新在宿主机浏览器中打开进行中的 OAuth 浏览器登录页（仅允许按活跃 loginId 查询，不接受外部 URL）。
+  'market.openConnect': { params: { loginId: string }; result: { opened: boolean } }
   // How a URL the user is adding by hand signs in, asked with the headers they typed: an OAuth flow
   // Kettu can do, or null when it needs none or offers none Kettu can do.
   'market.detectSignIn': {
@@ -1930,11 +2083,17 @@ export interface HostContract {
       icon?: ProjectIcon | null
       // Paths relative to the project folder of found repositories to leave out.
       ignoreRepositories?: string[]
+      // 项目级自定义一键脚本列表；传空数组表示清空全部自定义脚本。
+      scripts?: ProjectScript[]
+      // Optional sidebar project group ID on this host; null ungroups the project.
+      groupId?: string | null
     }
     result: Project
   }
   // Looks for the project's repositories again now, instead of waiting for a folder to change.
   'projects.rescan': { params: { path: string }; result: Project }
+  // Scans common logo and favicon paths inside a project folder and returns safe candidates.
+  'projects.detectIcons': { params: { path: string }; result: DetectedProjectIcon[] }
   // Runs an on-demand bounded deep scan (up to 6 levels / 500 directories) inside the project
   // folder and persists newly discovered nested repositories on the project.
   'projects.deepScan': { params: { path: string; scanId?: string }; result: ProjectDeepScanResult }
@@ -1954,8 +2113,19 @@ export interface HostContract {
   'projects.touch': { params: { path: string }; result: void }
   // A null path pins the No project group.
   'projects.pin': { params: { path: string | null; pinned: boolean }; result: void }
-  // Puts a project just before another of the same host, or last with a null `before`.
-  'projects.move': { params: { path: string; before: string | null }; result: void }
+  // Puts a project just before another of the same host, or last with a null `before`,
+  // optionally assigning or clearing its sidebar project group atomically.
+  'projects.move': {
+    params: { path: string; before: string | null; groupId?: string | null }
+    result: void
+  }
+  // Named sidebar project groups on this host, ordered by display position.
+  'projects.groups': { params: void; result: ProjectGroup[] }
+  'projects.createGroup': { params: { name: string }; result: ProjectGroup }
+  'projects.renameGroup': { params: { id: string; name: string }; result: ProjectGroup }
+  // Dissolves a group without deleting or archiving any projects inside it.
+  'projects.deleteGroup': { params: { id: string }; result: void }
+  'projects.reorderGroups': { params: { ids: string[] }; result: ProjectGroup[] }
   // Saves the custom order of pinned projects and No project groups in the sidebar's Pinned group.
   'projects.setPinnedOrder': { params: { order: string[] }; result: void }
   // Updates how a project, No project (`path: null`), or the Pinned group (`pinned: true`)
@@ -1977,6 +2147,8 @@ export interface HostContract {
     params: { path: string; settings: ProjectWorktreeSettings }
     result: void
   }
+  // Read-only overview of project-declared MCP servers (`.mcp.json`, etc.) and folder consent status.
+  'projects.mcp': { params: { path: string }; result: ProjectMcpOverview }
   // The entries of a folder on the host that start as `path`'s last part does, for a path being
   // typed: absolute, or `~` for the home folder. It only reads; a folder it cannot read lists none.
   'paths.complete': { params: { path: string }; result: PathCompletion }
@@ -2002,6 +2174,8 @@ export interface HostContract {
       projectPath: string | null
       parentId?: string
       options?: Record<string, string | boolean>
+      /** 显式指定本次会话使用的模型服务商；传 null 表示显式切回官方账号；省略时沿用默认配置且不强制隔离。 */
+      provider?: SessionProviderView | null
       prompt?: UserContent[]
       preparedId?: string
       // A new worktree, cut from `base`, to work in; `branch` is the user's name for its branch,
@@ -2077,6 +2251,7 @@ export interface HostContract {
       content?: UserContent[]
       sourceSessionId?: string
       sourceHostId?: string | null
+      start?: BotChatStart
     }
     result: { sessionId: string; bot: BotView }
   }
@@ -2152,6 +2327,11 @@ export interface HostContract {
   'bots.unarchiveRequests': {
     params: { requestIds: string[] }
     result: { requests: BotRequest[] }
+  }
+  /** Permanently deletes ended Bot work records and their linked work sessions. */
+  'bots.deleteRequests': {
+    params: { requestIds: string[] }
+    result: { deletedRequestIds: string[]; deletedSessionIds: string[] }
   }
   'bots.answerChange': {
     params: {
@@ -2452,7 +2632,9 @@ export interface HostContract {
   'workflows.answerSuggestion': {
     params: {
       id: string
-      answer: 'start' | 'decline' | 'another' | 'reconsider' | 'save' | 'not_save'
+      answer: 'start' | 'decline' | 'another' | 'reconsider' | 'save' | 'not_save' | 'revoke'
+      // Optional short reason when manually revoking a suggestion card.
+      reason?: string
       // The first step's agent and its option values, as the session runs them.
       agentId?: AgentId
       options?: Record<string, string | boolean>
@@ -2460,6 +2642,11 @@ export interface HostContract {
       placement?: import('./workflow').WorkflowPlacement
       // Explicit task-level permission override for `start`, or `'inherit'` for the source session.
       permissionMode?: WorkflowPermissionMode | 'inherit'
+      // Optional per-task step model policy for `start`: Auto or locked Agent/model/effort.
+      stepModel?: TaskStepModelPolicy
+      // Optional global circuit breaker overrides for `start` (`null` clears workflow default).
+      maxRounds?: number | null
+      maxDurationMinutes?: number | null
       // Optional BCP 47 UI language tag of the client starting the task, for auto-generated titles.
       language?: string
     }
@@ -2495,6 +2682,32 @@ export interface HostContract {
   'tasks.runLocal': { params: { taskId: string; stepId: string }; result: TaskView }
   // 退回达到上限后单次追加 +1 轮上限并继续推进。
   'tasks.extendSendBackLimit': { params: { taskId: string; stepId: string }; result: TaskView }
+  // 命中全局时长或轮数熔断后，由人工追加轮数/时长（或解除上限）并恢复推进。
+  'tasks.extendCircuitBreaker': {
+    params: {
+      taskId: string
+      addRounds?: number
+      addDurationMinutes?: number
+      unlimited?: boolean
+      note?: string
+    }
+    result: TaskView
+  }
+  // 为本次工作流标记跳过本地套餐限额预检并立即恢复当前受限步骤。
+  'tasks.ignorePlanLimits': {
+    params: { taskId: string; stepId?: string; note?: string }
+    result: TaskView
+  }
+  // Adjusts a running task's effective Auto candidate pool without modifying global settings.
+  'tasks.setAutoPool': {
+    params: { taskId: string; pool: AutoModelCandidate[] | null }
+    result: TaskView
+  }
+  // Explicitly permits same-model review for a step blocked by a review-separation pool conflict.
+  'tasks.allowSharedReview': {
+    params: { taskId: string; stepId: string }
+    result: TaskView
+  }
   'tasks.cancel': { params: { taskId: string }; result: TaskView }
   // A task that is not running, with its steps' sessions.
   'tasks.delete': { params: { taskId: string }; result: void }
@@ -2512,6 +2725,7 @@ export interface HostContract {
       pinned?: boolean
       archived?: boolean
       unread?: boolean
+      permissionMode?: WorkflowPermissionMode
     }
     result: TaskView
   }
@@ -2527,6 +2741,8 @@ export interface HostContract {
       projectPath: string | null
       parentId?: string
       options?: Record<string, string | boolean>
+      /** 显式指定预建会话使用的模型服务商；传 null 表示显式切回官方账号；省略时沿用默认配置。 */
+      provider?: SessionProviderView | null
       replace?: boolean
     }
     result: SessionSummary
@@ -2591,10 +2807,11 @@ export interface HostContract {
   }
   // The sessions whose messages hold every word of `query`, most recently updated first, each
   // with its latest such message; the sessions a session list shows, at most 100. Empty for a
-  // query of fewer than 2 characters. `indexing` is present while the index is built, and the
-  // hits may then be fewer than there are.
+  // query of fewer than 2 characters. Set `includeArchived` to also search archived sessions and
+  // sessions inside archived projects on demand. `indexing` is present while the index is built,
+  // and the hits may then be fewer than there are.
   'sessions.search': {
-    params: { query: string }
+    params: { query: string; includeArchived?: boolean }
     result: { hits: ConversationHit[]; indexing?: SearchIndexing | null }
   }
   // The messages of one session that hold every word of `query`, oldest first, for finding in the
@@ -2618,7 +2835,12 @@ export interface HostContract {
       text: string
       language: string
     }
-    result: { translation: string; agent: string; model?: string | null }
+    result: {
+      translation: string
+      agent: string
+      model?: string | null
+      fallbackFrom?: string | null
+    }
   }
   'sessions.watch': { params: { sessionId: string }; result: void }
   'sessions.unwatch': { params: { sessionId: string }; result: void }
@@ -2654,7 +2876,10 @@ export interface HostContract {
     params: { sessionId: string; taskId: string; maxBytes?: number; beforeOffset?: number }
     result: TaskLogResult
   }
-  'sessions.retry': { params: { sessionId: string }; result: void }
+  'sessions.retry': {
+    params: { sessionId: string; switchAgent?: RetrySwitchAgentParams }
+    result: void
+  }
   // Drops the continuation Kettu planned after the plan window that stopped the last turn resets.
   'sessions.cancelContinue': { params: { sessionId: string }; result: void }
   // Explicitly resumes a session interrupted by a host restart, update, or crash.
@@ -2662,10 +2887,33 @@ export interface HostContract {
   // Dismisses the interrupted-by-restart marker on a session without sending a prompt.
   'sessions.dismissInterrupted': { params: { sessionId: string }; result: void }
   // Asks a side question, answered beside the session; the answer arrives in `sideChat` patches.
-  // `agentId` picks the agent that answers for a session whose own agent cannot, and is kept.
+  // While an answer is running, `mode: 'steer'` attempts live steering into the active turn (Codex)
+  // and safely falls back to queuing when steering is unavailable or fails; otherwise it queues.
+  // `agentId` picks the answering agent (persisted for `none` sessions; routes cross-agent overrides
+  // to the hidden path). Optional `model`, `effort` and `fast` override the session's active config.
   'sessions.sideAsk': {
-    params: { sessionId: string; question: string; quote?: string; agentId?: AgentId }
-    result: void
+    params: {
+      sessionId: string
+      question: string
+      quote?: string
+      agentId?: AgentId
+      model?: string
+      effort?: string
+      fast?: boolean
+      mode?: 'queue' | 'steer'
+      images?: SideChatImageInput[]
+    }
+    result: SideChatAskResult
+  }
+  // Removes a pending question from the session's side-chat queue.
+  'sessions.sideUnqueue': {
+    params: { sessionId: string; itemId: string }
+    result: { removed: boolean }
+  }
+  // Steers a queued side question into the running Codex side-chat turn, or keeps it queued.
+  'sessions.sideSteer': {
+    params: { sessionId: string; itemId: string }
+    result: { outcome: 'steered' | 'queued' }
   }
   // Stops the side question being answered.
   'sessions.sideStop': { params: { sessionId: string }; result: void }
@@ -2742,6 +2990,8 @@ export interface HostContract {
       agentId: AgentId
       content: UserContent[]
       options?: Record<string, string | boolean>
+      /** 交接目标使用的模型服务商；传 null 表示显式切回官方账号。 */
+      provider?: SessionProviderView | null
       summarize?: boolean
       language?: string
     }
@@ -2812,6 +3062,11 @@ export interface HostContract {
     params: { sessionId: string; title: string | null }
     result: void
   }
+  /** 统一跨机调度 RPC：受控清除目标会话的未读标记（严禁误清除等待审批或错误状态）。 */
+  'sessions.toolMarkRead': {
+    params: { sessionId: string }
+    result: RemoteToolMarkReadResult
+  }
   /** Internal Bot RPC forwarding a Bot or escalated user decision back to a remote work session. */
   'sessions.toolRespondPermission': {
     params: {
@@ -2865,6 +3120,13 @@ export interface HostContract {
     params: { sessionId: string; command: string; notify: boolean }
     result: { terminalId: string; notified: boolean }
   }
+  /**
+   * 在当前会话的工作目录（含 worktree）对应的内置终端中一键运行已持久化的项目脚本。
+   */
+  'sessions.runProjectScript': {
+    params: { sessionId: string; scriptId: string }
+    result: { terminalId: string }
+  }
   'sessions.unqueue': {
     params: { sessionId: string; itemId: string; holdForUndo?: boolean }
     result: void
@@ -2907,10 +3169,13 @@ export interface HostContract {
   // context in `language` (or the host's UI language when omitted), overriding any previous title.
   'sessions.regenerateTitle': {
     params: { sessionId: string; language?: string }
-    result: { title: string }
+    result: { title: string; agent?: string; fallbackFrom?: string }
   }
   'sessions.close': { params: { sessionId: string }; result: void }
-  'sessions.pin': { params: { sessionId: string; pinned: boolean }; result: void }
+  'sessions.pin': {
+    params: { sessionId: string; pinned: boolean; scope?: SessionPinScope }
+    result: void
+  }
   /**
    * `subSessions: false` archives the session alone, its sub-sessions staying in the list on their
    * own until it is restored; without it, its whole tree is archived.
@@ -2978,7 +3243,7 @@ export interface HostContract {
   // project's preferred agent from the branch's commits and files.
   'git.pullRequestDraft': {
     params: { projectPath: string; base: string }
-    result: { title: string; body: string }
+    result: { title: string; body: string; agent?: string; fallbackFrom?: string }
   }
   'git.incoming': {
     params: { projectPath: string; from: 'upstream' | 'base' }
@@ -3012,6 +3277,19 @@ export interface HostContract {
   }
   // Puts the files back as HEAD has them; an untracked or added file is removed.
   'git.discardChanges': { params: { projectPath: string; paths: string[] }; result: GitOperation }
+  // Lists stash entries, newest first (`stash@{0}` first).
+  'git.stashes': { params: { projectPath: string }; result: StashEntry[] }
+  // Saves working tree changes onto the stash stack.
+  'git.stashPush': {
+    params: { projectPath: string; message?: string; includeUntracked?: boolean }
+    result: GitOperation
+  }
+  // Applies a stash entry onto the working tree while keeping it on the stack.
+  'git.stashApply': { params: { projectPath: string; ref: string }; result: GitOperation }
+  // Applies a stash entry and removes it from the stack when it applies cleanly.
+  'git.stashPop': { params: { projectPath: string; ref: string }; result: GitOperation }
+  // Permanently removes a stash entry from the stack.
+  'git.stashDrop': { params: { projectPath: string; ref: string }; result: GitOperation }
   'git.pullRequest': { params: { url: string; fresh?: boolean }; result: PullRequest }
   // A github.com issue URL, which may turn out to be a pull request.
   'git.issue': { params: { url: string; fresh?: boolean }; result: IssueLookup }
@@ -3022,7 +3300,10 @@ export interface HostContract {
     params: { owner: string; repo: string; query: string }
     result: RepositoryReferenceSearchResult
   }
-  'git.watchReferences': { params: { urls: string[]; boardUrls?: string[] }; result: void }
+  'git.watchReferences': {
+    params: { urls: string[]; boardUrls?: string[]; refresh?: boolean }
+    result: void
+  }
   // A chip's author; null when GitHub's avatar host has no picture for the login.
   'git.avatarUrl': { params: { login: string }; result: string | null }
   'git.currentPullRequest': { params: { projectPath: string }; result: PullRequest | null }
@@ -3041,12 +3322,18 @@ export interface HostContract {
   // A draft's attachment, kept until it is sent or removed; see attachments in the session model.
   // `grantId`: a file or folder main granted for a pick or a drop. `projectPath` and `path`: one
   // an `@` mention named, relative to the project and checked as `files.read` checks a path.
+  // `folderPath`: an existing readable folder on this host, chosen for temporary session-only
+  // attachment from a remote or web composer without changing sidebar project settings.
+  // `filePath`: an existing readable file on this host, chosen from a remote or web composer's
+  // host file browser without uploading through the controlling device.
   'attachments.add': {
     params: {
       source:
         | { bytes: ArrayBuffer; mimeType: string; name: string }
         | { grantId: string }
         | { projectPath: string; path: string }
+        | { folderPath: string }
+        | { filePath: string }
       thumb: string | null
     }
     result: Attachment
@@ -3121,9 +3408,28 @@ export interface HostContract {
     result: void
   }
   // The address at which the agent host serves an HTML file of the session's folder, read-only on
-  // the loopback address, for Kettu's browser on the same computer; `path` is relative to that
-  // folder. A paired device is refused it.
+  // the loopback address, for Kettu's browser (or a paired desktop client forwarding that port).
   'files.preview': { params: { sessionId: string; path: string }; result: string }
+  // Host-wide filesystem browsing and editing outside project roots (for local windows and paired
+  // owner devices). Paths may be absolute or `~`/`~/...`.
+  'fs.roots': { params: void; result: HostFsRootsResult }
+  'fs.listDir': {
+    params: { path: string; includeHidden?: boolean; limit?: number }
+    result: HostFsListDirResult
+  }
+  'fs.stat': { params: { path: string }; result: HostFsStatResult }
+  'fs.read': {
+    params: { path: string; asText?: boolean }
+    result: FileContent
+    deviceResult: DeviceFileContent
+  }
+  'fs.write': {
+    params: { path: string; text: string; version: string | null }
+    result: FileWritten
+  }
+  'fs.mkdir': { params: { path: string }; result: void }
+  'fs.rename': { params: { from: string; to: string }; result: void }
+  'fs.delete': { params: { paths: string[]; permanently?: boolean }; result: void }
   // `path` as the thread writes it: absolute, `~/`, a `file:` URI, or relative to `projectPath`,
   // the session's folder. `sessionId` lets a file outside it through when that thread names it.
   'media.open': {
@@ -3395,6 +3701,22 @@ export interface HostContract {
     params: { sessionId: string; entryId: string }
     result: { artifactId: string; version: number }
   }
+  // Answers a visual decision card (`pick`, `revise` with required note, or `none`); first answer wins.
+  'decisions.answer': {
+    params: {
+      sessionId: string
+      entryId: string
+      kind: DecisionAnswerKind
+      optionId?: string
+      note?: string
+    }
+    result: { answeredAt: number; undoUntil: number }
+  }
+  // Undoes the latest decision answer: cancels dispatch within 1.2 s, or sends an undo notice after.
+  'decisions.undo': {
+    params: { sessionId: string; entryId: string }
+    result: { dispatched: boolean }
+  }
   // Any window's or device's answer to a new site's card, `entryId`, which goes to the page that
   // asked; the first counts, as for `permissions.respond`.
   'browser.answerOrigin': {
@@ -3436,6 +3758,15 @@ export interface HostContract {
     params: { sessionId: string; entryId: string; decision: ProjectHooksDecision }
     result: void
   }
+  // One-click allow & reload for a session whose project config was previously skipped.
+  'sessions.allowProjectConfig': {
+    params: { sessionId: string }
+    result: AllowProjectConfigResult
+  }
+  // Settings › Project config: inspect, switch to allowed, or reset per-folder authorization decisions.
+  'projectConfig.consents': { params: void; result: ProjectConfigConsentRow[] }
+  'projectConfig.allow': { params: { folder: string }; result: void }
+  'projectConfig.reset': { params: { folder: string }; result: void }
   // What became of a problem report the agent drafted, from the window or device that sent, saved
   // or dropped it; the first answer counts.
   'sessions.answerReport': {
@@ -3458,6 +3789,8 @@ export interface HostContract {
       projectPaths?: string[]
       /** A lower level than the card asked for; the card's level when absent. */
       level?: BotGrantLevel
+      /** When true with `allow_permanent` on an unregistered local folder, registers it as a sidebar project. */
+      registerProject?: boolean
     }
     result: void
   }
@@ -3523,6 +3856,36 @@ export interface HostContract {
     params: { sessionId: string; entryId: string }
     result: void
   }
+  // macOS file access cards: decline, single-file picker copy, live probe, reopen, and fallback actions.
+  'fileAccess.decline': {
+    params: { sessionId: string; entryId: string }
+    result: void
+  }
+  'fileAccess.pickFile': {
+    params: {
+      sessionId: string
+      entryId: string
+      path?: string
+      runningSend?: 'queue' | 'steer'
+    }
+    result: { cancelled: boolean; copiedPath?: string }
+  }
+  'fileAccess.probe': {
+    params: { sessionId?: string; entryId?: string }
+    result: { granted: boolean }
+  }
+  'fileAccess.reopen': {
+    params: { sessionId: string; entryId: string }
+    result: { ok: boolean }
+  }
+  'fileAccess.dismissFallback': {
+    params: { sessionId: string; entryId: string }
+    result: void
+  }
+  'fileAccess.completeFallback': {
+    params: { sessionId: string; entryId: string; runningSend?: 'queue' | 'steer' }
+    result: { sent: boolean }
+  }
   // Managed SSH Servers: session approval card answers, active leases, and live connection probes.
   'sessions.answerSshAccess': {
     params: {
@@ -3559,9 +3922,85 @@ export interface HostContract {
     params: { leaseId?: string; all?: boolean }
     result: { revoked: number }
   }
+  'ssh.listForwards': {
+    params: { sessionId?: string } | void
+    result: SshPortForward[]
+  }
+  'ssh.stopForward': {
+    params: { id?: string; sessionId?: string; all?: boolean }
+    result: { stopped: number }
+  }
   'ssh.probeServers': {
     params: { serverIds: string[] }
     result: SshTestResult[]
+  }
+  // 本机静态模型服务商库（不含自建运行时网关）。
+  'providers.list': { params: void; result: ProviderEntry[] }
+  'providers.get': { params: { providerId: string }; result: ProviderEntry | null }
+  'providers.presets': { params: { refresh?: boolean } | void; result: ProviderPresetsState }
+  'providers.create': { params: ProviderCreateInput; result: ProviderEntry }
+  'providers.update': {
+    params: { providerId: string; patch: ProviderUpdatePatch }
+    result: ProviderEntry
+  }
+  'providers.setKey': {
+    params: { providerId: string; apiKey: string }
+    result: ProviderEntry
+  }
+  'providers.clearKey': { params: { providerId: string }; result: ProviderEntry }
+  'providers.remove': { params: { providerId: string }; result: void }
+  'providers.test': { params: ProviderTestInput; result: ProviderTestResult }
+  'providers.refreshBalance': {
+    params: { providerId: string }
+    result: ProviderBalanceReading | null
+  }
+  'providers.syncModels': { params: { providerId: string }; result: ProviderSyncModelsResult }
+  'providers.applyModelSync': { params: ProviderSyncApplyInput; result: ProviderEntry }
+  'providers.discover': {
+    params: ProviderDiscoverInput | undefined
+    result: DiscoveredConfigProvider[]
+  }
+  'providers.import': { params: ProviderImportInput; result: ProviderImportResult }
+  'agentProviders.listAll': { params: void; result: Partial<Record<AgentId, AgentProvidersConfig>> }
+  'agentProviders.get': { params: { agentId: AgentId }; result: AgentProvidersConfig }
+  'agentProviders.setSelected': {
+    params: { agentId: AgentId; selections: AgentProviderSelectionInput[] }
+    result: AgentProvidersConfig
+  }
+  'agentProviders.updateBinding': {
+    params: { agentId: AgentId; binding: AgentProviderBindingUpdateInput }
+    result: AgentProvidersConfig
+  }
+  'agentProviders.disconnect': {
+    params: { agentId: AgentId; providerId: string }
+    result: AgentProvidersConfig
+  }
+  'agentProviders.setDefault': {
+    params: { agentId: AgentId; choice: AgentDefaultProviderChoice | null }
+    result: AgentProvidersConfig
+  }
+  'agentProviders.discover': {
+    params: { agentId: AgentId }
+    result: DiscoveredConfigProvider[]
+  }
+  'agentProviders.import': {
+    params: {
+      agentId: AgentId
+      discoveredId: string
+      name: string
+      bindAgent?: boolean
+    }
+    result: AgentProviderImportResult
+  }
+  // Installs the protocol converter when it is missing; answers once it is there or failed.
+  'protocolBridge.ensure': { params: void; result: ProtocolBridgeStatus }
+  'sessions.setProvider': {
+    params: {
+      sessionId: string
+      provider: SessionProviderView | null
+      sameProtocol?: boolean
+    }
+    result: SessionProviderSwitchResult
   }
 }
 
@@ -3601,9 +4040,8 @@ export const HOST_METHODS = [
   'agents.finishAgyLogin',
   'agents.cancelAgyLogin',
   'agents.probeAgyFolder',
-  'agents.probeAgyKeychain',
-  'agents.importAgyToken',
   'agents.logout',
+  'agents.clearCredentials',
   'agents.providerAction',
   'agents.retry',
   'agents.reinstall',
@@ -3638,6 +4076,7 @@ export const HOST_METHODS = [
   'agents.draftReport',
   'mcp.status',
   'mcp.retry',
+  'mcp.rotateExternalToken',
   'market.catalog',
   'market.search',
   'market.keys',
@@ -3658,6 +4097,7 @@ export const HOST_METHODS = [
   'market.checkMcp',
   'market.mcpChecks',
   'market.connect',
+  'market.openConnect',
   'market.detectSignIn',
   'market.cancelConnect',
   'market.disconnect',
@@ -3715,6 +4155,7 @@ export const HOST_METHODS = [
   'projects.add',
   'projects.update',
   'projects.rescan',
+  'projects.detectIcons',
   'projects.deepScan',
   'projects.cancelDeepScan',
   'projects.addRepository',
@@ -3724,11 +4165,17 @@ export const HOST_METHODS = [
   'projects.touch',
   'projects.pin',
   'projects.move',
+  'projects.groups',
+  'projects.createGroup',
+  'projects.renameGroup',
+  'projects.deleteGroup',
+  'projects.reorderGroups',
   'projects.setPinnedOrder',
   'projects.setSessionSort',
   'projects.noProject',
   'projects.worktreeSettings',
   'projects.setWorktreeSettings',
+  'projects.mcp',
   'paths.complete',
   'paths.drives',
   'paths.mkdir',
@@ -3766,6 +4213,8 @@ export const HOST_METHODS = [
   'sessions.taskOutput',
   'sessions.taskLog',
   'sessions.sideAsk',
+  'sessions.sideUnqueue',
+  'sessions.sideSteer',
   'sessions.sideStop',
   'sessions.sideClear',
   'sessions.sideAgents',
@@ -3798,6 +4247,7 @@ export const HOST_METHODS = [
   'sessions.toolStop',
   'sessions.toolArchive',
   'sessions.toolRename',
+  'sessions.toolMarkRead',
   'sessions.toolRespondPermission',
   'sessions.copyBotWork',
   'sessions.deleteBotWork',
@@ -3807,6 +4257,7 @@ export const HOST_METHODS = [
   'sessions.contextEstimates',
   'sessions.queue',
   'sessions.runCommand',
+  'sessions.runProjectScript',
   'sessions.unqueue',
   'sessions.restoreUnqueued',
   'sessions.discardUnqueued',
@@ -3870,6 +4321,7 @@ export const HOST_METHODS = [
   'bots.archiveRequests',
   'bots.cleanupRequests',
   'bots.unarchiveRequests',
+  'bots.deleteRequests',
   'bots.answerChange',
   'bots.dismissIdle',
   'bots.uploadAvatar',
@@ -3952,6 +4404,10 @@ export const HOST_METHODS = [
   'tasks.reopenRound',
   'tasks.runLocal',
   'tasks.extendSendBackLimit',
+  'tasks.extendCircuitBreaker',
+  'tasks.ignorePlanLimits',
+  'tasks.setAutoPool',
+  'tasks.allowSharedReview',
   'tasks.cancel',
   'tasks.delete',
   'tasks.note',
@@ -3981,6 +4437,11 @@ export const HOST_METHODS = [
   'git.publishBranch',
   'git.commitChanges',
   'git.discardChanges',
+  'git.stashes',
+  'git.stashPush',
+  'git.stashApply',
+  'git.stashPop',
+  'git.stashDrop',
   'git.pullRequest',
   'git.issue',
   'git.stack',
@@ -4016,6 +4477,14 @@ export const HOST_METHODS = [
   'files.upload',
   'files.delete',
   'files.preview',
+  'fs.roots',
+  'fs.listDir',
+  'fs.stat',
+  'fs.read',
+  'fs.write',
+  'fs.mkdir',
+  'fs.rename',
+  'fs.delete',
   'media.open',
   'media.authorize',
   'usage.summary',
@@ -4076,6 +4545,8 @@ export const HOST_METHODS = [
   'genui.submit',
   'genui.dismiss',
   'genui.promote',
+  'decisions.answer',
+  'decisions.undo',
   'browser.answerOrigin',
   'devices.answerAccess',
   'devices.revokeAccess',
@@ -4086,6 +4557,10 @@ export const HOST_METHODS = [
   'computer.answerApp',
   'sessions.answerProjectMcp',
   'sessions.answerProjectHooks',
+  'sessions.allowProjectConfig',
+  'projectConfig.consents',
+  'projectConfig.allow',
+  'projectConfig.reset',
   'sessions.answerReport',
   'sessions.answerMemory',
   'sessions.answerBotTargetAccess',
@@ -4104,12 +4579,44 @@ export const HOST_METHODS = [
   'computer.handBack',
   'computer.show',
   'computer.declineSetup',
+  'fileAccess.decline',
+  'fileAccess.pickFile',
+  'fileAccess.probe',
+  'fileAccess.reopen',
+  'fileAccess.dismissFallback',
+  'fileAccess.completeFallback',
   'sessions.answerSshAccess',
   'sessions.answerSshExec',
   'sessions.answerSshRollout',
   'ssh.listLeases',
   'ssh.revokeLease',
+  'ssh.listForwards',
+  'ssh.stopForward',
   'ssh.probeServers',
+  'providers.list',
+  'providers.get',
+  'providers.presets',
+  'providers.create',
+  'providers.update',
+  'providers.setKey',
+  'providers.clearKey',
+  'providers.remove',
+  'providers.test',
+  'providers.refreshBalance',
+  'providers.syncModels',
+  'providers.applyModelSync',
+  'providers.discover',
+  'providers.import',
+  'agentProviders.listAll',
+  'agentProviders.get',
+  'agentProviders.setSelected',
+  'agentProviders.updateBinding',
+  'agentProviders.disconnect',
+  'agentProviders.setDefault',
+  'agentProviders.discover',
+  'agentProviders.import',
+  'protocolBridge.ensure',
+  'sessions.setProvider',
 ] as const satisfies readonly HostMethod[]
 
 /** `sessions.list({ since })` 返回的修订号增量同步结果。 */
@@ -4139,10 +4646,17 @@ export type HostEvent =
   | { type: 'agent.removed'; agentId: AgentId }
   | { type: 'agent.options'; options: AgentOptions }
   | { type: 'ssh.leases'; leases: SshAccessLease[] }
+  | { type: 'ssh.forwards'; forwards: SshPortForward[] }
   // To the port whose `agents.authenticate` runs: the agent's sign-in page, for its device to open.
   | { type: 'agents.signInLink'; agentId: AgentId; url: string }
-  // `noProject` is absent from hosts that cannot pin No project.
-  | { type: 'projects.changed'; projects: Project[]; noProject?: NoProject }
+  // `noProject` is absent from hosts that cannot pin No project; `projectGroups` is absent from
+  // older hosts that do not support named project groups.
+  | {
+      type: 'projects.changed'
+      projects: Project[]
+      noProject?: NoProject
+      projectGroups?: ProjectGroup[]
+    }
   | { type: 'projects.deepScanProgress'; progress: ProjectDeepScanProgress }
   | { type: 'environment.changed'; info: EnvironmentInfo }
   | { type: 'git.changed'; status: GitStatus }
@@ -4207,6 +4721,12 @@ export type HostEvent =
   | { type: 'artifacts.consentSettled'; requestId: string; artifactId: string; reload: boolean }
   // What Settings › Artifacts lists changed.
   | { type: 'artifacts.consentsChanged' }
+  // What Settings › Project config lists changed (`folder` and `action` optional for older hosts).
+  | {
+      type: 'projectConfig.consentsChanged'
+      folder?: string
+      action?: 'allow' | 'reset' | 'answer'
+    }
   | { type: 'routine.changed'; routine: RoutineView } // a routine, its state or its next run
   | { type: 'routine.removed'; routineId: string }
   | { type: 'task.changed'; task: TaskView }
@@ -4217,6 +4737,7 @@ export type HostEvent =
   | { type: 'bot.changed'; bot: BotView } // Bot definition, role, channels or aggregate status changed
   | { type: 'bot.removed'; botId: string }
   | { type: 'bot.request'; request: BotRequest } // Dispatched work or offline pending item updated
+  | { type: 'bot.requestsRemoved'; botId: string; requestIds: string[] }
   | { type: 'bot.memoryProposals'; botId: string; proposals: BotMemoryProposal[] } // Bot memories waiting for the user
   | { type: 'bot.channelsChanged'; channels: BotChannelView[] } // Plugin Bot channel states or config changed
   | { type: 'bot.targetsChanged' } // This computer's target metadata (such as its display name) changed
@@ -4236,6 +4757,10 @@ export type HostEvent =
   | { type: 'browser.askAnswered'; sessionId: string; outcome: ControlOutcome }
   // To ports watching or showing a session: the session's reported browser tabs changed.
   | { type: 'browser.tabs'; sessionId: string; tabs: SessionBrowserTab[] }
+  | { type: 'providers.changed' }
+  | { type: 'agentProviders.changed'; agentId: AgentId }
+  // The protocol converter's download started, moved on, finished or failed.
+  | { type: 'protocolBridge.changed'; status: ProtocolBridgeStatus }
 
 /** 后台任务完整运行日志的分段读取结果（供居中日志弹窗按需向前分页加载与实时跟随）。 */
 export interface TaskLogResult {

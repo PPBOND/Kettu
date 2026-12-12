@@ -1,0 +1,631 @@
+// Provider detail page: compact hero, family-row model picker with sync/add/batch select,
+// connection card (API key, 3 protocol rows with last results, balance or dashboard link,
+// error alert when unhealthy), and Remove action. No "Used in" section.
+
+import { useEffect, useMemo, useState } from 'react'
+import {
+  Add01Icon,
+  ArrowLeft01Icon,
+  ArrowUpRight01Icon,
+  Cancel01Icon,
+  MoreHorizontalIcon,
+  RefreshIcon,
+  Tick02Icon,
+} from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
+import {
+  PROVIDER_PROTOCOLS,
+  type ModelProvider,
+  type ProviderModel,
+  type ProviderPreset,
+  type ProviderSyncModelsResult,
+} from '@shared/providers'
+import { Icon } from '@renderer/components/affect/app-shell'
+import { ProviderMark } from '@renderer/components/providers/provider-mark'
+import { useRefresh } from '@renderer/components/refresh'
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
+import { Spinner } from '@renderer/components/ui/spinner'
+import { toast } from '@renderer/components/ui/toast'
+import { mediumAgo } from '@renderer/lib/format'
+import { errorMessage } from '@renderer/lib/host'
+import { useNow } from '@renderer/lib/use-now'
+import { useHostScope } from '@renderer/stores/host-scope'
+import {
+  loadHostProviders,
+  useHostProviders,
+  useProvidersActions,
+} from '@renderer/stores/providers'
+import { openProviderSettings } from '@renderer/stores/view'
+import { ControlError, IconAction, SetButton } from '../controls'
+import { EmptyCard, PendingCard } from '../rows'
+import {
+  enabledModelsCount,
+  formatCurrencyAmount,
+  hostOfEndpoints,
+  openExternalUrl,
+  presetConsoleName,
+  protocolBrandId,
+  protocolShortName,
+  providerErrorKindOf,
+  shortEndpointUrl,
+} from './helpers'
+import { ModelFamilyPicker } from './model-family-picker'
+import { ProviderErrorAlert } from './provider-alert'
+import {
+  EditEndpointsDialog,
+  ModelMetaDialog,
+  RemoveProviderConfirmDialog,
+  SyncModelsDialog,
+  UpdateKeyDialog,
+} from './provider-detail-dialogs'
+
+export function ProviderDetailPage({ providerId }: { providerId: string }) {
+  const { t } = useTranslation('settings')
+  const { hostId, request } = useHostScope()
+  const state = useHostProviders(hostId)
+  const actions = useProvidersActions()
+
+  useEffect(() => {
+    if (!state.loaded && !state.loading) {
+      void loadHostProviders({ hostId, request })
+    }
+  }, [hostId, request, state.loaded, state.loading])
+
+  const provider = useMemo(
+    () => state.providers.find((item) => item.id === providerId) ?? null,
+    [state.providers, providerId],
+  )
+  const presetId = provider?.presetId ?? null
+  const preset = useMemo(
+    () => (presetId ? (state.presets?.presets.find((p) => p.id === presetId) ?? null) : null),
+    [state.presets, presetId],
+  )
+
+  if (!state.loaded && state.loading) {
+    return <PendingCard label={t('sections.providers')} />
+  }
+
+  if (!provider) {
+    return (
+      <div>
+        <button type="button" className="k-back" onClick={() => openProviderSettings(null)}>
+          <Icon icon={ArrowLeft01Icon} size={14} />
+          {t('providers.detail.back')}
+        </button>
+        <EmptyCard title={t('providers.list.empty')} />
+      </div>
+    )
+  }
+
+  return <ProviderDetailBody provider={provider} preset={preset} actions={actions} />
+}
+
+function ProviderDetailBody({
+  provider,
+  preset,
+  actions,
+}: {
+  provider: ModelProvider
+  preset: ProviderPreset | null
+  actions: ReturnType<typeof useProvidersActions>
+}) {
+  const { t } = useTranslation('settings')
+  const now = useNow()
+  const testRefresh = useRefresh()
+  const balanceRefresh = useRefresh()
+
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [keyDialogOpen, setKeyDialogOpen] = useState(false)
+  const [endpointsDialogOpen, setEndpointsDialogOpen] = useState(false)
+  const [modelDialogTarget, setModelDialogTarget] = useState<{
+    open: boolean
+    model: ProviderModel | null
+  }>({ open: false, model: null })
+  const [syncOpen, setSyncOpen] = useState(false)
+  const [syncLoading, setSyncLoading] = useState(false)
+  const [syncPreview, setSyncPreview] = useState<ProviderSyncModelsResult | null>(null)
+  const [syncError, setSyncError] = useState<string | null>(null)
+  const [removeOpen, setRemoveOpen] = useState(false)
+
+  const currency =
+    provider.currency ?? provider.balance?.currency ?? provider.budget?.currency ?? 'USD'
+  const hostLabel = hostOfEndpoints(provider.endpoints)
+  const isPreset = provider.kind === 'preset' || provider.presetId !== null
+  const enabledCount = enabledModelsCount(provider.models)
+  const totalCount = provider.models.length
+  const errorKind = providerErrorKindOf(provider)
+  const consoleLabel = preset ? presetConsoleName(preset) : provider.name
+
+  const testedAgoLabel =
+    provider.status.checkedAt !== null
+      ? now - provider.status.checkedAt < 60_000
+        ? t('providers.detail.testedJustNow')
+        : t('providers.detail.testedAgo', { ago: mediumAgo(provider.status.checkedAt, now) })
+      : null
+
+  const heroStatusTone: 'ok' | 'warn' | 'bad' | 'idle' =
+    provider.status.state === 'unreachable' && provider.isLocal
+      ? 'warn'
+      : provider.status.state === 'auth_error' ||
+          provider.status.state === 'error' ||
+          provider.status.state === 'unreachable'
+        ? 'bad'
+        : provider.status.state === 'unknown'
+          ? 'idle'
+          : 'ok'
+
+  const heroStatusText = (() => {
+    if (provider.status.state === 'unreachable' && provider.isLocal) {
+      return t('providers.list.statusLocalDown')
+    }
+    if (provider.status.state === 'auth_error') {
+      return t('providers.list.statusAuthError')
+    }
+    if (provider.status.state === 'unreachable') {
+      return t('providers.list.statusUnreachable')
+    }
+    if (provider.status.state === 'error') {
+      return t('providers.list.statusError')
+    }
+    if (provider.status.state === 'unknown') {
+      return t('providers.list.statusUntested')
+    }
+    return testedAgoLabel
+      ? `${t('providers.list.statusConnected')} · ${testedAgoLabel}`
+      : t('providers.list.statusConnected')
+  })()
+
+  const runConnectionTest = () => {
+    setActionError(null)
+    void testRefresh
+      .run(async () => {
+        await actions.test({ providerId: provider.id })
+        await actions.refresh()
+      })
+      .catch((e: unknown) => setActionError(errorMessage(e)))
+  }
+
+  const runBalanceRefresh = () => {
+    setActionError(null)
+    void balanceRefresh
+      .run(() => actions.refreshBalance(provider.id))
+      .catch((e: unknown) => setActionError(errorMessage(e)))
+  }
+
+  const openSync = () => {
+    setSyncOpen(true)
+    setSyncLoading(true)
+    setSyncPreview(null)
+    setSyncError(null)
+    void actions
+      .syncModels(provider.id)
+      .then((preview) => setSyncPreview(preview))
+      .catch((e: unknown) => setSyncError(errorMessage(e)))
+      .finally(() => setSyncLoading(false))
+  }
+
+  const toggleModelEnabled = (modelId: string, enabled: boolean) => {
+    setActionError(null)
+    const nextModels = provider.models.map((m) =>
+      m.id === modelId ? { ...m, enabled, isNew: undefined, userModified: true } : m,
+    )
+    void actions
+      .updateProvider(provider.id, { models: nextModels })
+      .catch((e: unknown) => setActionError(errorMessage(e)))
+  }
+
+  const batchSetModelsEnabled = (modelIds: readonly string[], enabled: boolean) => {
+    setActionError(null)
+    const target = new Set(modelIds)
+    const nextModels = provider.models.map((m) =>
+      target.has(m.id) ? { ...m, enabled, isNew: undefined, userModified: true } : m,
+    )
+    void actions
+      .updateProvider(provider.id, { models: nextModels })
+      .catch((e: unknown) => setActionError(errorMessage(e)))
+  }
+
+  const upsertModel = async (nextModel: ProviderModel) => {
+    const exists = provider.models.some((m) => m.id === nextModel.id)
+    const nextModels = exists
+      ? provider.models.map((m) => (m.id === nextModel.id ? nextModel : m))
+      : [...provider.models, nextModel]
+    await actions.updateProvider(provider.id, { models: nextModels })
+  }
+
+  const maskedKey = (() => {
+    if (!provider.key.set) {
+      return provider.isLocal
+        ? t('providers.detail.connection.keyNotNeeded')
+        : t('providers.detail.connection.keyUnset')
+    }
+    const prefix = provider.presetId === 'openai' ? 'sk-proj-' : 'sk-'
+    return `${prefix}••••${provider.key.last4 ?? '••••'}`
+  })()
+
+  const balance = provider.balance
+  const hasBalanceApi = !provider.isLocal && provider.balanceSpec !== null
+  const dashboardUrl = preset?.dashboardUrl || preset?.keyUrl || null
+  const isTesting = testRefresh.phase === 'turning'
+
+  const allSelected = totalCount > 0 && enabledCount === totalCount
+
+  return (
+    <div className="kmp-detail">
+      <button type="button" className="k-back" onClick={() => openProviderSettings(null)}>
+        <Icon icon={ArrowLeft01Icon} size={14} />
+        {t('providers.detail.back')}
+      </button>
+
+      {/* Compact hero */}
+      <header className="kmp-hero">
+        <ProviderMark
+          id={provider.icon || provider.presetId || provider.id}
+          name={provider.name}
+          isLocal={provider.isLocal}
+          size={40}
+          boxSize={40}
+        />
+        <div className="kmp-hero__t">
+          <h1>{provider.name}</h1>
+          {hostLabel && (
+            <p>
+              <span className="k-mono">{hostLabel}</span>
+            </p>
+          )}
+        </div>
+        <span className="kmp-hero__end">
+          <span className="kmp-st" data-tone={heroStatusTone}>
+            <i />
+            {heroStatusText}
+          </span>
+          <SetButton size="sm" loading={isTesting} onClick={runConnectionTest}>
+            {t('providers.test.testBtn')}
+          </SetButton>
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <button
+                  type="button"
+                  className="ui-buttonc"
+                  data-variant="ghost"
+                  data-size="md"
+                  data-icon-only="true"
+                  aria-label={t('providers.detail.moreActions')}
+                >
+                  <span className="ui-buttonc__icon" aria-hidden="true">
+                    <Icon icon={MoreHorizontalIcon} size={16} />
+                  </span>
+                </button>
+              }
+            />
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onClick={() => setEndpointsDialogOpen(true)}>
+                {t('providers.detail.connection.editEndpoints')}
+              </DropdownMenuItem>
+              {totalCount > 1 && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    onClick={() =>
+                      batchSetModelsEnabled(
+                        provider.models.map((m) => m.id),
+                        !allSelected,
+                      )
+                    }
+                  >
+                    {allSelected
+                      ? t('providers.models.deselectAll')
+                      : t('providers.models.selectAll')}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => {
+                      const nextModels = provider.models.map((m) => ({
+                        ...m,
+                        enabled: !m.enabled,
+                        isNew: undefined,
+                        userModified: true,
+                      }))
+                      void actions
+                        .updateProvider(provider.id, { models: nextModels })
+                        .catch((e: unknown) => setActionError(errorMessage(e)))
+                    }}
+                  >
+                    {t('providers.models.invertSelection')}
+                  </DropdownMenuItem>
+                </>
+              )}
+              {isPreset && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuCheckboxItem
+                    checked={provider.followPresetUpdates}
+                    onCheckedChange={(checked) => {
+                      void actions
+                        .updateProvider(provider.id, { followPresetUpdates: checked === true })
+                        .catch((e: unknown) => setActionError(errorMessage(e)))
+                    }}
+                  >
+                    {t('providers.detail.connection.followPreset')}
+                  </DropdownMenuCheckboxItem>
+                </>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </span>
+      </header>
+
+      <ControlError error={actionError} wrap />
+
+      {/* Models section */}
+      <section className="kmp-sec" aria-label={t('providers.detail.models.group')}>
+        <div className="kmp-sec__h">
+          <h2>
+            {t('providers.detail.models.group')}
+            <small>
+              {t('providers.models.inMenuCount', { selected: enabledCount, total: totalCount })}
+            </small>
+          </h2>
+          <span className="kmp-sec__act">
+            <SetButton
+              variant="ghost"
+              size="sm"
+              icon={<Icon icon={RefreshIcon} size={14} />}
+              onClick={openSync}
+            >
+              {t('providers.detail.models.sync')}
+            </SetButton>
+            <SetButton
+              variant="ghost"
+              size="sm"
+              icon={<Icon icon={Add01Icon} size={14} />}
+              onClick={() => setModelDialogTarget({ open: true, model: null })}
+            >
+              {t('providers.detail.models.addId')}
+            </SetButton>
+          </span>
+        </div>
+        <div className="kmp-card kmp-card--models">
+          <ModelFamilyPicker
+            models={provider.models}
+            defaultBrandKey={provider.icon || provider.presetId || null}
+            showLegend={totalCount > 0}
+            onToggleModel={toggleModelEnabled}
+            onBatchSetEnabled={batchSetModelsEnabled}
+            onEditModel={(model) => setModelDialogTarget({ open: true, model })}
+          />
+        </div>
+      </section>
+
+      {/* Connection section */}
+      <section className="kmp-sec" aria-label={t('providers.detail.connection.group')}>
+        <div className="kmp-sec__h">
+          <h2>
+            {t('providers.detail.connection.group')}
+            {testedAgoLabel && <small>{testedAgoLabel}</small>}
+          </h2>
+        </div>
+
+        {errorKind && (
+          <div className="kmp-detail-alert">
+            <ProviderErrorAlert
+              errorKind={errorKind}
+              httpStatus={provider.status.httpStatus}
+              rawMessage={provider.status.error}
+              providerName={provider.name}
+              consoleName={consoleLabel}
+              consoleUrl={preset?.keyUrl}
+              dashboardUrl={dashboardUrl}
+              isLocal={provider.isLocal}
+              retrying={isTesting}
+              onRetry={runConnectionTest}
+              onChangeKey={() => setKeyDialogOpen(true)}
+              onEditAddress={() => setEndpointsDialogOpen(true)}
+            />
+          </div>
+        )}
+
+        <div className="kmp-card">
+          {/* Row 1: API Key */}
+          <div className="kmp-row">
+            <span className="kmp-row__l">{t('providers.detail.connection.apiKey')}</span>
+            <span className="kmp-row__r">
+              <span className={provider.key.set ? 'kmp-meta k-mono' : 'kmp-meta'}>{maskedKey}</span>
+              <SetButton size="sm" onClick={() => setKeyDialogOpen(true)}>
+                {t(
+                  provider.key.set
+                    ? 'providers.detail.connection.replaceKey'
+                    : 'providers.detail.connection.setKey',
+                )}
+              </SetButton>
+            </span>
+          </div>
+
+          {/* Rows 2-4: Per-protocol endpoints and last test status */}
+          {PROVIDER_PROTOCOLS.map((proto) => {
+            const url = provider.endpoints[proto]
+            const protoRes = provider.status.protocols?.[proto]
+
+            let resNode: React.ReactNode
+            if (!url) {
+              resNode = (
+                <span className="kmp-res" data-s="idle">
+                  {t('providers.test.notOfferedConverted')}
+                </span>
+              )
+            } else if (isTesting) {
+              resNode = (
+                <span className="kmp-res" data-s="testing">
+                  <Spinner aria-hidden className="size-3" />
+                </span>
+              )
+            } else if (protoRes?.status === 'ok') {
+              resNode = (
+                <span className="kmp-res" data-s="ok">
+                  <Icon icon={Tick02Icon} size={12} />
+                  {protoRes.latencyMs !== null
+                    ? `${protoRes.latencyMs} ms`
+                    : t('providers.test.okShort')}
+                </span>
+              )
+            } else if (protoRes?.status === 'skipped') {
+              resNode = (
+                <span className="kmp-res" data-s="idle">
+                  {t('providers.test.skipped')}
+                </span>
+              )
+            } else if (protoRes?.status === 'error') {
+              resNode = (
+                <span className="kmp-res" data-s="err" title={protoRes.error ?? undefined}>
+                  <Icon icon={Cancel01Icon} size={12} />
+                  {protoRes.httpStatus
+                    ? String(protoRes.httpStatus)
+                    : t('providers.test.failedShort')}
+                </span>
+              )
+            } else if (provider.status.state === 'connected') {
+              resNode = (
+                <span className="kmp-res" data-s="ok">
+                  <Icon icon={Tick02Icon} size={12} />
+                  {provider.status.latencyMs !== null
+                    ? `${provider.status.latencyMs} ms`
+                    : t('providers.test.okShort')}
+                </span>
+              )
+            } else {
+              resNode = (
+                <span className="kmp-res" data-s="idle">
+                  {t('providers.test.untested')}
+                </span>
+              )
+            }
+
+            return (
+              <div key={proto} className="kmp-row">
+                <span className="kmp-row__l">
+                  <ProviderMark id={protocolBrandId(proto)} size={16} boxSize={16} />
+                  {protocolShortName(proto)}
+                </span>
+                <span className="kmp-row__r">
+                  <span className="kmp-meta k-mono">{shortEndpointUrl(url)}</span>
+                  {resNode}
+                </span>
+              </div>
+            )
+          })}
+
+          {/* Row 5: Balance (or "doesn't offer balance API" + console link for non-local providers) */}
+          {!provider.isLocal && (
+            <div className="kmp-row">
+              <span className="kmp-row__l">{t('providers.detail.balance.group')}</span>
+              <span className="kmp-row__r">
+                {hasBalanceApi ? (
+                  <>
+                    {balance?.error ? (
+                      <span className="kmp-meta kmp-warn">{balance.error}</span>
+                    ) : balance && balance.total !== null ? (
+                      <span className="kmp-num">
+                        {formatCurrencyAmount(balance.total, balance.currency)}
+                      </span>
+                    ) : (
+                      <span className="kmp-faint">—</span>
+                    )}
+                    <IconAction
+                      label={t('providers.detail.balance.refresh')}
+                      icon={RefreshIcon}
+                      busy={balanceRefresh.phase === 'turning'}
+                      onClick={runBalanceRefresh}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <span className="kmp-meta">
+                      {t('providers.detail.balance.noBalanceApi', { name: provider.name })}
+                    </span>
+                    {dashboardUrl && (
+                      <button
+                        type="button"
+                        className="kmp-link"
+                        onClick={() => openExternalUrl(dashboardUrl)}
+                      >
+                        {t('providers.detail.balance.openDashboard', { name: consoleLabel })}
+                        <Icon icon={ArrowUpRight01Icon} size={12} />
+                      </button>
+                    )}
+                  </>
+                )}
+              </span>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Plain danger link button at bottom */}
+      <button type="button" className="kmp-danger" onClick={() => setRemoveOpen(true)}>
+        {t('providers.detail.remove.namedButton', { name: provider.name })}
+      </button>
+
+      <SyncModelsDialog
+        open={syncOpen}
+        providerId={provider.id}
+        providerName={provider.name}
+        preview={syncPreview}
+        loading={syncLoading}
+        error={syncError}
+        onOpenChange={setSyncOpen}
+        onApply={async (input) => {
+          await actions.applyModelSync(input)
+          toast(t('providers.toast.modelsSynced'))
+        }}
+      />
+
+      <UpdateKeyDialog
+        open={keyDialogOpen}
+        provider={provider}
+        onOpenChange={setKeyDialogOpen}
+        onSetKey={async (apiKey) => {
+          await actions.setKey(provider.id, apiKey)
+          void actions.test({ providerId: provider.id }).then(() => actions.refresh())
+        }}
+        onClearKey={async () => {
+          await actions.clearKey(provider.id)
+        }}
+      />
+
+      <EditEndpointsDialog
+        open={endpointsDialogOpen}
+        provider={provider}
+        onOpenChange={setEndpointsDialogOpen}
+        onSave={async (patch) => {
+          await actions.updateProvider(provider.id, patch)
+        }}
+      />
+
+      <ModelMetaDialog
+        open={modelDialogTarget.open}
+        model={modelDialogTarget.model}
+        defaultCurrency={currency}
+        onOpenChange={(next) => setModelDialogTarget((prev) => ({ ...prev, open: next }))}
+        onSave={upsertModel}
+      />
+
+      <RemoveProviderConfirmDialog
+        provider={provider}
+        open={removeOpen}
+        onOpenChange={setRemoveOpen}
+        onConfirm={async () => {
+          await actions.removeProvider(provider.id)
+          toast(t('providers.toast.providerRemoved'))
+          openProviderSettings(null)
+        }}
+      />
+    </div>
+  )
+}

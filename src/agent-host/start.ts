@@ -11,9 +11,11 @@ import type { AttachmentGrant } from '@shared/attachments'
 import { parseSessionBrowserTabs, type SessionBrowserTab } from '@shared/browser'
 import type { HostToMain, MainToHost } from '@shared/host-control'
 import type { AgentToPluginHost } from '@shared/plugin-host'
+import { isProtocolBridgeFailureCode } from '@shared/protocol-bridge'
 import type { ControlChannel, PortChannel } from '@shared/port-channel'
 import type { FromPort } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
+import type { ProtocolBridgeAnswer } from './bridge'
 import { createGitService } from './git'
 import { AgentHost } from './host'
 import { nodeThreadWorker } from './threads/store'
@@ -48,6 +50,20 @@ function isHostDecision(value: unknown): value is 'session' | 'project' | 'deny'
   return value === 'session' || value === 'project' || value === 'deny' || value === 'timeout'
 }
 
+function protocolBridgeAnswerOf(message: { path: unknown; error: unknown }): ProtocolBridgeAnswer {
+  if (typeof message.path === 'string' && message.path.length > 0) {
+    return { path: message.path, error: null }
+  }
+  const error = message.error as { code?: unknown; message?: unknown } | null
+  return {
+    path: null,
+    error: {
+      code: isProtocolBridgeFailureCode(error?.code) ? error.code : 'unknown',
+      message: typeof error?.message === 'string' ? error.message : 'The install failed',
+    },
+  }
+}
+
 export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>): StartedAgentHost {
   const send = (message: HostToMain): void => control.send(message)
   let host: Promise<AgentHost> | null = null
@@ -77,6 +93,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       accountId: message.accountId ?? null,
       canResolveSystemProxy: message.canResolveSystemProxy === true,
       hasMainBrowser: message.hasMainBrowser === true,
+      isDesktopApp: message.isDesktopApp === true,
       send,
       onCreated: (created) => {
         createdHost = created
@@ -140,6 +157,8 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
             message.backupKey,
             message.botWebhookSecrets,
             message.botChannelSecrets,
+            message.providerKeys,
+            message.providerKeysPlainText,
           ),
         )
         break
@@ -226,6 +245,14 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           withCreatedHost((h) => h.botChannelSecretResult(message.callId, message.error))
         }
         break
+      case 'provider-key-result':
+        if (
+          Number.isSafeInteger(message.callId) &&
+          (message.error === null || typeof message.error === 'string')
+        ) {
+          withCreatedHost((h) => h.providerKeyResult(message.callId, message.error))
+        }
+        break
       case 'trash-result':
         if (
           Number.isSafeInteger(message.callId) &&
@@ -239,6 +266,67 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           withCreatedHost((h) => h.revealPathResult(message.callId, message.ok))
         }
         break
+      case 'open-browser-result':
+        if (Number.isSafeInteger(message.callId) && typeof message.ok === 'boolean') {
+          withCreatedHost((h) => h.openBrowserResult(message.callId, message.ok))
+        }
+        break
+      case 'decision-render-result':
+        if (
+          Number.isSafeInteger(message.callId) &&
+          (message.pngBase64 === null || typeof message.pngBase64 === 'string')
+        ) {
+          withCreatedHost((h) =>
+            h.decisionRenderResult(
+              message.callId,
+              message.pngBase64,
+              typeof message.width === 'number' ? message.width : undefined,
+              typeof message.height === 'number' ? message.height : undefined,
+            ),
+          )
+        }
+        break
+      case 'file-access-probe-result':
+        if (Number.isSafeInteger(message.callId)) {
+          withCreatedHost((h) => h.fileAccessProbeResult(message.callId, message.status))
+        }
+        break
+      case 'file-access-pick-copy-result':
+        if (Number.isSafeInteger(message.callId)) {
+          withCreatedHost((h) =>
+            h.fileAccessPickCopyResult(message.callId, {
+              ...(message.copied ? { copied: message.copied } : {}),
+              ...(message.cancelled ? { cancelled: message.cancelled } : {}),
+              ...(message.error ? { error: message.error } : {}),
+            }),
+          )
+        }
+        break
+      case 'file-access-copy-protected-result':
+        if (Number.isSafeInteger(message.callId)) {
+          withCreatedHost((h) =>
+            h.fileAccessCopyProtectedResult(message.callId, message.copiedPath, message.error),
+          )
+        }
+        break
+      case 'file-access-reopen-result':
+        if (Number.isSafeInteger(message.callId)) {
+          withCreatedHost((h) =>
+            h.fileAccessReopenResult(message.callId, message.ok, message.error),
+          )
+        }
+        break
+      case 'protocol-bridge-progress':
+        if (Number.isSafeInteger(message.callId) && Number.isFinite(message.percent)) {
+          withCreatedHost((h) => h.protocolBridgeProgress(message.callId, message.percent))
+        }
+        break
+      case 'protocol-bridge-result':
+        if (Number.isSafeInteger(message.callId)) {
+          const answer = protocolBridgeAnswerOf(message)
+          withCreatedHost((h) => h.protocolBridgeResult(message.callId, answer))
+        }
+        break
       case 'proxy-result':
         if (
           Number.isSafeInteger(message.callId) &&
@@ -250,8 +338,57 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       case 'host:busy-request':
         withHost((h) => h.busy(message.requestId))
         break
+      case 'host:external-mcp-status-request':
+        withHost(
+          (h) => void h.externalMcpStatusForHost(message.requestId, message.rotateToken === true),
+        )
+        break
       case 'host:update-resume-request':
         withHost((h) => h.updateResumeSnapshot(message.requestId))
+        break
+      case 'host:sync-snapshot-request':
+        if (Number.isSafeInteger(message.requestId)) {
+          withHost((h) => void h.readConfigSyncSnapshot(message.requestId))
+        }
+        break
+      case 'host:storage-rebuild-search-request':
+        if (Number.isSafeInteger(message.requestId)) {
+          const dispatched = withHost((h) => void h.rebuildSearchIndex(message.requestId))
+          if (!dispatched) {
+            send({
+              type: 'host:storage-rebuild-search',
+              requestId: message.requestId,
+              ok: false,
+              error: 'Agent host is not ready',
+            })
+          }
+        }
+        break
+      case 'host:sync-apply-request':
+        if (
+          Number.isSafeInteger(message.requestId) &&
+          typeof message.request === 'object' &&
+          message.request !== null
+        ) {
+          withHost((h) => void h.applyConfigSyncChanges(message.requestId, message.request))
+        }
+        break
+      case 'host:sync-backend-call':
+        if (
+          Number.isSafeInteger(message.requestId) &&
+          typeof message.call === 'object' &&
+          message.call !== null
+        ) {
+          const { requestId, call } = message
+          const dispatched = withHost((h) => void h.handleSyncBackendCall(requestId, call))
+          if (!dispatched) {
+            send({
+              type: 'host:sync-backend-result',
+              requestId,
+              answer: { ok: false, code: 'unavailable', message: 'Agent host is not ready' },
+            })
+          }
+        }
         break
       case 'host:report-request':
         if (Number.isSafeInteger(message.requestId)) withHost((h) => void h.report(message))
@@ -328,6 +465,25 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       case 'host:bridge-event':
         if (typeof message.event === 'object' && message.event !== null) {
           withHost((h) => h.hostBridgeEvent(message.event))
+        }
+        break
+      case 'plugin-remote-result':
+        if (
+          Number.isSafeInteger(message.callId) &&
+          typeof message.answer === 'object' &&
+          message.answer !== null
+        ) {
+          withCreatedHost((h) => h.pluginRemoteResult(message.callId, message.answer))
+        }
+        break
+      case 'host:plugin-remote-message':
+        if (
+          typeof message.pluginId === 'string' &&
+          typeof message.fromHostId === 'string' &&
+          typeof message.channel === 'string'
+        ) {
+          const { pluginId, fromHostId, channel, payload } = message
+          withHost((h) => h.deliverPluginRemoteMessage(pluginId, fromHostId, channel, payload))
         }
         break
       case 'host:browser-waiting':

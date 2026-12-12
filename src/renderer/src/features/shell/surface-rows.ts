@@ -9,10 +9,8 @@ import {
   Folder01Icon,
   GitBranchIcon,
   GitForkIcon,
-  Idea01Icon,
   ShapesIcon,
   StackStarIcon,
-  Task01Icon,
 } from '@hugeicons/core-free-icons'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -24,10 +22,13 @@ import { artifactKind } from '@renderer/features/artifacts/model'
 import { threadArtifacts, type BoardArtifact } from '@renderer/features/board/board-model'
 import { REQUESTS_ICON } from '@renderer/features/requests/icon'
 import { readsModelRequests } from '@renderer/features/requests/support'
+import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
+import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { useSessionView } from '@renderer/features/session/use-thread'
 import { hintArtifactHost, sessionHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { formatShortcut, isWeb } from '@renderer/lib/platform'
+import { isWeb } from '@renderer/lib/platform'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { artifactStanding, useArtifactsStore } from '@renderer/stores/artifacts'
 import { useDevicesStore } from '@renderer/stores/devices'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
@@ -39,6 +40,9 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import {
   botOfPanel,
   isBoardFloatingNow,
+  isNewSessionPanel,
+  newSessionPanelHost,
+  panelBrowserSession,
   panelSession,
   openArtifactTab,
   openPluginPane,
@@ -58,13 +62,11 @@ export type SurfaceRowId =
   | 'files'
   | 'git'
   | 'board'
+  | 'swarm'
   | 'artifacts'
   | 'sideChat'
   | 'requests'
   | 'computer'
-  | 'botTasks'
-  | 'botMemory'
-  | 'botWorkspace'
 
 /** The icon of each kind, on its tab, in the list and on the bar. */
 export const SURFACE_ICON: Record<SurfaceRowId | SingleTab, IconSvgElement> = {
@@ -75,13 +77,11 @@ export const SURFACE_ICON: Record<SurfaceRowId | SingleTab, IconSvgElement> = {
   git: GitBranchIcon,
   gitGraph: GitForkIcon,
   board: DashboardSquare02Icon,
+  swarm: SWARM_ICON,
   artifacts: StackStarIcon,
   sideChat: BubbleChatQuestionIcon,
   requests: REQUESTS_ICON,
   computer: ComputerIcon,
-  botTasks: Task01Icon,
-  botMemory: Idea01Icon,
-  botWorkspace: Folder01Icon,
 }
 
 /**
@@ -92,12 +92,10 @@ const ROWS: { id: SurfaceRowId; key: string | null; group: 0 | 1 }[] = [
   { id: 'terminal', key: 'T', group: 0 },
   { id: 'browser', key: 'P', group: 0 },
   { id: 'devices', key: 'D', group: 0 },
-  { id: 'botTasks', key: 'K', group: 1 },
-  { id: 'botMemory', key: 'M', group: 1 },
-  { id: 'botWorkspace', key: 'F', group: 1 },
   { id: 'files', key: 'F', group: 1 },
   { id: 'git', key: 'G', group: 1 },
   { id: 'board', key: 'B', group: 1 },
+  { id: 'swarm', key: null, group: 1 },
   { id: 'artifacts', key: 'A', group: 1 },
   { id: 'sideChat', key: null, group: 1 },
   { id: 'requests', key: 'R', group: 1 },
@@ -110,6 +108,7 @@ const NO_ARTIFACTS: BoardArtifact[] = []
 
 const OFF_TEXT = {
   terminal: 'surfaces.list.off.terminal',
+  noProject: 'surfaces.list.off.noProject',
   firstMessage: 'surfaces.list.off.firstMessage',
   webBrowser: 'surfaces.list.off.webBrowser',
   webComputer: 'surfaces.list.off.webComputer',
@@ -138,11 +137,19 @@ export interface SurfaceRow {
 }
 
 /** What the side panel can show here, and what it cannot yet and why. */
-export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[] {
+export function useSurfaceRows(panel: string, projectPath: string | null): SurfaceRow[] {
   const { t } = useTranslation('shell')
   const sessionId = panelSession(panel)
+  const browserSessionId = panelBrowserSession(panel)
+  const hasProject = projectPath !== null
   const terminal = useTerminalAllowed(projectPath)
-  const remote = hostOfPath(projectPath) !== null
+  const hostId =
+    projectPath !== null
+      ? hostOfPath(projectPath)
+      : isNewSessionPanel(panel)
+        ? newSessionPanelHost(panel)
+        : null
+  const remote = hostId !== null
   const summary = useSessionsStore((s) => (sessionId ? s.byId[sessionId] : undefined))
   const session = useSessionView(sessionId ?? '')
   const held = useDevicesStore(
@@ -153,6 +160,10 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
     s.environment ? !s.environment.ios && !s.environment.android : false,
   )
   const computer = !isWeb && !!session?.computer && !!summary && hostOfSession(summary) === null
+  const swarm = useSwarmContext(sessionId)
+  const swarmActive = swarm.snapshot
+    ? swarm.snapshot.members.some((member) => member.state === 'working')
+    : (swarm.badge?.activeCount ?? 0) > 0
   const tabs = useViewStore((s) => s.sideTabs[panel])
   const phone = usePhoneWindow()
   // A sub-agent's page shows its parent's work: it has no board and no side chat of its own.
@@ -160,12 +171,12 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
   // A Bot work session is read-only: users inspect its existing surfaces without creating new ones.
   const botWork = isBotWorkSession(summary)
   const bot = botOfPanel(panel) !== null || summary?.origin === 'bot_main'
-  // Bot 主对话禁用悬浮看板，因此在侧边面板列表里始终允许作为标签打开。
+  // Bot main chats and New session views always dock Board in the side panel.
   const boardFloating = useViewStore((s) => !bot && isBoardFloatingNow(s, panel, phone))
 
   const reasons: Record<SurfaceRowId, OffReason | null> = {
-    terminal: terminal ? null : 'terminal',
-    browser: isWeb ? 'webBrowser' : sessionId ? null : 'firstMessage',
+    terminal: !hasProject ? 'noProject' : terminal ? null : 'terminal',
+    browser: isWeb ? 'webBrowser' : browserSessionId ? null : 'firstMessage',
     devices: !sessionId
       ? 'firstMessage'
       : remote
@@ -173,9 +184,10 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
         : noDevices && !held
           ? 'noDevices'
           : null,
-    files: null,
-    git: null,
-    board: sessionId ? null : 'firstMessage',
+    files: hasProject ? null : 'noProject',
+    git: hasProject ? null : 'noProject',
+    board: sessionId || hasProject ? null : 'noProject',
+    swarm: null,
     artifacts: null,
     sideChat: sessionId ? null : 'firstMessage',
     requests: !sessionId
@@ -184,16 +196,12 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
         ? null
         : 'noRequests',
     computer: computer ? null : isWeb ? 'webComputer' : 'computer',
-    botTasks: null,
-    botMemory: null,
-    botWorkspace: null,
   }
-  const isBotTab = (id: SurfaceRowId) =>
-    id === 'botTasks' || id === 'botMemory' || id === 'botWorkspace'
+  const sideChatShortcut = useFormattedShortcut('sideChat')
+  const swarmShortcut = useFormattedShortcut('toggleSwarm')
   return ROWS.filter(
     (row) =>
-      // Bot 专属三标签仅在 Bot 主对话面板显示；且在 Bot 面板下用工作区替代重复的 files 行。
-      (bot ? row.id !== 'files' : !isBotTab(row.id)) &&
+      (row.id !== 'swarm' || swarm.hasSwarm) &&
       (!subagent || (row.id !== 'board' && row.id !== 'sideChat')) &&
       (!botWork ||
         (row.id !== 'terminal' &&
@@ -205,9 +213,9 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
     ...row,
     icon: SURFACE_ICON[row.id],
     label: t(`surfaces.list.${row.id}`),
-    shortcut: row.id === 'sideChat' ? formatShortcut('Mod+J') : null,
+    shortcut: row.id === 'sideChat' ? sideChatShortcut : row.id === 'swarm' ? swarmShortcut : null,
     off: reasons[row.id] ? t(OFF_TEXT[reasons[row.id]!]) : null,
-    live: row.id === 'computer' && computer,
+    live: (row.id === 'computer' && computer) || (row.id === 'swarm' && swarmActive),
     open: !!tabs?.some((tab) => tab === row.id),
   }))
 }
@@ -277,9 +285,18 @@ export interface PluginPaneChoice {
  * The panes of the plugins that are on, on the host the panel's session runs on: only the views a
  * plugin marks as panes, never the ones kept to its own page.
  */
-export function usePluginPaneChoices(panel: string, projectPath: string): PluginPaneChoice[] {
+export function usePluginPaneChoices(
+  panel: string,
+  projectPath: string | null,
+): PluginPaneChoice[] {
   const { i18n } = useTranslation()
-  const { plugins } = usePluginSurfaces(hostOfPath(projectPath))
+  const hostId =
+    projectPath !== null
+      ? hostOfPath(projectPath)
+      : isNewSessionPanel(panel)
+        ? newSessionPanelHost(panel)
+        : null
+  const { plugins } = usePluginSurfaces(hostId)
   const docs = useViewStore((s) => s.sideDocs[panel])
   return useMemo(
     () =>
@@ -306,25 +323,32 @@ export function startArtifact(panel: string, id: string): void {
 }
 
 /** Opens the row: a new terminal or page, the devices tab's list, or the kind's one tab. */
-export function startSurface(panel: string, projectPath: string, id: SurfaceRowId): void {
+export function startSurface(panel: string, projectPath: string | null, id: SurfaceRowId): void {
   const sessionId = panelSession(panel)
   const summary = sessionId ? useSessionsStore.getState().byId[sessionId] : undefined
   const botWork = isBotWorkSession(summary)
   const botMain = botOfPanel(panel) !== null || summary?.origin === 'bot_main'
   if (id === 'terminal') {
-    if (botWork) return
+    if (botWork || !projectPath) return
     toggleTerminal(panel, true)
     void createTerminal(projectPath, panel)
+  } else if (id === 'files' || id === 'git') {
+    if (!projectPath) return
+    toggleSidePane(panel, id, true)
   } else if (id === 'browser') {
-    if (!sessionId || botWork) return
+    const browserSessionId = panelBrowserSession(panel)
+    if (!browserSessionId || botWork) return
     toggleSidePane(panel, 'browser', true)
     void window.kettu.browser
-      .newTab(sessionId)
+      .newTab(browserSessionId)
       .catch((error: unknown) => console.error('Could not open a tab', error))
   } else if (id === 'sideChat') {
     if (sessionId && !botWork) openSideChat(sessionId)
+  } else if (id === 'devices' || id === 'requests' || id === 'computer' || id === 'swarm') {
+    if (sessionId) toggleSidePane(panel, id, true)
   } else if (id === 'board') {
-    if (botMain) toggleBoard(panel, true, { allowFloating: false })
+    if (!sessionId && !projectPath) return
+    if (botMain || isNewSessionPanel(panel)) toggleBoard(panel, true, { allowFloating: false })
     else toggleBoard(panel, true)
   } else toggleSidePane(panel, id, true)
 }

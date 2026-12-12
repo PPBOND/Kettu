@@ -36,6 +36,7 @@ import {
   parseRegionNames,
   sameRegionNames,
 } from './relay-regions'
+import { localDay } from './relay-report'
 
 /** Why the last try on a relay ended. */
 export type RelayHostError =
@@ -159,6 +160,8 @@ class Control {
   private timer: ReturnType<typeof setTimeout> | null = null
   private pingTimer: ReturnType<typeof setTimeout> | null = null
   private failures = 0
+  /** Local day a failed sign-in for the current outage episode was already counted, or null. */
+  private failureReportedDay: string | null = null
   private replacedAt: number[] = []
   private closed = false
   /** The device sockets this relay handed on, closed with it. */
@@ -311,6 +314,7 @@ class Control {
     for (const socket of this.accepted) closeSocket(socket, 1000)
     this.accepted.clear()
     this.failures = 0
+    this.failureReportedDay = null
     this.set({ state: 'connecting' })
   }
 
@@ -319,6 +323,7 @@ class Control {
     this.stopPings()
     const socket = this.socket
     this.socket = null
+    this.listsHosts = null
     this.sentProfile = null
     this.sentToken = null
     this.ready = false
@@ -365,6 +370,7 @@ class Control {
           this.ready = true
           this.clearTimer()
           this.failures = 0
+          this.failureReportedDay = null
           this.options.connected?.(this.region, true)
           this.set({ state: 'connected' })
           // The first round trip at once, for the host's leg; then as the keepalive goes.
@@ -385,6 +391,7 @@ class Control {
       if (this.socket !== socket) return
       const refusedToken = this.sentToken ?? this.host.token
       this.socket = null
+      this.listsHosts = null
       this.sentProfile = null
       this.sentToken = null
       this.clearTimer()
@@ -430,6 +437,8 @@ class Control {
       try {
         const url = `${this.region.url}${relayInfoPath()}`
         const info = parseRelayInfo(await this.options.fetchInfo(url, this.region.pin))
+        // Ignore a probe that resolved after the socket changed or closed.
+        if (this.socket !== socket) return
         // Read again on the next change when the relay could not say.
         if (info) this.listsHosts = info.features.includes(HOSTS_FEATURE)
       } catch {
@@ -499,6 +508,10 @@ class Control {
     if (this.closed || !this.host.token) return
     // A region left behind is not signed in to again.
     if (this.leaving) return this.host.left(this)
+    // A newer token arrived while this attempt was in flight: retry immediately without counting a failure.
+    if (code === RELAY_CLOSE.unauthorized && refusedToken && this.host.token !== refusedToken) {
+      return this.retry()
+    }
     if (!wasReady) this.attemptFailed(error)
     if (code === RELAY_CLOSE.replaced) {
       const now = this.host.now()
@@ -512,8 +525,6 @@ class Control {
       return this.wait({ state: 'retrying', error }, this.timings.refusedMs)
     }
     if (code === RELAY_CLOSE.unauthorized) {
-      // A newer token arrived while this attempt was in flight: retry now with it.
-      if (refusedToken && this.host.token !== refusedToken) return this.retry()
       if (refusedToken) this.options.unauthorized?.(this.region, refusedToken)
       return this.wait({ state: 'refused', error }, this.timings.refusedMs)
     }
@@ -539,10 +550,14 @@ class Control {
     }, delay)
   }
 
-  /** A try that ended before its sign-in, which the day's report counts. */
+  /** A try that ended before its sign-in, counted at most once per outage episode per local day. */
   private attemptFailed(error: RelayHostError): void {
     if (error === 'replaced') return
-    this.options.connected?.(this.region, false)
+    const day = localDay(this.host.now())
+    if (this.failureReportedDay !== day) {
+      this.failureReportedDay = day
+      this.options.connected?.(this.region, false)
+    }
     if (error === 'unreachable' || error === 'no_answer') this.options.failed?.(this.region)
   }
 
@@ -551,6 +566,7 @@ class Control {
     if (this.socket !== socket) return
     const wasReady = this.ready
     this.socket = null
+    this.listsHosts = null
     this.sentProfile = null
     this.sentToken = null
     this.ready = false

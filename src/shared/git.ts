@@ -1,6 +1,111 @@
 // Repository status and pull requests, as the git service in the agent host reports them.
 
 import type { Platform } from './platform'
+import {
+  DEFAULT_PROJECT_NEW_SESSION_WORKSPACE,
+  isProjectNewSessionWorkspace,
+  normalizeProjectNewSessionWorkspace,
+  PROJECT_NEW_SESSION_WORKSPACES,
+  type ProjectNewSessionWorkspace,
+} from './worktree-workspace'
+
+export {
+  DEFAULT_PROJECT_NEW_SESSION_WORKSPACE,
+  isProjectNewSessionWorkspace,
+  normalizeProjectNewSessionWorkspace,
+  PROJECT_NEW_SESSION_WORKSPACES,
+  type ProjectNewSessionWorkspace,
+}
+
+export type GitHostingProvider = 'github' | 'gitlab'
+
+/** A GitLab project identified by its instance host, web origin, and full namespace/project path. */
+export interface GitLabRepository {
+  /** Normalized lowercase hostname without scheme or port (e.g. "gitlab.example.com"). */
+  host: string
+  /** Browser base URL for the instance (e.g. "https://gitlab.example.com" or "http://gitlab.local:8080"). */
+  webOrigin: string
+  /**
+   * Host identifier for glab (`GITLAB_HOST`), preserving a non-default web scheme or port
+   * when present (e.g. "gitlab.example.com", "https://gitlab.example.com:8443", "http://gitlab.local:8080").
+   */
+  glabHost: string
+  /** Full group/subgroup path before the repository name (e.g. "org" or "org/sub1/sub2"). */
+  namespace: string
+  /** Leaf repository name (e.g. "repo"). */
+  repo: string
+  /** Full GitLab project path: `${namespace}/${repo}` (e.g. "org/sub1/sub2/repo"). */
+  projectPath: string
+}
+
+/** Normalized hosting-provider metadata for a recognized GitHub or GitLab remote. */
+export type GitRemoteHost =
+  | {
+      provider: 'github'
+      host: 'github.com'
+      owner: string
+      repo: string
+      webUrl: string
+    }
+  | ({
+      provider: 'gitlab'
+      webUrl: string
+    } & GitLabRepository)
+
+/** Resolves the hosting provider for a Git remote, preferring GitHub when both are present. */
+export function remoteHostOf(
+  remote:
+    | { github: { owner: string; repo: string } | null; gitlab?: GitLabRepository | null }
+    | null
+    | undefined,
+): GitRemoteHost | null {
+  if (!remote) return null
+  if (remote.github) {
+    return {
+      provider: 'github',
+      host: 'github.com',
+      owner: remote.github.owner,
+      repo: remote.github.repo,
+      webUrl: `https://github.com/${remote.github.owner}/${remote.github.repo}`,
+    }
+  }
+  if (remote.gitlab) {
+    return {
+      provider: 'gitlab',
+      ...remote.gitlab,
+      webUrl: `${remote.gitlab.webOrigin}/${remote.gitlab.projectPath}`,
+    }
+  }
+  return null
+}
+
+/** Builds a browser URL for a commit on a recognized GitHub or GitLab remote. */
+export function remoteCommitUrl(
+  remote:
+    | { github: { owner: string; repo: string } | null; gitlab?: GitLabRepository | null }
+    | null
+    | undefined,
+  oid: string,
+): string | null {
+  const host = remoteHostOf(remote)
+  if (!host) return null
+  return host.provider === 'gitlab'
+    ? `${host.webUrl}/-/commit/${oid}`
+    : `${host.webUrl}/commit/${oid}`
+}
+
+/** Lowercase lookup key for per-host glab authentication state. */
+export function gitlabHostKey(gitlab: Pick<GitLabRepository, 'glabHost'>): string {
+  return gitlab.glabHost.toLowerCase()
+}
+
+/** Suggested CLI command to authenticate glab with a GitLab instance. */
+export function gitlabLoginCommand(gitlab: Pick<GitLabRepository, 'glabHost'>): string {
+  const hostname = gitlab.glabHost.replace(/^https?:\/\//i, '')
+  return hostname.toLowerCase() === 'gitlab.com'
+    ? 'glab auth login'
+    : `glab auth login --hostname ${hostname}`
+}
 
 export interface GitStatus {
   projectPath: string
@@ -22,7 +127,12 @@ export interface GitStatus {
   }
   operation: { kind: 'merge' | 'rebase' | 'cherry-pick' | 'revert'; step?: [number, number] } | null
   commits: CommitSummary[] // on HEAD but not on the base, newest first, at most 20
-  remote: { name: string; url: string; github: { owner: string; repo: string } | null } | null
+  remote: {
+    name: string
+    url: string
+    github: { owner: string; repo: string } | null
+    gitlab?: GitLabRepository | null
+  } | null
   defaultBranch: string | null // the base's branch name, such as "main", also when HEAD is on it
   push: PushTarget | null // null when HEAD is not on a branch with a commit
   lastFetchedAt: number | null
@@ -40,6 +150,7 @@ export type PushTarget =
       kind: 'remote'
       remote: string
       github: { owner: string; repo: string } | null
+      gitlab?: GitLabRepository | null
       branch: string // the branch on the remote, without refs/heads/
       setUpstream: boolean // the branch has no upstream yet, so the push sets one
     }
@@ -71,6 +182,8 @@ export interface CheckRun {
 }
 
 export interface PullRequest {
+  /** Hosting platform of this pull/merge request; omitted means "github" for older hosts. */
+  provider?: GitHostingProvider
   url: string
   owner: string
   repo: string
@@ -98,6 +211,21 @@ export interface PullRequest {
   additions: number
   deletions: number
   changedFiles: number
+}
+
+/** Hosting provider for a PullRequest record, defaulting to GitHub when absent. */
+export function pullRequestProviderOf(pr: Pick<PullRequest, 'provider'>): GitHostingProvider {
+  return pr.provider ?? 'github'
+}
+
+/** True when `pr` is a GitLab Merge Request rather than a GitHub Pull Request. */
+export function isMergeRequest(pr: Pick<PullRequest, 'provider'>): boolean {
+  return pr.provider === 'gitlab'
+}
+
+/** Display prefix for a pull/merge request identifier: `#` on GitHub, `!` on GitLab. */
+export function pullRequestNumberPrefix(pr: Pick<PullRequest, 'provider'>): '#' | '!' {
+  return pr.provider === 'gitlab' ? '!' : '#'
 }
 
 export interface PullRequestAuthor {
@@ -203,6 +331,7 @@ export interface GitRemote {
   name: string
   url: string
   github: { owner: string; repo: string } | null
+  gitlab?: GitLabRepository | null
 }
 
 /** The local branches, the most recently committed first, and the repository's remotes. */
@@ -225,6 +354,34 @@ export interface BranchList {
 export interface GitOperation {
   status: GitStatus
   log: string
+}
+
+/** A single stash entry returned by `git stash list`. */
+export interface StashEntry {
+  /** Zero-based index on the stash stack matching `ref` (`stash@{<index>}`). */
+  index: number
+  /** Canonical stash ref (`stash@{0}`, `stash@{1}`, ...). */
+  ref: string
+  /** Full commit OID of the stash entry. */
+  oid: string
+  /** Branch parsed from git's `On <branch>:` / `WIP on <branch>:` prefix, or null. */
+  branch: string | null
+  /** Human-readable stash summary. */
+  message: string
+  /** Creation time in Unix milliseconds. */
+  createdAt: number
+}
+
+export const MAX_STASH_MESSAGE_LENGTH = 500
+export const MAX_STASH_ENTRIES = 200
+export const STASH_REF_RE = /^stash@\{(?:0|[1-9]\d{0,5})\}$/
+
+/**
+ * Validates a canonical git stash reference (`stash@{0}`, `stash@{1}`, ...),
+ * rejecting leading dashes, arbitrary revisions, ranges, and whitespace.
+ */
+export function isValidStashRef(ref: string): boolean {
+  return STASH_REF_RE.test(ref)
 }
 
 /** A local tag pointing to an unpushed commit that does not yet exist on the target remote. */
@@ -258,13 +415,25 @@ export function isValidTagName(name: string): boolean {
 
 export type RepositoryVisibility = 'private' | 'public'
 
-/** Whether git and the GitHub CLI are usable, for Settings › Git and the popover. */
+/** Per-host authentication state observed for the GitLab CLI (`glab`). */
+export interface GlabHostAuthState {
+  state: 'ready' | 'signed-out'
+  account: string | null
+}
+
+/** Whether git and the GitHub/GitLab CLIs are usable, for Settings > Git and the popover. */
 export interface GitTools {
   git: { found: boolean; version: string | null }
   gh: {
     state: 'not-installed' | 'signed-out' | 'ready'
     version: string | null
     account: string | null
+  }
+  glab?: {
+    state: 'not-installed' | 'signed-out' | 'ready'
+    version: string | null
+    /** Per-instance auth state keyed by lowercase `glabHost` or hostname. */
+    hosts?: Record<string, GlabHostAuthState>
   }
 }
 
@@ -347,6 +516,63 @@ export type PullRequestStackLookup =
 
 /** What any watched GitHub reference lookup produces for the renderer cache. */
 export type ReferenceLookup = IssueLookup | PullRequestStackLookup
+
+/** 单个 GitHub 引用（Issue / PR）加载失败的语义分类，供前后端精准区分未找到、未登录与网络错误。 */
+export type ReferenceErrorKind =
+  'gh-missing' | 'gh-signed-out' | 'not-found' | 'network' | 'unreadable'
+
+/** 匹配 `gh` 瞬态网络故障、超时或服务端 5xx/429 错误。 */
+export const TRANSIENT_GH_NETWORK_ERROR =
+  /\bEOF\b|unexpected EOF|connection reset|connection refused|broken pipe|timed out|i\/o timeout|tls handshake timeout|context deadline exceeded|client\.timeout|no such host|temporary failure in name resolution|network is unreachable|host is unreachable|no route to host|dial tcp|proxyconnect|error connecting to|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|\bHTTP 5\d\d\b|status code:\s*5\d\d|Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout|too many requests|\bHTTP 429\b|status code:\s*429/i
+
+/** 匹配 `gh` 真正的未登录或 Token 失效/被撤销类认证错误。 */
+export const GENUINE_GH_AUTH_FAILURE =
+  /not logged in(?:to)?|you are not logged in|gh auth login|no oauth token|populate the GH_TOKEN|failed to find host|\bHTTP 401\b|\b401 Unauthorized\b|status code:\s*401\b|bad credentials|requires authentication|authentication failed|not authenticated|token\b[^.\n]*\b(?:invalid|expired|revoked|missing|not found)/i
+
+const GH_MISSING_MESSAGE =
+  /\bgh\b[^\n]*\bnot installed\b|GitHub CLI(?:\s*\(gh\))?\s+is not installed|未安装\s*GitHub CLI/i
+
+const LOCALIZED_GH_SIGNED_OUT_MESSAGE = /GitHub CLI\s*(?:is not signed in|尚未登录)/i
+
+const REFERENCE_ENTITY_NOT_RESOLVED =
+  /Could not resolve to an?\s+(?:issue\s+or\s+pull\s*request|issue|pull\s*request)\b/i
+
+const REPOSITORY_NOT_RESOLVED = /Could not resolve to a Repository\b/i
+
+const REFERENCE_NOT_FOUND_FALLBACK =
+  /GraphQL:\s*Could not resolve\b|\bHTTP 404\b|"status"\s*:\s*"404"|no pull requests? found|\b(?:issue|pull\s*request)\s+(?:#\d+\s+)?not\s+found\b|\bcould not find (?:an?\s+)?(?:issue|pull\s*request)\b|此仓库中未找到\s*#\d+|#\d+\s+was not found in this repository/i
+
+/** 判断字符串是否为合法的 `ReferenceErrorKind`。 */
+export function isReferenceErrorKind(value: unknown): value is ReferenceErrorKind {
+  return (
+    value === 'gh-missing' ||
+    value === 'gh-signed-out' ||
+    value === 'not-found' ||
+    value === 'network' ||
+    value === 'unreadable'
+  )
+}
+
+/**
+ * 判断错误文本是否明确表示仓库中不存在该 Issue/PR 编号。
+ * 排除仅指向仓库本身不可见的 `Could not resolve to a Repository`（例如无权访问的私有仓库）。
+ */
+export function isReferenceNotFoundMessage(text: string): boolean {
+  if (REFERENCE_ENTITY_NOT_RESOLVED.test(text)) return true
+  if (REPOSITORY_NOT_RESOLVED.test(text)) return false
+  return REFERENCE_NOT_FOUND_FALLBACK.test(text)
+}
+
+/** 按优先级将 `gh` 或主机返回的引用错误文本归类为明确的语义类型。 */
+export function classifyReferenceErrorMessage(text: string): ReferenceErrorKind {
+  if (GH_MISSING_MESSAGE.test(text)) return 'gh-missing'
+  if (GENUINE_GH_AUTH_FAILURE.test(text) || LOCALIZED_GH_SIGNED_OUT_MESSAGE.test(text)) {
+    return 'gh-signed-out'
+  }
+  if (TRANSIENT_GH_NETWORK_ERROR.test(text)) return 'network'
+  if (isReferenceNotFoundMessage(text)) return 'not-found'
+  return 'unreadable'
+}
 
 /** A GitHub repository identified by its owner and repository name. */
 export interface GitHubRepository {
@@ -639,6 +865,13 @@ export interface SessionWorktree {
   failure?: WorktreeFailure // with state 'setup-failed'
 }
 
+/** 判断工作树元数据是否损坏不可读（存储层空路径/空分支兜底占位，绝不可自动恢复或回落项目目录）。 */
+export function isWorktreeUnreadable(
+  worktree: Pick<SessionWorktree, 'path' | 'branch'> | undefined,
+): boolean {
+  return worktree !== undefined && (worktree.path === '' || worktree.branch === '')
+}
+
 /** Per-repository inspection details for a task-folder worktree. */
 export interface WorktreeRepositoryInspection {
   repo: string
@@ -680,6 +913,8 @@ export interface ProjectWorktreeSettings {
   waitForSetup: boolean // the first message waits for the command
   /** Default repositories selected for multi-repo worktrees; omitted uses the <= 8 rule. */
   repositories?: 'all' | string[]
+  /** Project-level override for new sessions' default workspace; omitted or 'inherit' follows global. */
+  defaultWorkspace?: ProjectNewSessionWorkspace
 }
 
 export const DEFAULT_BRANCH_TEMPLATE = 'kettu/{slug}'
@@ -726,6 +961,7 @@ export interface RepositorySummary {
   /** Changed, untracked and conflicted entries, each counted once. */
   changed: number
   github: { owner: string; repo: string } | null
+  gitlab?: GitLabRepository | null
   /** Set when the repository has no commits yet (unborn HEAD). */
   unborn?: true
   /** Set when git could not read it, such as when it stopped being a repository. */

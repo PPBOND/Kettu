@@ -3,8 +3,22 @@
 // ports, framed as their sockets frame it.
 
 import type { Server } from 'node:net'
+import {
+  CONFIG_SYNC_CORE_DOMAINS,
+  CONFIG_SYNC_OPTIONAL_KEYS,
+  type ConfigSyncDomainKey,
+  type ConfigSyncRecoveryCodeResult,
+  type ConfigSyncState,
+} from '@shared/config-sync'
 import type { DebugStatus } from '@shared/debug'
-import type { DirectStatus } from '@shared/host-control'
+import {
+  EXTERNAL_MCP_PORT_MAX,
+  EXTERNAL_MCP_PORT_MIN,
+  isValidExternalMcpPort,
+  type ExternalMcpSettings,
+  type ExternalMcpStatus,
+} from '@shared/external-mcp'
+import type { BusySession, BusyTerminal, DirectStatus } from '@shared/host-control'
 import type { PortChannel } from '@shared/port-channel'
 import { isPort, MIN_OWN_PORT, parseDirectAddress } from '@shared/remote/address'
 import {
@@ -84,6 +98,8 @@ export interface DaemonStatus {
   debug?: { inspectors: DebugStatus['inspectors']; file: string | null } | null
   /** The Kettu relay, as Settings shows it; absent from older daemons. */
   relay?: RelayReport
+  /** Whether paired web clients may manage this daemon's relays, discovery, and device pairing. */
+  webRemoteAdmin?: boolean
   /** 已配对出向远端主机统计（总数与在线数）；旧版 daemon 缺省。 */
   remoteHosts?: { total: number; online: number }
 }
@@ -108,8 +124,18 @@ export const ADDRESS_PROBLEM =
 /** What the app says when a port is not one the owner may pick. */
 export const PORT_PROBLEM = `Use a port from ${MIN_OWN_PORT} to 65535`
 
+/** 运行中守护进程上报的受重启影响工作快照（供 `kettu restart` / `kettu update` 检测使用）。 */
+export interface DaemonBusyWorkReport {
+  sessions: BusySession[]
+  terminals: BusyTerminal[]
+  /** Linux systemd `kettu.service`（KillMode=mixed）环境下为 true。 */
+  systemdCgroupKill: boolean
+}
+
 export interface ControlCalls {
   status: { params: undefined; result: DaemonStatus }
+  /** 查询当前活跃会话、活跃内置终端与残留服务 cgroup 后台进程，供重启前确认使用。 */
+  'busy.get': { params: { excludePids?: number[] } | undefined; result: DaemonBusyWorkReport }
   /** A host's socket, for a port of its own; the terminal host starts on the first ask. */
   'host.socket': { params: { host: HostName }; result: { path: string } }
   'devices.list': { params: undefined; result: DeviceSummary[] }
@@ -120,7 +146,7 @@ export interface ControlCalls {
    */
   'requests.get': {
     params: undefined
-    result: { event: DiscoveryRequestEvent; added: boolean } | null
+    result: { event: DiscoveryRequestEvent; added: boolean; addedName?: string } | null
   }
   /**
    * Subscribes this connection to live account discovery requests, returning any pending request
@@ -128,7 +154,7 @@ export interface ControlCalls {
    */
   'requests.subscribe': {
     params: undefined
-    result: { event: DiscoveryRequestEvent; added: boolean } | null
+    result: { event: DiscoveryRequestEvent; added: boolean; addedName?: string } | null
   }
   /** Answers it; `gone` when it was answered elsewhere first, or ended. */
   'requests.answer': {
@@ -153,6 +179,10 @@ export interface ControlCalls {
   'direct.remove': { params: DirectAddress; result: DirectReport }
   /** Enables or disables the cleartext LAN HTTP web client on the direct port. */
   'direct.web': { params: { enabled: boolean }; result: DirectReport }
+  /** Whether paired web clients may manage relays, discovery, and device pairing on this host. */
+  'web-admin.get': { params: undefined; result: WebAdminReport }
+  /** Enables or disables paired web client management of relays, discovery, and device pairing. */
+  'web-admin.set': { params: { enabled: boolean }; result: WebAdminReport }
   /** Whether devices may use this computer's terminal. */
   'terminal.get': { params: undefined; result: TerminalReport }
   /** Allows devices the terminal, or stops allowing it, which closes their terminals at once. */
@@ -194,10 +224,48 @@ export interface ControlCalls {
   }
   /** 移除指定已配对的出向远端主机并断开连接。 */
   'hosts.remove': { params: { id: string }; result: null }
+  /** 查询对外开放 Kettu 内置 MCP 的实时状态与接入信息。 */
+  'mcp.external.get': { params: undefined; result: ExternalMcpStatus }
+  /** 修改对外开放 Kettu 内置 MCP 开关、HTTP 开关或端口，并返回落稳后的最新状态。 */
+  'mcp.external.set': { params: Partial<ExternalMcpSettings>; result: ExternalMcpStatus }
+  /** 轮换对外开放 Kettu 内置 MCP 本地 HTTP 端点的 Bearer Token。 */
+  'mcp.external.rotateToken': { params: undefined; result: ExternalMcpStatus }
+  /** 查询本 daemon 的 E2EE 配置云同步实时状态。 */
+  'sync.status': { params: undefined; result: ConfigSyncState }
+  /** 生成全新 256-bit E2EE 同步主密钥并完成首次同步，返回一次性恢复码。 */
+  'sync.init': {
+    params: undefined
+    result: { state: ConfigSyncState; recovery: ConfigSyncRecoveryCodeResult }
+  }
+  /** 使用已有恢复码还原同步主密钥并拉取远端密文配置。 */
+  'sync.restore': { params: { recoveryCode: string }; result: ConfigSyncState }
+  /** 向在线已配对主机经 Noise 通道请求转交 E2EE 同步主密钥。 */
+  'sync.handoff': { params: { targetHostId?: string } | undefined; result: ConfigSyncState }
+  /** 立即执行一轮双向 E2EE 配置同步。 */
+  'sync.now': { params: undefined; result: ConfigSyncState }
+  /** 开启或暂停本 daemon 的 E2EE 配置云同步。 */
+  'sync.setEnabled': { params: { enabled: boolean }; result: ConfigSyncState }
+  /** 切换指定核心域或可选扩展域的同步开关。 */
+  'sync.setDomain': {
+    params: { domain: ConfigSyncDomainKey; enabled: boolean }
+    result: ConfigSyncState
+  }
+  /** 切换 E2EE 密文存储后端（kettu-cloud / own-relay / plugin:*）。 */
+  'sync.setBackend': { params: { backendId: string }; result: ConfigSyncState }
+  /** 切换已配对设备高信任自动转交同步主密钥策略。 */
+  'sync.setAutoTrustHandoff': { params: { enabled: boolean }; result: ConfigSyncState }
+  /** 切换新机可执行资产可选 S6 审批门禁策略。 */
+  'sync.setRequireExecutableGate': { params: { enabled: boolean }; result: ConfigSyncState }
+  /** 重置云端 E2EE 加密库并递增代次。 */
+  'sync.reset': { params: undefined; result: ConfigSyncState }
 }
 
 export interface TerminalReport {
   allowed: boolean
+}
+
+export interface WebAdminReport {
+  enabled: boolean
 }
 
 /** What a computer adding this one over SSH connects with. */
@@ -296,6 +364,19 @@ function newDevice(raw: unknown): NewDevice {
 
 const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
   status: none,
+  'busy.get': (raw) => {
+    if (raw === undefined || raw === null) return undefined
+    const { excludePids } = record(raw)
+    if (excludePids === undefined) return {}
+    if (
+      !Array.isArray(excludePids) ||
+      excludePids.length > 32 ||
+      !excludePids.every((pid) => typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0)
+    ) {
+      throw new ControlError('invalid_params', 'excludePids must be an array of positive integers')
+    }
+    return { excludePids }
+  },
   'host.socket': (raw) => {
     const { host } = record(raw)
     if (host !== 'agent' && host !== 'terminal') {
@@ -343,6 +424,14 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
   'direct.add': address,
   'direct.remove': address,
   'direct.web': (raw) => {
+    const { enabled } = record(raw)
+    if (typeof enabled !== 'boolean') {
+      throw new ControlError('invalid_params', 'enabled must be a boolean')
+    }
+    return { enabled }
+  },
+  'web-admin.get': none,
+  'web-admin.set': (raw) => {
     const { enabled } = record(raw)
     if (typeof enabled !== 'boolean') {
       throw new ControlError('invalid_params', 'enabled must be a boolean')
@@ -448,6 +537,108 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
     }
     return { id }
   },
+  'mcp.external.get': none,
+  'mcp.external.set': (raw) => {
+    const o = record(raw)
+    const unknown = Object.keys(o).find(
+      (key) => key !== 'enabled' && key !== 'httpEnabled' && key !== 'port',
+    )
+    if (unknown) throw new ControlError('invalid_params', `Unknown mcp option "${unknown}"`)
+    const patch: Partial<ExternalMcpSettings> = {}
+    if (o.enabled !== undefined) {
+      if (typeof o.enabled !== 'boolean') {
+        throw new ControlError('invalid_params', 'enabled must be a boolean')
+      }
+      patch.enabled = o.enabled
+    }
+    if (o.httpEnabled !== undefined) {
+      if (typeof o.httpEnabled !== 'boolean') {
+        throw new ControlError('invalid_params', 'httpEnabled must be a boolean')
+      }
+      patch.httpEnabled = o.httpEnabled
+    }
+    if (o.port !== undefined) {
+      if (!isValidExternalMcpPort(o.port)) {
+        throw new ControlError(
+          'invalid_params',
+          `port must be 0 (auto) or an integer from ${EXTERNAL_MCP_PORT_MIN} to ${EXTERNAL_MCP_PORT_MAX}`,
+        )
+      }
+      patch.port = o.port
+    }
+    return patch
+  },
+  'mcp.external.rotateToken': none,
+  'sync.status': none,
+  'sync.init': none,
+  'sync.restore': (raw) => {
+    const { recoveryCode } = record(raw)
+    if (
+      typeof recoveryCode !== 'string' ||
+      recoveryCode.trim().length === 0 ||
+      recoveryCode.length > 512
+    ) {
+      throw new ControlError('invalid_params', 'recoveryCode must be a non-empty string')
+    }
+    return { recoveryCode: recoveryCode.trim() }
+  },
+  'sync.handoff': (raw) => {
+    if (raw === undefined || raw === null) return undefined
+    const { targetHostId } = record(raw)
+    if (targetHostId === undefined) return {}
+    if (
+      typeof targetHostId !== 'string' ||
+      targetHostId.trim().length === 0 ||
+      targetHostId.length > 128
+    ) {
+      throw new ControlError('invalid_params', 'targetHostId must be a non-empty string')
+    }
+    return { targetHostId: targetHostId.trim() }
+  },
+  'sync.now': none,
+  'sync.setEnabled': (raw) => {
+    const { enabled } = record(raw)
+    if (typeof enabled !== 'boolean') {
+      throw new ControlError('invalid_params', 'enabled must be a boolean')
+    }
+    return { enabled }
+  },
+  'sync.setDomain': (raw) => {
+    const { domain, enabled } = record(raw)
+    const valid =
+      typeof domain === 'string' &&
+      ((CONFIG_SYNC_CORE_DOMAINS as readonly string[]).includes(domain) ||
+        (CONFIG_SYNC_OPTIONAL_KEYS as readonly string[]).includes(domain))
+    if (!valid) {
+      throw new ControlError('invalid_params', `Unknown sync domain "${String(domain)}"`)
+    }
+    if (typeof enabled !== 'boolean') {
+      throw new ControlError('invalid_params', 'enabled must be a boolean')
+    }
+    return { domain: domain as ConfigSyncDomainKey, enabled }
+  },
+  'sync.setBackend': (raw) => {
+    const { backendId } = record(raw)
+    if (typeof backendId !== 'string' || backendId.trim().length === 0 || backendId.length > 128) {
+      throw new ControlError('invalid_params', 'backendId must be a non-empty string')
+    }
+    return { backendId: backendId.trim() }
+  },
+  'sync.setAutoTrustHandoff': (raw) => {
+    const { enabled } = record(raw)
+    if (typeof enabled !== 'boolean') {
+      throw new ControlError('invalid_params', 'enabled must be a boolean')
+    }
+    return { enabled }
+  },
+  'sync.setRequireExecutableGate': (raw) => {
+    const { enabled } = record(raw)
+    if (typeof enabled !== 'boolean') {
+      throw new ControlError('invalid_params', 'enabled must be a boolean')
+    }
+    return { enabled }
+  },
+  'sync.reset': none,
 }
 
 export interface ControlServer {

@@ -15,6 +15,7 @@ import { botSessionTitle } from '@shared/bots'
 import type { BrowserOriginDecision } from '@shared/browser'
 import type { ComputerAppDecision } from '@shared/computer-use'
 import type { PendingRequest, PendingTool } from '@shared/pending-requests'
+import type { LimitView } from '@shared/plan-limits'
 import { endingWindow, expiryOf, knownExpiry } from '@shared/prompt-cache'
 import {
   groupSessions,
@@ -66,6 +67,8 @@ export interface HostState {
   requests: ReadonlyMap<string, { requests: PendingRequest[]; askedAt: Record<string, number> }>
   /** Each task, by id, for its steps' rows and for what it waits for. */
   tasks: ReadonlyMap<string, IslandTaskState>
+  /** 该宿主上每个 Bot 的最新名称（按 botId 索引），用于实时渲染 Bot 会话标题。 */
+  botNames: ReadonlyMap<string, string>
 }
 
 /** What the island keeps of a task. */
@@ -104,6 +107,7 @@ export type HostAnswer =
 export interface SentRequest {
   hostKey: string
   sessionId: string
+  entryId: string
   answers: ReadonlyMap<string, HostAnswer>
 }
 
@@ -118,7 +122,14 @@ export interface BuiltView {
 }
 
 export type RequestOwner =
-  { hostKey: string; sessionId: string; taskId?: never } | { hostKey: string; taskId: string }
+  | {
+      hostKey: string
+      sessionId: string
+      entryId?: string
+      decisionEntryId?: string
+      taskId?: never
+    }
+  | { hostKey: string; taskId: string }
 
 const ORIGIN_DECISIONS: BrowserOriginDecision[] = ['session', 'project', 'deny']
 const APP_DECISIONS: ComputerAppDecision[] = ['session', 'always', 'deny']
@@ -324,15 +335,18 @@ function buildRequest(
       const choices = permission.plan
         ? permission.options.filter((o) => !o.note)
         : permissionChoices(permission.options)
-      const options = choices.map((option) => {
-        answers.set(option.id, {
+      // Use short internal option keys (p0, p1, ...) so long provider-specific option IDs never
+      // cross the helper boundary and always resolve back to the exact original optionId.
+      const options = choices.map((option, i) => {
+        const optionKey = `p${i}`
+        answers.set(optionKey, {
           method: 'permissions.respond',
           params: { sessionId, requestId, optionId: option.id },
         })
         const style: IslandOptionStyle =
           permission.plan && option.preferred ? 'recommended' : OPTION_STYLE[option.kind]
         const label = permission.plan ? null : answerLabel(style)
-        return { id: option.id, label: label ?? clip(plain(option.name)), style }
+        return { id: optionKey, label: label ?? clip(plain(option.name)), style }
       })
       if (permission.plan) {
         const lines = permission.plan.markdown
@@ -389,8 +403,23 @@ function buildRequest(
     }
     case 'setup':
       return make('kettu', islandT('request.setup'), [], false)
+    case 'file_access':
+      return make(
+        'kettu',
+        islandT('request.fileAccess'),
+        pending.paths[0] ? [clip(pending.paths[0].split('/').at(-1) ?? pending.paths[0])] : [],
+        false,
+      )
     case 'step':
       return make('kettu', islandT('request.step'), pending.target ? [pending.target] : [], false)
+    case 'decision':
+      // Decision cards are reminder-only on the island: no in-place answering.
+      return make(
+        'decision',
+        islandT('request.decision', { count: pending.optionCount }),
+        [clip(pending.title)],
+        false,
+      )
     case 'other':
       return make('kettu', islandT('request.other'), [], false)
   }
@@ -417,8 +446,12 @@ function waitingLine(pending: PendingRequest | undefined, projectPath: string): 
       return islandT('line.app', { app: pending.app })
     case 'setup':
       return islandT('request.setup')
+    case 'file_access':
+      return islandT('request.fileAccess')
     case 'step':
       return islandT('request.step')
+    case 'decision':
+      return islandT('line.decision', { title: clip(pending.title) })
     case 'other':
       return islandT('request.other')
   }
@@ -491,11 +524,30 @@ function modelName(options: AgentOptions | undefined, model: string | null): str
   return option.choices?.find((c) => c.value === model)?.name ?? model
 }
 
+/**
+ * 按 `(hostId, botId)` 解析会话对应的实时 Bot 名称：
+ * - `homeHostId` 为 null/undefined 时，Bot 位于当前会话所在宿主 `state`，只查该宿主的 `botNames`，
+ *   避免多主机同 `botId` 互串；
+ * - `homeHostId` 为非空宿主 ID 时（跨机派发工作会话），按目标宿主 ID 查 `hostsById` 中对应宿主的 `botNames`；
+ * - 查不到或 Bot 已删除时返回 undefined，由 `botSessionTitle` 优雅回退至快照名 `summary.bot.botName`。
+ */
+function liveBotName(
+  state: HostState,
+  summary: SessionSummary,
+  hostsById: ReadonlyMap<string, HostState>,
+): string | undefined {
+  const bot = summary.bot
+  if (!bot) return undefined
+  const ownerHost = bot.homeHostId ? hostsById.get(bot.homeHostId) : state
+  return ownerHost?.botNames.get(bot.botId)
+}
+
 function buildRow(
   { state, summary }: Listed,
   group: IslandGroup,
   now: number,
   requests: { requests: PendingRequest[]; askedAt: Record<string, number> } | undefined,
+  hostsById: ReadonlyMap<string, HostState>,
 ): IslandRow {
   const agent = state.agents.get(summary.agentId)
   const options = state.options.get(summary.agentId)
@@ -551,10 +603,22 @@ function buildRow(
     default:
       line = islandT(`line.${status}`)
   }
+  const parentSession = summary.parentId ? state.sessions.get(summary.parentId) : undefined
   const parent = summary.task
     ? { kind: 'task' as const, title: state.tasks.get(summary.task.taskId)?.title ?? null }
     : summary.parentId
-      ? { kind: 'session' as const, title: state.sessions.get(summary.parentId)?.title ?? null }
+      ? {
+          kind: 'session' as const,
+          title: parentSession
+            ? parentSession.bot
+              ? botSessionTitle(
+                  parentSession.bot,
+                  parentSession.title ?? '',
+                  liveBotName(state, parentSession, hostsById),
+                )
+              : (parentSession.title ?? null)
+            : null,
+        }
       : null
   const turnRuns = status === 'running'
   const expiry = turnRuns
@@ -568,7 +632,11 @@ function buildRow(
     sessionId: summary.id,
     host: state.host,
     parent,
-    title: botSessionTitle(summary.bot, summary.title ?? ''),
+    title: botSessionTitle(
+      summary.bot,
+      summary.title ?? '',
+      liveBotName(state, summary, hostsById),
+    ),
     project: summary.scratch ? '' : basename(summary.projectPath),
     agent: {
       id: summary.agentId,
@@ -659,10 +727,14 @@ export function buildView(
   hosts: readonly HostState[],
   now: number,
   update: UpdateStatus | null = null,
+  limitView: LimitView = 'used',
 ): BuiltView {
   const owners = new Map<SessionSummary, HostState>()
-  for (const state of hosts)
+  const hostsById = new Map<string, HostState>()
+  for (const state of hosts) {
+    if (state.host) hostsById.set(state.host.id, state)
     for (const summary of state.sessions.values()) owners.set(summary, state)
+  }
   const all = [...owners.keys()]
   const groups = groupSessions(all, { finished: FINISHED_ROWS, recent: 0 })
   const shown = [...groups.needsYou, ...groups.running, ...groups.finished]
@@ -684,7 +756,13 @@ export function buildView(
   for (const summary of [...shown, ...idle]) {
     const state = owners.get(summary)!
     const waiting = needsYou(summary) ? state.requests.get(summary.id) : undefined
-    const row = buildRow({ state, summary }, listedIn.get(summary) ?? 'idle', now, waiting)
+    const row = buildRow(
+      { state, summary },
+      listedIn.get(summary) ?? 'idle',
+      now,
+      waiting,
+      hostsById,
+    )
     rows.push(row)
     rowMap.set(row.key, { hostKey: state.key, sessionId: summary.id })
     // An offline host's requests cannot be answered until it is back.
@@ -705,9 +783,15 @@ export function buildView(
       sent.set(built.request.key, {
         hostKey: state.key,
         sessionId: summary.id,
+        entryId: pending.entryId,
         answers: built.answers,
       })
-      requestOwners.set(built.request.key, { hostKey: state.key, sessionId: summary.id })
+      requestOwners.set(built.request.key, {
+        hostKey: state.key,
+        sessionId: summary.id,
+        entryId: pending.entryId,
+        ...(pending.kind === 'decision' ? { decisionEntryId: pending.entryId } : {}),
+      })
     }
   }
   for (const state of hosts) {
@@ -718,7 +802,7 @@ export function buildView(
   }
   // The oldest request first, as the island answers them in turn.
   requests.sort((a, b) => (a.askedAt ?? Infinity) - (b.askedAt ?? Infinity))
-  const notices = buildNotices(update, hosts, now)
+  const notices = buildNotices(update, hosts, now, limitView)
   return {
     view: {
       rows,

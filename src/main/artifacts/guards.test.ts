@@ -2,7 +2,13 @@ import { EventEmitter } from 'node:events'
 import type { WebContents, WebFrameMain } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ArtifactBlockedEvent, ArtifactStoppedEvent, ForwardedKey } from '@shared/ipc'
-import { guardArtifactFrames, mayNavigate, mayOpenWindow, requestingArtifact } from './guards'
+import {
+  forwardedKey,
+  guardArtifactFrames,
+  mayNavigate,
+  mayOpenWindow,
+  requestingArtifact,
+} from './guards'
 
 const HOST = '0123456789abcdef0123456789'
 const ORIGIN = `kettu-artifact://${HOST}`
@@ -171,5 +177,135 @@ describe('mayOpenWindow', () => {
     expect(mayOpenWindow(web, `${ORIGIN}/`)).toBe(false)
     contents.focusedFrame = frame(contents.mainFrame, ORIGIN, 2)
     expect(mayOpenWindow(web, 'https://github.com/')).toBe(false)
+  })
+})
+
+describe('forwardedKey', () => {
+  const keyInput = (overrides: Partial<Electron.Input>): Electron.Input => ({
+    type: 'keyDown',
+    key: 'P',
+    code: 'KeyP',
+    isAutoRepeat: false,
+    isComposing: false,
+    shift: false,
+    control: false,
+    alt: false,
+    meta: false,
+    location: 0,
+    modifiers: [],
+    ...overrides,
+  })
+
+  it('在 Windows/Linux 转发 Ctrl+Shift+P 置顶快捷键，macOS 交由原生菜单接管', () => {
+    const winKey = keyInput({ control: true, shift: true })
+    expect(forwardedKey(winKey, 'win32')).toMatchObject({
+      key: 'P',
+      code: 'KeyP',
+      ctrlKey: true,
+      shiftKey: true,
+    })
+    expect(forwardedKey(winKey, 'linux')).toMatchObject({
+      key: 'P',
+      code: 'KeyP',
+      ctrlKey: true,
+      shiftKey: true,
+    })
+    // 普通 Ctrl+P 不作为置顶快捷键转发，避免抢占子页面打印或编辑器行为。
+    expect(forwardedKey(keyInput({ key: 'p', control: true, shift: false }), 'win32')).toBeNull()
+    // macOS 上 Shift+Cmd+P 由系统菜单直接处理，无需通过 app:shortcut 转发。
+    expect(forwardedKey(keyInput({ meta: true, shift: true }), 'darwin')).toBeNull()
+  })
+
+  it('forwards Ctrl+Shift+N on Windows/Linux and leaves Cmd+Shift+N to the macOS menu', () => {
+    const winKey = keyInput({ key: 'N', code: 'KeyN', control: true, shift: true })
+    expect(forwardedKey(winKey, 'win32')).toMatchObject({
+      key: 'N',
+      code: 'KeyN',
+      ctrlKey: true,
+      shiftKey: true,
+    })
+    expect(forwardedKey(winKey, 'linux')).toMatchObject({
+      key: 'N',
+      code: 'KeyN',
+      ctrlKey: true,
+      shiftKey: true,
+    })
+    // Plain Ctrl+N still forwards for New session on Windows/Linux.
+    expect(
+      forwardedKey(keyInput({ key: 'n', code: 'KeyN', control: true, shift: false }), 'win32'),
+    ).toMatchObject({
+      key: 'n',
+      ctrlKey: true,
+      shiftKey: false,
+    })
+    // On macOS, Cmd+Shift+N is handled by the native File menu accelerator.
+    expect(
+      forwardedKey(keyInput({ key: 'N', code: 'KeyN', meta: true, shift: true }), 'darwin'),
+    ).toBeNull()
+  })
+
+  it('forwards overridden custom shortcuts dynamically across platforms', () => {
+    const overrides = {
+      newSession: 'Mod+Shift+E',
+      searchSessions: 'Alt+Shift+K',
+    }
+    // macOS 上自定义后的菜单项由渲染进程接管，Artifact 帧需转发新按键并放行旧按键。
+    expect(
+      forwardedKey(
+        keyInput({ key: 'E', code: 'KeyE', meta: true, shift: true }),
+        'darwin',
+        overrides,
+      ),
+    ).toMatchObject({ code: 'KeyE', metaKey: true, shiftKey: true })
+    expect(
+      forwardedKey(keyInput({ key: 'n', code: 'KeyN', meta: true }), 'darwin', overrides),
+    ).toBeNull()
+
+    // Windows 上自定义后的搜索快捷键同样应转发，旧的 Ctrl+N 不再被 newSession 转发。
+    expect(
+      forwardedKey(
+        keyInput({ key: 'K', code: 'KeyK', alt: true, shift: true }),
+        'win32',
+        overrides,
+      ),
+    ).toMatchObject({ code: 'KeyK', altKey: true, shiftKey: true })
+    expect(
+      forwardedKey(keyInput({ key: 'n', code: 'KeyN', control: true }), 'win32', overrides),
+    ).toBeNull()
+  })
+
+  it('forwards Ctrl+Q on Windows/Linux (with repeat flag) and leaves Cmd+Q to macOS menu', () => {
+    const winQuit = keyInput({ key: 'q', code: 'KeyQ', control: true })
+    expect(forwardedKey(winQuit, 'win32')).toMatchObject({
+      key: 'q',
+      code: 'KeyQ',
+      ctrlKey: true,
+      shiftKey: false,
+      altKey: false,
+    })
+    expect(forwardedKey(winQuit, 'linux')).toMatchObject({
+      key: 'q',
+      code: 'KeyQ',
+      ctrlKey: true,
+    })
+    // 长按连发需携带 repeat，防止渲染进程误判为第二次按下直接退出。
+    expect(
+      forwardedKey(
+        keyInput({ key: 'q', code: 'KeyQ', control: true, isAutoRepeat: true }),
+        'win32',
+      ),
+    ).toMatchObject({
+      code: 'KeyQ',
+      ctrlKey: true,
+      repeat: true,
+    })
+    // Ctrl+Shift+Q、Ctrl+Alt+Q（德语键盘 AltGr+Q = @）与 macOS Cmd+Q 均不应转发。
+    expect(
+      forwardedKey(keyInput({ key: 'Q', code: 'KeyQ', control: true, shift: true }), 'win32'),
+    ).toBeNull()
+    expect(
+      forwardedKey(keyInput({ key: '@', code: 'KeyQ', control: true, alt: true }), 'win32'),
+    ).toBeNull()
+    expect(forwardedKey(keyInput({ key: 'q', code: 'KeyQ', meta: true }), 'darwin')).toBeNull()
   })
 })

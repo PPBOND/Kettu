@@ -21,6 +21,7 @@ import {
 import { safeName } from '@shared/file-name'
 import type { ArtifactContentResult, ArtifactExportResult } from '@shared/host-control'
 import type { ArtifactOpenResult } from '@shared/ipc'
+import type { CustomShortcutOverrides } from '@shared/shortcuts'
 import { sendEvent } from '../events'
 import { locale, t } from '../i18n'
 import { ArtifactFiles, parseVersion } from './files'
@@ -90,6 +91,8 @@ export interface ArtifactsDeps {
   /** The type viewers' build folder. */
   viewersDir: string
   /** Has the host convert a typed version to one of its type's formats. */
+  /** 读取当前自定义快捷键覆写表，供 Artifact 帧转发快捷键使用。 */
+  shortcuts?(): CustomShortcutOverrides
   exportVersion(
     id: string,
     version: number,
@@ -205,6 +208,7 @@ export class Artifacts {
     contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
     guardArtifactFrames(contents, {
       platform: process.platform,
+      shortcuts: this.deps.shortcuts,
       blocked: (event) => sendEvent(contents, 'artifact:blocked', event),
       stopped: (event) => sendEvent(contents, 'artifact:stopped', event),
       failed: (event) => sendEvent(contents, 'artifact:frame-failed', event),
@@ -242,6 +246,15 @@ export class Artifacts {
     const checked = parseSize(size)
     if (!checked) throw new Error('Not a page size')
     return this.thumbnails.image(wanted.id, wanted.version, parsePage(page), checked)
+  }
+
+  /** Renders a canvas frame of an artifact version as PNG for decision card previews. */
+  async renderFramePng(
+    id: string,
+    version: number,
+    frame: string,
+  ): Promise<{ png: Buffer; width: number; height: number } | null> {
+    return this.thumbnails.framePng(id, version, frame)
   }
 
   /** `artifact:png`: the page's image where the save dialog says; false when cancelled. */

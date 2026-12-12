@@ -32,7 +32,7 @@ import { messageStream, RpcClosed, RpcError, RpcPeer } from '../codex/rpc'
 import type { HostedContext } from '../driver'
 import { t } from '../i18n'
 import type { MapperContext, MapperOutput } from '../session-updates'
-import { SessionMapper, tokenTotals } from './mapper'
+import { mcpTool, SessionMapper, tokenTotals } from './mapper'
 import { configOptions, currentModel, settingsChange, type Choices } from './options'
 import {
   ERROR,
@@ -149,10 +149,20 @@ export function promptParts(blocks: readonly PromptBlock[]): Omit<PromptParams, 
         else text.push(block.uri)
         break
       }
+      case 'audio': {
+        const file = block.uri ? fileOf(block.uri) : null
+        if (file) files.push(file)
+        break
+      }
       case 'resource':
-        text.push(
-          `<file_content path="${fileOf(block.resource.uri) ?? block.resource.uri}">\n${block.resource.text}\n</file_content>`,
-        )
+        if ('text' in block.resource) {
+          text.push(
+            `<file_content path="${fileOf(block.resource.uri) ?? block.resource.uri}">\n${block.resource.text}\n</file_content>`,
+          )
+        } else {
+          const file = fileOf(block.resource.uri)
+          if (file) files.push(file)
+        }
         break
     }
   }
@@ -250,6 +260,8 @@ export class ClineConnection implements AgentConnection {
   private pendingCount = 0
   /** The client a sign-in runs for, which opens the page Cline hands over. */
   private signIn: SignInClient | null = null
+  /** 标记刚刚通过 initialize/signIn 同步过最新 providers，避免紧随其后的首次 readAuthStatus 重复请求 hello。 */
+  private initialAuthRead = false
 
   constructor(private readonly context: HostedContext) {
     this.closed = new Promise((resolve) => (this.resolveClosed = resolve))
@@ -390,6 +402,7 @@ export class ClineConnection implements AgentConnection {
     }
     this.providers = hello.providers
     this.reportAccount()
+    this.initialAuthRead = true
     const version = await this.packageVersion()
     return {
       name: 'Cline',
@@ -406,6 +419,7 @@ export class ClineConnection implements AgentConnection {
         rewind: true,
         ownTitles: null,
         logout: false,
+        authStatus: true,
         steering: true,
         mcpHttp: true,
         mcpSse: true,
@@ -451,6 +465,16 @@ export class ClineConnection implements AgentConnection {
     )
   }
 
+  async readAuthStatus(): Promise<void> {
+    if (this.initialAuthRead) {
+      this.initialAuthRead = false
+      return
+    }
+    const hello = await this.call<HelloResult>(METHOD.hello)
+    this.providers = hello.providers
+    this.reportAccount()
+  }
+
   async authenticate(methodId: string, client?: SignInClient): Promise<void> {
     this.signIn = client ?? null
     try {
@@ -459,6 +483,7 @@ export class ClineConnection implements AgentConnection {
       })
       this.providers = result.providers
       this.reportAccount()
+      this.initialAuthRead = true
     } finally {
       this.signIn = null
     }
@@ -487,6 +512,8 @@ export class ClineConnection implements AgentConnection {
     }
     const opened = await this.call<OpenResult>(METHOD.open, params)
     this.providers = opened.providers
+    this.initialAuthRead = false
+    this.reportAccount()
     const choices: Choices = {
       settings: opened.settings,
       providers: opened.providers,
@@ -643,11 +670,14 @@ export class ClineConnection implements AgentConnection {
     return { stopReason: stopReason(result.finishReason), tokens: null, models: [] }
   }
 
-  async collect(sessionId: string, text: string): Promise<string[]> {
+  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
     const texts: string[] = []
     this.collectors.set(sessionId, texts)
     try {
-      await this.prompt(sessionId, [{ type: 'text', text }])
+      await this.prompt(
+        sessionId,
+        typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt,
+      )
     } finally {
       this.collectors.delete(sessionId)
     }
@@ -782,6 +812,7 @@ export class ClineConnection implements AgentConnection {
     if (!session || !target) return { approved: false }
     const asking = this.asking(session, signal)
     try {
+      const mcpOrigin = mcpTool(params.toolName)
       const answer = await target.requestPermission(
         {
           toolCallId: params.toolCallId,
@@ -797,6 +828,15 @@ export class ClineConnection implements AgentConnection {
             { id: OPTION.always, name: t('cline.permission.allowAlways'), kind: 'allow_always' },
             { id: OPTION.reject, name: t('dsh.permission.reject'), kind: 'reject_once' },
           ],
+          ...(mcpOrigin
+            ? {
+                mcpTool: {
+                  server: mcpOrigin.server,
+                  tool: mcpOrigin.tool,
+                  rawInput: params.input,
+                },
+              }
+            : {}),
         },
         asking.signal,
       )

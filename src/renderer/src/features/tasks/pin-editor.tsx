@@ -1,5 +1,10 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import {
+  isWorkflowPermissionMode,
+  WORKFLOW_PERMISSION_MODES,
+  type WorkflowPermissionMode,
+} from '@shared/permission-modes'
 import { isLocalHostAlias, type StepPick, type TaskView } from '@shared/workflow'
 import type { AgentId } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'
@@ -34,7 +39,7 @@ export function PinEditor({
   stepId: string
   onDone: () => void
 }) {
-  const { t } = useTranslation(['tasks', 'common'])
+  const { t } = useTranslation(['tasks', 'session', 'common'])
   const taskHostId = hostOfPath(view.projectPath)
   const otherHosts = useOtherHosts()
   const localHostLabel = useLocalHostLabel(t('pin.thisComputer'))
@@ -58,6 +63,9 @@ export function PinEditor({
         )?.id ?? initialHostSpec)
       : ''
   const [targetHost, setTargetHost] = useState<string>(matchedInitialHost)
+  const [permissionMode, setPermissionMode] = useState<WorkflowPermissionMode | ''>(
+    pinned?.permissionMode ?? '',
+  )
   const effectiveHostId = single
     ? placementHostId(single.host, taskHostId, otherHosts)
     : targetHost === ''
@@ -92,10 +100,15 @@ export function PinEditor({
       return
     }
     const trimmedCustom = customModel.trim()
-    const withHost: StepPick | null = pick
+    const effectivePick: StepPick | null = pick
       ? {
           ...pick,
           ...(trimmedCustom ? { model: trimmedCustom } : {}),
+        }
+      : null
+    const withHost: StepPick | null = effectivePick
+      ? {
+          ...effectivePick,
           ...(single
             ? {}
             : targetHost !== ''
@@ -103,6 +116,11 @@ export function PinEditor({
               : step?.host && !isLocalHostAlias(step.host)
                 ? { host: 'local' }
                 : {}),
+          ...(permissionMode !== ''
+            ? { permissionMode }
+            : pinned?.permissionMode
+              ? { permissionMode: null }
+              : {}),
         }
       : null
     setBusy(true)
@@ -170,6 +188,24 @@ export function PinEditor({
             )}
           </select>
         )}
+        <select
+          aria-label={t('pin.permission')}
+          value={permissionMode}
+          onChange={(event) => {
+            const raw = event.target.value
+            setPermissionMode(isWorkflowPermissionMode(raw) ? raw : '')
+            setError(null)
+            setNotYet(null)
+          }}
+          className="h-7 max-w-44 truncate rounded-lg bg-(--thread-chip) px-2 text-hint text-(--thread-ink) outline-none focus-visible:ring-[1.5px] focus-visible:ring-(--focus)"
+        >
+          <option value="">{t('pin.permissionFollow')}</option>
+          {WORKFLOW_PERMISSION_MODES.map((level) => (
+            <option key={level} value={level}>
+              {t(`session:workflow.permission.modes.${level}.name`)}
+            </option>
+          ))}
+        </select>
         <span className="flex min-w-0 items-center rounded-lg bg-(--thread-chip)">
           <AgentMenu
             only={runsSteps}

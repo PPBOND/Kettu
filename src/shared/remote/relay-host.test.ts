@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FakeRelays } from './fake-relay'
-import { importRelayKey, newRelaySeed, relayHostId } from './relay'
+import { encodeRelayBytes, importRelayKey, newRelaySeed, relayHostId } from './relay'
 import { parseRelayStatuses, RelayHost } from './relay-host'
 
 const MAIN = 'https://relay.test'
@@ -70,6 +70,7 @@ describe('RelayHost auth refusal and resume recovery', () => {
       return socket
     }
 
+    const connected: boolean[] = []
     const host = new RelayHost({
       main: MAIN,
       id,
@@ -78,6 +79,7 @@ describe('RelayHost auth refusal and resume recovery', () => {
       fetchInfo: relays.fetchInfo,
       accepted: () => {},
       changed: () => {},
+      connected: (_region, ok) => connected.push(ok),
       unauthorized: (_region, token) => unauthorized.push(token),
       log,
       timings: { refusedMs: 60_000 },
@@ -89,6 +91,62 @@ describe('RelayHost auth refusal and resume recovery', () => {
 
     await expect.poll(() => host.status[0]?.connection.state).toBe('connected')
     expect(unauthorized).toEqual([])
+    expect(connected).toEqual([true])
+  })
+
+  it('counts consecutive backoff or refusal retries at most once per outage episode per local day', async () => {
+    const relays = new FakeRelays()
+    const key = await importRelayKey(await newRelaySeed())
+    const id = await relayHostId(key.publicKey)
+    let clock = new Date(2026, 11, 9, 10, 0).getTime()
+    let attempts = 0
+    const connected: boolean[] = []
+    const failedCalls: string[] = []
+
+    const host = new RelayHost({
+      main: MAIN,
+      id,
+      key,
+      openSocket: (url, pin) => {
+        attempts++
+        return relays.openSocket(url, pin)
+      },
+      fetchInfo: relays.fetchInfo,
+      accepted: () => {},
+      changed: () => {},
+      connected: (_region, ok) => connected.push(ok),
+      failed: (region) => failedCalls.push(region.id),
+      log,
+      now: () => clock,
+      timings: { retryMs: 10, maxRetryMs: 10, refusedMs: 10 },
+    })
+    cleanups.push(() => host.stop())
+
+    // Repeated 4401 refusals on the same day only record one failure.
+    host.start()
+    host.setToken('bad-token')
+    await expect.poll(() => attempts).toBeGreaterThanOrEqual(4)
+    expect(connected).toEqual([false])
+
+    // If the outage spans into the next local day, it records one failure for that new day.
+    const beforeNextDay = attempts
+    clock += 24 * 60 * 60_000
+    await expect.poll(() => attempts).toBeGreaterThanOrEqual(beforeNextDay + 3)
+    expect(connected).toEqual([false, false])
+
+    // Once sign-in succeeds, the episode resets so a later failure is counted again.
+    relays.accounts.set('good-token', 'account-1')
+    host.setToken('good-token')
+    await expect.poll(() => host.status[0]?.connection.state).toBe('connected')
+    expect(connected).toEqual([false, false, true])
+
+    // Revoke token and drop the active socket: the next failed episode counts once even across retries.
+    relays.accounts.delete('good-token')
+    relays.relay(MAIN).drop(id)
+    const afterDrop = attempts
+    await expect.poll(() => attempts).toBeGreaterThanOrEqual(afterDrop + 3)
+    expect(connected).toEqual([false, false, true, false])
+    expect(failedCalls).toEqual([])
   })
 
   it('probes half-open connected sockets on resume() and retries waiting sockets immediately', async () => {
@@ -231,5 +289,77 @@ describe('RelayHost auth refusal and resume recovery', () => {
     relays.relay(MAIN).pongs = false
     await host.measure()
     expect(host.status[0]?.connection.state).toBe('retrying')
+  })
+
+  it('re-probes GET /v1 hosts capability and publishes profile after an own relay upgrades and reconnects', async () => {
+    const relays = new FakeRelays()
+    const ownRelay = relays.relay(MAIN)
+    const accessKey = 'own-relay-secret-key'
+    // Start as an older own relay that does not advertise the hosts discovery feature yet.
+    ownRelay.useAccessKey(accessKey, false)
+    const key = await importRelayKey(await newRelaySeed())
+    const id = await relayHostId(key.publicKey)
+    const profile = { key: encodeRelayBytes(key.publicKey), name: 'Mac Studio', platform: 'darwin' }
+    let infoCalls = 0
+
+    const host = new RelayHost({
+      main: MAIN,
+      own: { id: 'own', url: MAIN },
+      id,
+      key,
+      openSocket: relays.openSocket,
+      fetchInfo: async (url) => {
+        infoCalls++
+        return relays.fetchInfo(url)
+      },
+      accepted: () => {},
+      profile: () => profile,
+      changed: () => {},
+      log,
+      timings: { retryMs: 10, maxRetryMs: 20, pingMs: 60_000, pongMs: 30 },
+    })
+    cleanups.push(() => host.stop())
+
+    host.start()
+    host.setToken(accessKey)
+    await expect.poll(() => host.status[0]?.connection.state).toBe('connected')
+    await expect.poll(() => infoCalls).toBe(1)
+    expect(ownRelay.hosts.get(id)?.profile).toBeNull()
+
+    // 1. Relay upgrades with hosts discovery enabled and drops the socket (socket.close path).
+    ownRelay.useAccessKey(accessKey, true)
+    ownRelay.drop(id)
+    await expect.poll(() => ownRelay.hosts.get(id)?.profile).toEqual(profile)
+    expect(infoCalls).toBe(2)
+
+    // 2. Relay temporarily disables hosts on restart, then re-enables before ping timeout (dropped() path).
+    ownRelay.useAccessKey(accessKey, false)
+    ownRelay.drop(id)
+    await expect.poll(() => infoCalls).toBe(3)
+    expect(ownRelay.hosts.get(id)?.profile).toBeNull()
+
+    ownRelay.useAccessKey(accessKey, true)
+    ownRelay.pongs = false
+    ownRelay.mode = 'down'
+    host.resume()
+    await expect.poll(() => host.status[0]?.connection.state).toBe('retrying')
+    ownRelay.mode = 'up'
+    ownRelay.pongs = true
+    host.resume()
+    await expect.poll(() => ownRelay.hosts.get(id)?.profile).toEqual(profile)
+    expect(infoCalls).toBe(4)
+
+    // 3. Token cleared and restored (end() / pause() path) also clears cached listsHosts.
+    ownRelay.useAccessKey(accessKey, false)
+    host.setToken(null)
+    host.setToken(accessKey)
+    await expect.poll(() => infoCalls).toBe(5)
+    expect(ownRelay.hosts.get(id)?.profile).toBeNull()
+
+    ownRelay.useAccessKey(accessKey, true)
+    host.setToken(null)
+    host.setToken(accessKey)
+    await expect.poll(() => ownRelay.hosts.get(id)?.profile).toEqual(profile)
+    expect(infoCalls).toBe(6)
   })
 })

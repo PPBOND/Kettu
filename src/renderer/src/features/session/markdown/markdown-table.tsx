@@ -9,13 +9,16 @@ import {
   type ExtraProps,
 } from 'streamdown'
 import { BlockAction, BlockCopy } from './block-frame'
+import { isShellResizing, observeShellResize } from '@renderer/features/shell/shell-resize'
 import { downloadText } from './download'
-import { applyTableColumnMarks, numericColumns, proseColumnKinds } from './table-columns'
+import { applyTableColumnMarks, numericColumns, tableColumnLayouts } from './table-columns'
 
 type Overflow = { left: boolean; right: boolean }
 
 const tableMeasures = new Map<Element, () => void>()
 let sharedTableObserver: ResizeObserver | null = null
+const deferredTableMeasures = new Set<() => void>()
+let stopTableResizeWatch: (() => void) | null = null
 
 function observeTable(targets: Element[], onResize: () => void): () => void {
   sharedTableObserver ??= new ResizeObserver((entries) => {
@@ -24,6 +27,20 @@ function observeTable(targets: Element[], onResize: () => void): () => void {
       const cb = tableMeasures.get(entry.target)
       if (cb) callbacks.add(cb)
     }
+    if (callbacks.size === 0) return
+    if (isShellResizing()) {
+      for (const cb of callbacks) deferredTableMeasures.add(cb)
+      stopTableResizeWatch ??= observeShellResize(null, (resizing) => {
+        if (resizing) return
+        stopTableResizeWatch?.()
+        stopTableResizeWatch = null
+        if (deferredTableMeasures.size === 0) return
+        const batch = [...deferredTableMeasures]
+        deferredTableMeasures.clear()
+        for (const cb of batch) cb()
+      })
+      return
+    }
     for (const cb of callbacks) cb()
   })
   for (const target of targets) {
@@ -31,6 +48,7 @@ function observeTable(targets: Element[], onResize: () => void): () => void {
     sharedTableObserver.observe(target)
   }
   return () => {
+    deferredTableMeasures.delete(onResize)
     for (const target of targets) {
       sharedTableObserver?.unobserve(target)
       tableMeasures.delete(target)
@@ -38,6 +56,8 @@ function observeTable(targets: Element[], onResize: () => void): () => void {
     if (tableMeasures.size === 0 && sharedTableObserver) {
       sharedTableObserver.disconnect()
       sharedTableObserver = null
+      stopTableResizeWatch?.()
+      stopTableResizeWatch = null
     }
   }
 }
@@ -90,14 +110,14 @@ export function MarkdownTable({ node, children, className }: ComponentProps<'tab
   const scroller = useRef<HTMLDivElement>(null)
   const overflow = useOverflow(scroller)
   const numeric = useMemo(() => numericColumns(node), [node])
-  const prose = useMemo(() => proseColumnKinds(node), [node])
+  const layouts = useMemo(() => tableColumnLayouts(node), [node])
 
-  // Streamdown draws the cells, so the column marks go on them once they are in the page.
+  // Streamdown 渲染单元格后，在页面绘制前将数值对齐与折行/最小宽度标记统一写入表头和正文单元格。
   useLayoutEffect(() => {
     const el = table.current
     if (!el) return
-    applyTableColumnMarks(el, numeric, prose)
-  }, [numeric, prose, children])
+    applyTableColumnMarks(el, numeric, layouts)
+  }, [numeric, layouts, children])
 
   const scrollable = overflow.left || overflow.right
   const data = () => (table.current ? extractTableDataFromElement(table.current) : null)

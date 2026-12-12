@@ -6,6 +6,7 @@ import {
   type ThreadState,
 } from '@shared/thread'
 import { isArtifactWrite } from './entries/artifact-writes'
+import { isQuietSwarmTool } from './entries/agy-tools'
 import { workflowCardOf } from './entries/workflow-tools'
 import { FOLDED_LINES, FOLD_OVER } from './markdown/code-meta'
 
@@ -108,7 +109,10 @@ function charOf(entry: ThreadEntry | undefined): string {
   if (result && (typeof result !== 'object' || result.by !== 'routine')) return 'r'
   if (
     entry.status === 'completed' &&
-    (entry.toolKind === 'read' || entry.toolKind === 'search' || entry.toolKind === 'fetch')
+    (entry.toolKind === 'read' ||
+      entry.toolKind === 'search' ||
+      entry.toolKind === 'fetch' ||
+      isQuietSwarmTool(entry))
   ) {
     return 'g'
   }
@@ -164,7 +168,6 @@ export type Item =
       type: 'turn_steps'
       ids: string[]
       items: TurnStepChild[]
-      endId: string | null
     }
   // The actions under a turn's reply, with its turn-end marker when it has one, and the turn's
   // tool calls, whose edits it lists.
@@ -201,12 +204,7 @@ function toTurnStepChild(item: Item): TurnStepChild | null {
   return null
 }
 
-function collapseCompletedTurns(
-  order: string[],
-  signature: string,
-  live: boolean,
-  ranged: RangedItem[],
-): Item[] {
+function collapseCompletedTurns(signature: string, live: boolean, ranged: RangedItem[]): Item[] {
   const turns = turnsOf(signature)
   const out: Item[] = []
   let cursor = 0
@@ -246,7 +244,6 @@ function collapseCompletedTurns(
 
     const turnOut: Item[] = []
     let buffer: RangedItem[] = []
-    const collapsedBlocks: Extract<Item, { type: 'turn_steps' }>[] = []
 
     const flush = (): void => {
       if (buffer.length === 0) return
@@ -255,15 +252,7 @@ function collapseCompletedTurns(
         .filter((child): child is TurnStepChild => child !== null)
       if (children.some(isRealProcessChild)) {
         const ids = children.flatMap(childIdsOf)
-        const block: Extract<Item, { type: 'turn_steps' }> = {
-          key: `turn_steps:${ids[0]}`,
-          type: 'turn_steps',
-          ids,
-          items: children,
-          endId: null,
-        }
-        collapsedBlocks.push(block)
-        turnOut.push(block)
+        turnOut.push({ key: `turn_steps:${ids[0]}`, type: 'turn_steps', ids, items: children })
       } else {
         for (const entry of buffer) turnOut.push(entry.item)
       }
@@ -287,9 +276,6 @@ function collapseCompletedTurns(
     }
     flush()
 
-    if (collapsedBlocks.length === 1 && endAt !== -1) {
-      collapsedBlocks[0]!.endId = order[endAt]!
-    }
     for (const item of turnOut) out.push(item)
   }
   while (cursor < ranged.length) {
@@ -371,7 +357,7 @@ export function buildItems(
   if (live) {
     push({ key: 'status', type: 'status', afterSent: sentItem(last) }, order.length, order.length)
   }
-  return ranged ? collapseCompletedTurns(order, signature, live, ranged) : items
+  return ranged ? collapseCompletedTurns(signature, live, ranged) : items
 }
 
 /** A tool call's character in the signature. */
@@ -540,7 +526,9 @@ export function estimateOf(item: Item, byId: Record<string, ThreadEntry> | undef
     // A notice, a marker, a git event or a card.
     default: {
       const entry = byId?.[item.id]
-      return entry?.kind === 'artifact' ? ARTIFACT_CARD_PX[entry.action] : 20
+      if (entry?.kind === 'artifact') return ARTIFACT_CARD_PX[entry.action]
+      if (entry?.kind === 'decision') return entry.status === 'waiting' ? 210 : 44
+      return 20
     }
   }
 }

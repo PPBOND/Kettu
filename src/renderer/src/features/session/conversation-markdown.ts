@@ -141,8 +141,8 @@ export function exportItems(entries: readonly ThreadEntry[], context: ExportCont
   for (const entry of entries) {
     switch (entry.kind) {
       case 'user': {
-        // A card's answer and a report of another session's turn are the thread's own records.
-        if (entry.approval || sessionReportFrom(entry)) break
+        // Card answers, Kettu event notices/dividers, and session reports are thread records.
+        if (entry.approval || entry.from?.event || sessionReportFrom(entry)) break
         const heading = entry.kettu
           ? words.kettu
           : entry.from
@@ -160,6 +160,10 @@ export function exportItems(entries: readonly ThreadEntry[], context: ExportCont
       case 'agent': {
         const text = body([entry.markdown], entry.attachments, words)
         if (text) items.push({ kind: 'reply', text })
+        break
+      }
+      case 'decision': {
+        if (entry.fallbackMarkdown) items.push({ kind: 'reply', text: entry.fallbackMarkdown })
         break
       }
       case 'tool':

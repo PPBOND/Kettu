@@ -2120,7 +2120,7 @@ describe('Browser screenshot timeout recovery and tab isolation (#3176)', () => 
         return undefined
       }
 
-      // 1) User takes over: screenshot waits for 20 s (> 8.5 s timeout, < 45 s CONTROL_WAIT_MS).
+      // Wait past the capture timeout but below the 20 s control deadline.
       tools.takeOver('s1')
       const { promise: heldShot, enteredWait } = startWaitingCall(
         tools,
@@ -2135,7 +2135,7 @@ describe('Browser screenshot timeout recovery and tab isolation (#3176)', () => 
       void heldShot.then(() => {
         shotSettled = true
       })
-      await vi.advanceTimersByTimeAsync(20_000)
+      await vi.advanceTimersByTimeAsync(12_000)
       expect(shotSettled).toBe(false)
 
       tools.handBack('s1')
@@ -2234,7 +2234,7 @@ describe('Browser screenshot timeout recovery and tab isolation (#3176)', () => 
       // User takes over mid-call before Page.captureScreenshot starts; gate() pauses timeout.
       tools.takeOver('s1')
       resolveDpr({ result: { value: 2 } })
-      await vi.advanceTimersByTimeAsync(20_000)
+      await vi.advanceTimersByTimeAsync(12_000)
 
       let settled = false
       void shotPromise.then(() => {
@@ -2341,6 +2341,9 @@ describe('Browser window-availability guard in windowless sessions (#3383)', () 
     })
 
     const sampleArgs: Record<(typeof BROWSER_TOOL_NAMES)[number], Record<string, unknown>> = {
+      browser_targets: {},
+      browser_select_target: { target: 'builtin' },
+      browser_upload_file: { ref: 'e1', paths: ['file.txt'] },
       browser_navigate: { url: 'http://localhost:3000/' },
       browser_navigate_back: {},
       browser_reload: {},
@@ -2363,6 +2366,12 @@ describe('Browser window-availability guard in windowless sessions (#3383)', () 
     let callId = 1
     for (const tool of BROWSER_TOOL_NAMES) {
       const answer = await tools.call(callId++, 's-destroyed', tool, sampleArgs[tool])
+      if (tool === 'browser_targets' || tool === 'browser_select_target') {
+        expect(answer).toMatchObject({
+          result: { value: { engine: 'builtin', currentTarget: { id: 'builtin', online: false } } },
+        })
+        continue
+      }
       expect(answer, `expected unavailable for ${tool}`).toEqual({
         error: {
           code: 'unavailable',

@@ -1,12 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import {
-  Add01Icon,
-  ComputerIcon,
-  Edit02Icon,
-  LaptopIcon,
-  QrCodeIcon,
-  UserSwitchIcon,
-} from '@hugeicons/core-free-icons'
+import { Add01Icon, Edit02Icon, QrCodeIcon, UserSwitchIcon } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
 import { hostDisplayName, type HostStatus, type HostsStatus } from '@shared/remote/hosts'
 import { DEFAULT_SETTINGS } from '@shared/settings'
@@ -26,6 +19,7 @@ import {
   changeHost,
   connectionText,
   hostHasDualRelay,
+  hostOriginalNameText,
   hostRelayRouteLabel,
   hostRouteBadge,
   hostRowLine,
@@ -39,7 +33,6 @@ import { closeRequest } from './pair-close'
 import { relayLatencyTier } from './relay-latency'
 import { PairFlow, type ConfirmHandle } from './remote-pairing'
 import { DeviceTile, HostIcon } from './remote-parts'
-import { deviceShape } from './remote-text'
 import { ControlError, IconAction, Pill, SetButton, SettingSwitch } from './controls'
 import { GroupNote, ItemLine, ItemRow, PendingItemRow, Thing } from './rows'
 import {
@@ -428,7 +421,6 @@ export function SelfRow({ self }: { self: HostsStatus['self'] }) {
   const systemName = self.systemName ?? remoteSystemName
   const shown = customName ?? (self.name || t('hosts.self.label'))
   const original = systemName && shown !== systemName ? systemName : null
-  const laptop = deviceShape({ kind: 'desktop', model: self.model }) === 'laptop'
   useLoadWatch(null)
   const live = useLiveLoad(null)
   const saveSelfName = async (draft: string): Promise<string | null> => {
@@ -444,7 +436,7 @@ export function SelfRow({ self }: { self: HostsStatus['self'] }) {
   return (
     <div className="ui-sg-row">
       <Thing
-        mark={<Icon icon={laptop ? LaptopIcon : ComputerIcon} size={20} />}
+        mark={<DeviceTile icon={<HostIcon platform={self.platform} />} />}
         name={
           <InlineHostName
             value={shown}
@@ -460,9 +452,9 @@ export function SelfRow({ self }: { self: HostsStatus['self'] }) {
         <ItemLine>
           {[
             t('hosts.self.label'),
-            original,
             platformName(self.platform),
             hostVersionText(t, self.version),
+            hostOriginalNameText(t, original),
           ]
             .filter((part): part is string => !!part)
             .join(' \u00b7 ')}

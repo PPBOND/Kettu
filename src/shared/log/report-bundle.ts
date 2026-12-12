@@ -63,6 +63,13 @@ function count(value: unknown): unknown {
   return isObject(value) ? { count: Object.keys(value).length } : value
 }
 
+function redactProxyObject(value: unknown): unknown {
+  if (!isObject(value) || typeof value['url'] !== 'string') return value
+  const url = URL.parse(value['url'])
+  const credentials = url && (url.username || url.password) ? '<redacted>@' : ''
+  return { ...value, url: url ? `${url.protocol}//${credentials}${url.host}` : SET }
+}
+
 /**
  * Settings without what says who the user is or what they visit: the sites links open in, this
  * computer's name and own addresses, the own relay's address, the agents' given names and a
@@ -71,9 +78,20 @@ function count(value: unknown): unknown {
  */
 export function settingsForReport(settings: SettingsFile | Record<string, unknown>): unknown {
   const copy = structuredClone(settings) as Record<string, unknown>
-  const { thread, addedAgents, proxy, remote } = copy
+  const { thread, browser, agents, addedAgents, proxy, agentProxies, remote } = copy
   if (isObject(thread) && 'alwaysOpenIn' in thread) {
     copy['thread'] = { ...thread, alwaysOpenIn: count(thread['alwaysOpenIn']) }
+  }
+  if (isObject(browser) && 'proxy' in browser) {
+    copy['browser'] = { ...browser, proxy: redactProxyObject(browser['proxy']) }
+  }
+  if (isObject(agents)) {
+    const nextAgents: Record<string, unknown> = {}
+    for (const [id, entry] of Object.entries(agents)) {
+      // 脱敏默认智能体的自定义名称，避免问题报告泄露用户隐私信息。
+      nextAgents[id] = isObject(entry) && 'name' in entry ? { ...entry, name: SET } : entry
+    }
+    copy['agents'] = nextAgents
   }
   if (Array.isArray(addedAgents)) {
     copy['addedAgents'] = addedAgents.map((agent: unknown) =>
@@ -81,9 +99,14 @@ export function settingsForReport(settings: SettingsFile | Record<string, unknow
     )
   }
   if (isObject(proxy) && typeof proxy['url'] === 'string') {
-    const url = URL.parse(proxy['url'])
-    const credentials = url && (url.username || url.password) ? '<redacted>@' : ''
-    copy['proxy'] = { ...proxy, url: url ? `${url.protocol}//${credentials}${url.host}` : SET }
+    copy['proxy'] = redactProxyObject(proxy)
+  }
+  if (isObject(agentProxies)) {
+    const nextAgentProxies: Record<string, unknown> = {}
+    for (const [id, entry] of Object.entries(agentProxies)) {
+      nextAgentProxies[id] = redactProxyObject(entry)
+    }
+    copy['agentProxies'] = nextAgentProxies
   }
   if (isObject(remote)) {
     const next = { ...remote }
@@ -108,7 +131,11 @@ export function agentForReport(agent: AgentDiagnostics): unknown {
   return {
     status: {
       ...status,
-      name: status.isDefault ? status.name : SET,
+      // 默认智能体保持原名时保留便于排查；一旦自定义改名或为新增智能体则统一脱敏。
+      name:
+        status.isDefault && (!status.harnessName || status.name === status.harnessName)
+          ? status.name
+          : SET,
       account: status.account && {
         ...status.account,
         email: status.account.email === null ? null : EMAIL_MARK,

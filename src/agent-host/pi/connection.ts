@@ -1,17 +1,24 @@
 // Pi through its RPC mode: one `pi --mode rpc` process per open session, the user's own pi, spoken
 // to over JSON lines on its stdio. A process holds one session, so a session that is closed loses
 // its process and the next use starts another on the session's file; a fork starts one from a copy
-// pi makes. In ordinary sessions Pi asks no permission for its tools (only extension dialogs wait);
-// when `SessionOptions.enforcePermissions` is set (Routines and workflow steps), Kettu's extension
-// intercepts every `tool_call` and routes it through Kettu's permission rules.
+// pi makes. On Pi >= 1.0.0, Kettu's extension intercepts every `tool_call` and routes it through
+// Kettu's managed permission modes (`default`, `accept-edits`, `auto`, `plan`, `full-access`) or outer
+// Routine/workflow/Bot scopes without restarting the Pi process.
 
 import type { ChildProcess } from 'node:child_process'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { readFile, realpath, stat } from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import type { SessionBranchesResult } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
-import type { ConfigOption, StopReason, TokenTotals, ToolEntry } from '@shared/thread'
+import type {
+  ConfigOption,
+  PermissionOption,
+  StopReason,
+  TokenTotals,
+  ToolEntry,
+} from '@shared/thread'
 import {
   AgentRequestError,
   RewindPointMissingError,
@@ -48,6 +55,7 @@ import { dialogOf } from './dialogs'
 import { PiExtensionUi } from './extension-ui'
 import {
   EXTENSION_SINCE,
+  EXIT_PLAN_TITLE,
   NAVIGATE_COMMAND,
   NAVIGATE_READY_STATUS,
   NAVIGATE_STATUS,
@@ -56,6 +64,9 @@ import {
   PERMISSION_GATE_VARIABLE,
   PERMISSION_NONCE_VARIABLE,
   PERMISSION_TITLE,
+  PLAN_CHECK_TITLE,
+  PROJECT_TRUST_VARIABLE,
+  PROVIDERS_VARIABLE,
   piAutoAllowTools,
   piExtension,
   piServers,
@@ -63,11 +74,25 @@ import {
   SCOPE_VARIABLE,
   SERVERS_VARIABLE,
 } from './extension'
-import { buildPiPermission, parsePermissionGatePayload, PI_PERMISSION_ALLOW } from './permissions'
+import {
+  buildPiPermission,
+  parsePermissionGatePayload,
+  PI_PERMISSION_ALLOW,
+  type PiPermissionGatePayload,
+  type PiPermissionRequestDetails,
+} from './permissions'
+import {
+  evaluatePiPermission,
+  optionsWithPiSessionGrant,
+  PI_SESSION_ALLOW_OPTION_ID,
+  PiSessionGrants,
+  type PiPolicyContext,
+} from './policy'
 import {
   activeBranch,
   blockText,
   forkEntry,
+  mcpTool,
   rewindEntry,
   SessionMapper,
   TIMESTAMP_REF_PREFIX,
@@ -78,10 +103,14 @@ import {
 import {
   CONFIG,
   configOptions,
+  DEFAULT_PI_MODE,
   hasModel,
+  isPiMode,
   modelProviders,
   parseModelValue,
   parseScope,
+  PI_MODE_KEYS,
+  type PiMode,
 } from './options'
 import type {
   PiCommandInfo,
@@ -99,6 +128,7 @@ import { PiClosed, PiCommandError, PiRpc } from './rpc'
 import {
   findSessionFile,
   listSessionFiles,
+  piAgentDir,
   piFolders,
   piSessionDir,
   removeSessionFile,
@@ -116,9 +146,11 @@ const CHANGELOG_CHARS = 20_000
 const BEFORE_BYTES = 1024 * 1024
 const RESOURCE_NOT_FOUND = -32002
 const MAX_TIMER_MS = 2 ** 31 - 1
-const SIGN_IN_METHOD = 'pi_terminal_login'
+export const PI_SIGN_IN_METHOD = 'pi_terminal_login'
 /** The first pi with `clear_queue`, without which a queued message cannot be taken back. */
 const STEERING_SINCE = '0.84.4'
+/** The first pi with `--no-approve` and extension `project_trust` hooks to isolate project extensions. */
+const PROJECT_TRUST_SINCE = '1.8.0'
 /** Pi's words when its model has no credentials, which a sign-in settles. */
 const NEEDS_SIGN_IN = /api key|not configured|unauthorized|authentication|\/login/i
 
@@ -157,6 +189,65 @@ interface NavigationOutcome {
   error?: string
 }
 
+/** Non-plan execution modes offered on Pi's Plan approval card, matching Claude Code and agy. */
+const EXIT_PLAN_BUILD_MODES: Readonly<Record<string, 'default' | 'accept-edits' | 'auto'>> = {
+  'exit-plan-default': 'default',
+  'exit-plan-accept-edits': 'accept-edits',
+  'exit-plan-auto': 'auto',
+}
+const KEEP_PLANNING_OPTION_ID = 'keep_planning'
+
+function buildPiPlanOptions(preferred: 'default' | 'accept-edits' | 'auto'): PermissionOption[] {
+  const entries = Object.entries(EXIT_PLAN_BUILD_MODES)
+  return [
+    ...entries.map(([id, mode]): PermissionOption => {
+      const key = PI_MODE_KEYS[mode]
+      return {
+        id,
+        name: t(`pi.mode.${key}.name`),
+        description: t(`pi.mode.${key}.description`),
+        kind: mode === 'default' ? 'allow_once' : 'allow_always',
+        ...(mode === preferred ? { preferred: true } : {}),
+      }
+    }),
+    {
+      id: KEEP_PLANNING_OPTION_ID,
+      name: t('permission.exitPlan.keepPlanning'),
+      kind: 'reject_once',
+      note: true,
+    },
+  ]
+}
+
+function parseExitPlanPayload(
+  raw: string | undefined,
+): { nonce: string; toolCallId: string; plan: string } | null {
+  if (typeof raw !== 'string' || raw === '') return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
+  const o = parsed as Record<string, unknown>
+  if (typeof o.nonce !== 'string' || o.nonce === '') return null
+  if (typeof o.plan !== 'string' || o.plan.trim() === '') return null
+  return {
+    nonce: o.nonce,
+    toolCallId: typeof o.toolCallId === 'string' ? o.toolCallId : '',
+    plan: o.plan,
+  }
+}
+
+/** Pending permission gate wait tracked for live re-evaluation on mode or grant changes. */
+interface PendingGate {
+  payload: PiPermissionGatePayload
+  details: PiPermissionRequestDetails
+  abort: AbortController
+  autoAllowed: boolean
+}
+
 /** The text a file held before a `write` call: null for a new file, undefined when unknown. */
 type Before = string | null | undefined
 
@@ -170,6 +261,14 @@ interface Session {
   file: string | null
   /** Opened for Kettu's own use: nothing of it is saved or shown. */
   hidden: boolean
+  /** Active Kettu-managed permission mode, or null when Pi < 1.0.0 lacks extension gate support. */
+  mode: PiMode | null
+  /** Last non-plan build mode before entering Plan mode, preferred on the Plan approval card. */
+  prePlanMode: 'default' | 'accept-edits' | 'auto'
+  /** Fine-grained session-scoped grants approved by the user on permission cards. */
+  grants: PiSessionGrants
+  /** Active permission gate requests awaiting user input, keyed by Pi request id. */
+  pendingGates: Map<string, PendingGate>
   model: PiModel | null
   level: string
   models: PiModel[]
@@ -189,8 +288,8 @@ interface Session {
   /** Messages in pi's queue, which a settled run leaves there. */
   queued: number
   /** Dialogs waiting for the user, by pi's id for the request. */
-  dialogs: Map<string, AbortController>
-  /** Per-process nonce authenticating Kettu's extension permission gate; null when not enforced. */
+  dialogs: Map<string, { abort: AbortController; proc: Proc; answered: boolean }>
+  /** Per-process nonce authenticating Kettu's extension permission gate; null when gate is off. */
   permissionNonce: string | null
   /** Ephemeral status entries and text widgets published by native Pi extensions. */
   extensionUi: PiExtensionUi
@@ -272,9 +371,16 @@ export function promptMessage(blocks: readonly PromptBlock[]): {
       case 'resource_link':
         line(fileLink(block.name, block.uri))
         break
+      case 'audio':
+        if (block.uri) line(fileLink(null, block.uri))
+        break
       case 'resource': {
-        const { uri, text } = block.resource
-        line(`${fileLink(null, uri)}\n<context ref="${uri}">\n${text}\n</context>`)
+        const { uri } = block.resource
+        line(
+          'text' in block.resource
+            ? `${fileLink(null, uri)}\n<context ref="${uri}">\n${block.resource.text}\n</context>`
+            : fileLink(null, uri),
+        )
         break
       }
     }
@@ -320,6 +426,8 @@ export class PiConnection implements AgentConnection {
   private readonly files = new Map<string, string>()
   /** Selected native leaf id per session, kept across close/reconnect until a new turn writes. */
   private readonly selectedLeaves = new Map<string, string | null>()
+  /** Last active permission mode per session, preserved across idle close and reconnect. */
+  private readonly sessionModes = new Map<string, PiMode>()
   /** The folder pi keeps each working directory's sessions in, once one named it. */
   private readonly sessionDirs = new Map<string, string>()
   private readonly targets = new Map<string, SessionTarget>()
@@ -351,6 +459,16 @@ export class PiConnection implements AgentConnection {
   /** Kettu's own `autoAllow` tools run without asking once Kettu's extension is active. */
   get allowsKettuTools(): boolean {
     return this.extension !== null
+  }
+
+  /** Kettu manages Pi's Full access mode via its extension gate whenever Pi >= 1.0.0. */
+  offersFullAccess(): boolean {
+    return this.extension !== null
+  }
+
+  /** Default permission mode for new interactive Pi sessions when Settings > Agents sets none. */
+  async defaultMode(): Promise<string> {
+    return DEFAULT_PI_MODE
   }
 
   private get hooks(): ConnectionHooks {
@@ -414,7 +532,7 @@ export class PiConnection implements AgentConnection {
       // Pi signs in to its model providers in its own terminal UI, with `/login`.
       authMethods: [
         {
-          id: SIGN_IN_METHOD,
+          id: PI_SIGN_IN_METHOD,
           name: t('pi.auth.terminal'),
           description: t('pi.auth.terminalDescription'),
           type: 'terminal',
@@ -439,7 +557,17 @@ export class PiConnection implements AgentConnection {
 
   // Sessions.
 
-  private blank(cwd: string, options: SessionOptions): Session {
+  private initialMode(options: SessionOptions, remembered?: PiMode): PiMode | null {
+    if (!this.extension || !this.since(EXTENSION_SINCE)) return null
+    if (options.fullAccess) return 'full-access'
+    if (options.enforcePermissions) return 'default'
+    return remembered ?? DEFAULT_PI_MODE
+  }
+
+  private blank(cwd: string, options: SessionOptions, rememberedMode?: PiMode): Session {
+    const mode = this.initialMode(options, rememberedMode)
+    const prePlanMode =
+      mode === 'default' || mode === 'accept-edits' || mode === 'auto' ? mode : 'auto'
     return {
       id: '',
       cwd,
@@ -448,6 +576,10 @@ export class PiConnection implements AgentConnection {
       proc: null,
       file: null,
       hidden: options.hidden !== undefined,
+      mode,
+      prePlanMode,
+      grants: new PiSessionGrants(this.platform),
+      pendingGates: new Map(),
       model: null,
       level: 'off',
       models: [],
@@ -503,6 +635,7 @@ export class PiConnection implements AgentConnection {
     }
     this.sessions.set(session.id, session)
     if (!session.hidden) {
+      if (session.mode !== null) this.sessionModes.set(session.id, session.mode)
       const target = this.targets.get(session.id)
       if (target) this.syncExtensionUi(session, target)
       this.announceCommands(session, proc)
@@ -561,7 +694,7 @@ export class PiConnection implements AgentConnection {
       await this.stop(existing)
     }
     const file = await this.fileOf(sessionId, cwd)
-    const session = this.blank(cwd, options)
+    const session = this.blank(cwd, options, this.sessionModes.get(sessionId))
     session.id = sessionId
     await this.open(session, { kind: 'resume', file }, options.signal)
     return session
@@ -946,6 +1079,7 @@ export class PiConnection implements AgentConnection {
     const file = session?.file ?? (await this.fileOf(sessionId, session?.cwd ?? null))
     this.files.delete(sessionId)
     this.selectedLeaves.delete(sessionId)
+    this.sessionModes.delete(sessionId)
     if (!file) return
     try {
       await removeSessionFile(file)
@@ -1048,19 +1182,27 @@ export class PiConnection implements AgentConnection {
           t('pi.permissions.requiresExtension', { version: EXTENSION_SINCE }),
         )
       }
-      // Disable all user and project extensions and omit `builtin:codemode`, keeping only Kettu's
-      // gate extension and safe built-ins so no third-party code can bypass or mutate tool calls.
-      args.push(
-        '--no-extensions',
-        '-e',
-        this.extension,
-        '-e',
-        'builtin:mcp',
-        '-e',
-        'builtin:tool-search',
-        '-e',
-        'builtin:llama.cpp',
-      )
+      if (this.since(PROJECT_TRUST_SINCE)) {
+        // Pi >= 1.8.0 supports `--no-approve` and `project_trust`, which blocks untrusted
+        // project-local `.pi/extensions` while keeping user-global extensions (such as custom
+        // model providers) working under Kettu's permission gate.
+        args.push('--no-approve', '-e', this.extension)
+        extra[PROJECT_TRUST_VARIABLE] = 'no'
+      } else {
+        // Older Pi versions lack project-trust isolation; disable all external extensions and
+        // omit `builtin:codemode`, keeping only Kettu's gate extension and safe built-ins.
+        args.push(
+          '--no-extensions',
+          '-e',
+          this.extension,
+          '-e',
+          'builtin:mcp',
+          '-e',
+          'builtin:tool-search',
+          '-e',
+          'builtin:llama.cpp',
+        )
+      }
       const nonce = randomBytes(32).toString('hex')
       session.permissionNonce = nonce
       extra[PERMISSION_GATE_VARIABLE] = '1'
@@ -1072,14 +1214,38 @@ export class PiConnection implements AgentConnection {
       extra[NAVIGATE_VARIABLE] = '1'
       const servers = piServers(session.options.mcpServers ?? [])
       if (servers.length > 0) extra[SERVERS_VARIABLE] = JSON.stringify(servers)
+      if (session.options.providerLaunch?.piProvider) {
+        extra[PROVIDERS_VARIABLE] = JSON.stringify([session.options.providerLaunch.piProvider])
+      }
+    } else if (session.options.hidden === 'suggest' || session.options.hidden === 'titles') {
+      session.permissionNonce = null
+      // Ephemeral suggestion forks and lightweight title/summary sessions do not invoke tools or
+      // extensions: skip Kettu's extension and disable user/project extensions to avoid cold-loading
+      // them and bloating context.
+      args.push('--no-extensions')
     } else {
       session.permissionNonce = null
       if (this.extension && session.options.hidden !== 'side') {
         args.push('-e', this.extension)
         extra[SCOPE_VARIABLE] = '1'
         extra[NAVIGATE_VARIABLE] = '1'
+        if (!session.hidden && this.since(EXTENSION_SINCE)) {
+          const nonce = randomBytes(32).toString('hex')
+          session.permissionNonce = nonce
+          extra[PERMISSION_GATE_VARIABLE] = '1'
+          extra[PERMISSION_NONCE_VARIABLE] = nonce
+          extra[PERMISSION_AUTO_ALLOW_VARIABLE] = JSON.stringify(
+            piAutoAllowTools(session.options.mcpServers ?? []),
+          )
+        }
+        if (session.options.projectTrusted === true) {
+          extra[PROJECT_TRUST_VARIABLE] = 'yes'
+        }
         const servers = piServers(session.options.mcpServers ?? [])
         if (servers.length > 0) extra[SERVERS_VARIABLE] = JSON.stringify(servers)
+        if (session.options.providerLaunch?.piProvider) {
+          extra[PROVIDERS_VARIABLE] = JSON.stringify([session.options.providerLaunch.piProvider])
+        }
       }
     }
     for (const root of session.options.skillRoots ?? []) args.push('--skill', root)
@@ -1158,8 +1324,30 @@ export class PiConnection implements AgentConnection {
     ])
     session.models = Array.isArray(models?.models) ? models.models : []
     session.levels = Array.isArray(levels?.levels) ? levels.levels : []
-    if (!session.hidden) this.hooks.modelProviders?.(modelProviders(session.models))
+    // 常规会话与专用于读取选项/登录态的 options 隐藏会话均需同步最新模型供应商，侧边分叉等其他隐藏会话保持静默。
+    if (!session.hidden || session.options.hidden === 'options') {
+      this.hooks.modelProviders?.(modelProviders(session.models))
+    }
     this.took(session, state)
+    const piProvider = session.options.providerLaunch?.piProvider
+    const wantedModel = piProvider?.models[0]
+    if (piProvider && wantedModel) {
+      const target = session.models.find(
+        (m) => m.provider === piProvider.providerKey && m.id === wantedModel.id,
+      )
+      if (target) {
+        await proc.rpc
+          .request(
+            { type: 'set_model', provider: target.provider, modelId: target.id },
+            START_TIMEOUT_MS,
+          )
+          .then(() => {
+            session.model = target
+            session.mapper.setContextWindow(target.contextWindow)
+          })
+          .catch(() => {})
+      }
+    }
   }
 
   /** Takes the id and file pi named the session, which a fork changes. */
@@ -1379,14 +1567,16 @@ export class PiConnection implements AgentConnection {
     return turn.started || session.turn !== turn || state?.isStreaming === true
   }
 
-  async collect(sessionId: string, text: string): Promise<string[]> {
+  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
     const session = this.requireSession(sessionId)
     if (session.turn) throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
     const proc = await this.ready(session)
     const texts: string[] = []
     session.collected = texts
+    const { message, images } =
+      typeof prompt === 'string' ? { message: prompt, images: [] } : promptMessage(prompt)
     try {
-      await this.run(session, proc, text, [])
+      await this.run(session, proc, message, images)
     } finally {
       session.collected = null
     }
@@ -1428,7 +1618,10 @@ export class PiConnection implements AgentConnection {
     const proc = session?.proc
     if (!session || !proc || (!session.turn && !session.busy)) return
     session.cancelling = true
+    // Settle pending extension UI permission dialogs and clear UI state before clear_queue/abort
+    // so Pi never tears down with dangling blocked extension UI handles (e.g. UV_HANDLE_CLOSING).
     this.endDialogs(session)
+    this.clearExtensionUi(session)
     try {
       // Pi runs what is left in its queue after a stop, so the queue is emptied first.
       if (session.turn && this.since(STEERING_SINCE)) {
@@ -1447,8 +1640,8 @@ export class PiConnection implements AgentConnection {
     }
   }
 
-  async setMode(): Promise<void> {
-    throw new AgentRequestError('agent_error', 'Pi has no modes')
+  async setMode(sessionId: string, modeId: string): Promise<void> {
+    await this.setConfigOption(sessionId, CONFIG.mode, modeId)
   }
 
   async setConfigOption(
@@ -1459,6 +1652,29 @@ export class PiConnection implements AgentConnection {
     const session = this.requireSession(sessionId)
     if (typeof value !== 'string' || value === '') {
       throw new AgentRequestError('agent_error', t('agentRun.takesChoice', { option: optionId }))
+    }
+    if (optionId === CONFIG.mode) {
+      if (session.mode === null) {
+        throw new AgentRequestError(
+          'agent_error',
+          t('pi.permissions.requiresExtension', { version: EXTENSION_SINCE }),
+        )
+      }
+      if (!isPiMode(value)) {
+        throw new AgentRequestError('agent_error', t('agentRun.takesChoice', { option: optionId }))
+      }
+      if (
+        value === 'plan' &&
+        (session.mode === 'default' || session.mode === 'accept-edits' || session.mode === 'auto')
+      ) {
+        session.prePlanMode = session.mode
+      } else if (value === 'default' || value === 'accept-edits' || value === 'auto') {
+        session.prePlanMode = value
+      }
+      session.mode = value
+      if (!session.hidden && session.id) this.sessionModes.set(session.id, value)
+      this.recheckPendingGates(session)
+      return this.config(session)
     }
     const proc = await this.ready(session)
     try {
@@ -1751,6 +1967,21 @@ export class PiConnection implements AgentConnection {
       case 'confirm':
       case 'input':
       case 'editor':
+        if (request.method === 'confirm' && request.title === PLAN_CHECK_TITLE) {
+          const valid =
+            session.permissionNonce !== null &&
+            !session.hidden &&
+            session.proc === proc &&
+            !proc.stopping &&
+            typeof request.message === 'string' &&
+            sameNonce(session.permissionNonce, request.message)
+          proc.rpc.answer(request.id, { confirmed: valid && session.mode === 'plan' })
+          return true
+        }
+        if (request.method === 'input' && request.title === EXIT_PLAN_TITLE) {
+          void this.handleExitPlan(session, proc, request)
+          return true
+        }
         if (request.method === 'confirm' && request.title === PERMISSION_TITLE) {
           void this.handlePermissionGate(session, proc, request)
           return true
@@ -1818,7 +2049,8 @@ export class PiConnection implements AgentConnection {
       ...(dialog.detail ? { rawInput: dialog.detail } : {}),
     }
     const abort = new AbortController()
-    session.dialogs.set(request.id, abort)
+    const dialogEntry = { abort, proc, answered: false }
+    session.dialogs.set(request.id, dialogEntry)
     // Pi answers a dialog with a timeout by itself once the time is up, and the card goes with it.
     const stopTimer = dialogTimeout(request.timeout, () =>
       abort.abort(new Error('The dialog timed out')),
@@ -1832,6 +2064,7 @@ export class PiConnection implements AgentConnection {
           toolEntryId: entryId,
           output: { patches: [{ op: 'entry.add', entry }], effects: [] },
           options: dialog.options,
+          reason: t('pi.extension.dialogReason'),
           ...(dialog.questions ? { questions: dialog.questions } : {}),
         },
         abort.signal,
@@ -1844,11 +2077,17 @@ export class PiConnection implements AgentConnection {
     }
     // A dialog withdrawn with its run has no one left to answer.
     if (withdrawn && abort.signal.aborted) {
-      proc.rpc.answer(request.id, { cancelled: true })
+      if (!dialogEntry.answered) {
+        dialogEntry.answered = true
+        proc.rpc.answer(request.id, { cancelled: true })
+      }
       return
     }
     const given = withdrawn ? { cancelled: true as const } : dialog.answer(answer)
-    proc.rpc.answer(request.id, given)
+    if (!dialogEntry.answered) {
+      dialogEntry.answered = true
+      proc.rpc.answer(request.id, given)
+    }
     this.deliver(session.id, () => ({
       patches: [
         {
@@ -1863,9 +2102,9 @@ export class PiConnection implements AgentConnection {
 
   /**
    * Handles a tool permission gate request from Kettu's Pi extension (`tool_call` hook).
-   * Validates the per-process nonce, resolves canonical tool locations, and routes the call
-   * through Kettu's standard `SessionTarget.requestPermission` pipeline (fail-closed on any
-   * mismatch, missing target, cancellation, or error).
+   * Validates the per-process nonce, evaluates Kettu's active permission mode (`default`,
+   * `accept-edits`, `auto`, `full-access`), resolves canonical tool locations, and routes any
+   * promptable calls through `SessionTarget.requestPermission` (fail-closed on mismatch or error).
    */
   private async handlePermissionGate(
     session: Session,
@@ -1875,8 +2114,8 @@ export class PiConnection implements AgentConnection {
     const payload = parsePermissionGatePayload(request.message)
     const target = this.targets.get(session.id)
     if (
-      !session.options.enforcePermissions ||
       session.permissionNonce === null ||
+      session.mode === null ||
       session.hidden ||
       session.collected !== null ||
       session.proc !== proc ||
@@ -1888,18 +2127,51 @@ export class PiConnection implements AgentConnection {
       proc.rpc.answer(request.id, { confirmed: false })
       return
     }
+    if (session.mode === 'full-access') {
+      proc.rpc.answer(request.id, { confirmed: true })
+      return
+    }
     const abort = new AbortController()
-    session.dialogs.set(request.id, abort)
+    const dialogEntry = { abort, proc, answered: false }
+    session.dialogs.set(request.id, dialogEntry)
+    let pendingGate: PendingGate | null = null
+    let decisionSessionGrant: ReturnType<typeof evaluatePiPermission> extends infer D
+      ? D extends { action: 'ask'; sessionGrant: infer G }
+        ? G
+        : never
+      : never = null
     let answer: PermissionAnswer = 'cancelled'
     let withdrawn = false
     try {
+      const homeDir = this.homeDir()
       const permission = await buildPiPermission(payload, session.cwd, {
-        homeDir: this.homeDir(),
+        homeDir,
         platform: this.platform,
       })
       if (abort.signal.aborted || session.proc !== proc || proc.stopping) {
         withdrawn = true
       } else {
+        const decision = evaluatePiPermission(
+          payload,
+          permission,
+          this.policyContext(session, session.mode, homeDir),
+        )
+        if (decision.action === 'allow') {
+          if (!dialogEntry.answered) {
+            dialogEntry.answered = true
+            proc.rpc.answer(request.id, { confirmed: true })
+          }
+          return
+        }
+        if (decision.action === 'deny') {
+          if (!dialogEntry.answered) {
+            dialogEntry.answered = true
+            proc.rpc.answer(request.id, { confirmed: false })
+          }
+          return
+        }
+        decisionSessionGrant = decision.sessionGrant
+        const options = optionsWithPiSessionGrant(permission.options, decision.sessionGrant)
         const toolCallId = payload.toolCallId || `pi-gate-${request.id}`
         const toolEntryId = `t:${toolCallId}`
         const existing = target.context().thread.byId[toolEntryId]
@@ -1953,13 +2225,27 @@ export class PiConnection implements AgentConnection {
                 ],
                 effects: [],
               }
+        pendingGate = { payload, details: permission, abort, autoAllowed: false }
+        session.pendingGates.set(request.id, pendingGate)
+        const mcpOrigin = mcpTool(payload.toolName)
         answer = await target.requestPermission(
           {
             toolCallId,
             toolEntryId,
             output,
-            options: permission.options,
+            options,
+            risk: decision.risk,
+            ...(decision.reason ? { reason: decision.reason } : {}),
             ...(permission.shell ? { shell: permission.shell } : {}),
+            ...(mcpOrigin
+              ? {
+                  mcpTool: {
+                    server: mcpOrigin.server,
+                    tool: mcpOrigin.tool,
+                    rawInput: payload.input,
+                  },
+                }
+              : {}),
           },
           abort.signal,
         )
@@ -1968,9 +2254,35 @@ export class PiConnection implements AgentConnection {
       withdrawn = true
     } finally {
       session.dialogs.delete(request.id)
+      session.pendingGates.delete(request.id)
+    }
+    if (pendingGate?.autoAllowed) {
+      if (!dialogEntry.answered) {
+        dialogEntry.answered = true
+        proc.rpc.answer(request.id, { confirmed: true })
+      }
+      return
     }
     if (withdrawn && abort.signal.aborted) {
-      proc.rpc.answer(request.id, { cancelled: true })
+      if (!dialogEntry.answered) {
+        dialogEntry.answered = true
+        proc.rpc.answer(request.id, { cancelled: true })
+      }
+      return
+    }
+    const grantSelected =
+      !withdrawn &&
+      answer !== 'cancelled' &&
+      'optionId' in answer &&
+      answer.optionId === PI_SESSION_ALLOW_OPTION_ID &&
+      decisionSessionGrant !== null
+    if (grantSelected && decisionSessionGrant !== null) {
+      session.grants.add(decisionSessionGrant)
+      if (!dialogEntry.answered) {
+        dialogEntry.answered = true
+        proc.rpc.answer(request.id, { confirmed: true })
+      }
+      this.recheckPendingGates(session)
       return
     }
     const allowed =
@@ -1978,7 +2290,153 @@ export class PiConnection implements AgentConnection {
       answer !== 'cancelled' &&
       'optionId' in answer &&
       answer.optionId === PI_PERMISSION_ALLOW
-    proc.rpc.answer(request.id, { confirmed: allowed })
+    if (!dialogEntry.answered) {
+      dialogEntry.answered = true
+      proc.rpc.answer(request.id, { confirmed: allowed })
+    }
+  }
+
+  /**
+   * Handles a Plan approval request submitted by Kettu's Pi extension (`exit_plan_mode` tool).
+   * Validates the per-process nonce, presents Kettu's standard Plan approval card, and hot-switches
+   * the session into the chosen build mode on approval or keeps Plan mode with optional feedback.
+   */
+  private async handleExitPlan(session: Session, proc: Proc, request: PiUiRequest): Promise<void> {
+    const payload = parseExitPlanPayload(request.placeholder)
+    const target = this.targets.get(session.id)
+    if (
+      session.permissionNonce === null ||
+      session.mode !== 'plan' ||
+      session.hidden ||
+      session.collected !== null ||
+      session.proc !== proc ||
+      proc.stopping ||
+      !payload ||
+      !sameNonce(session.permissionNonce, payload.nonce) ||
+      !target
+    ) {
+      proc.rpc.answer(request.id, { cancelled: true })
+      return
+    }
+    const toolCallId = payload.toolCallId || `pi-plan-${request.id}`
+    const toolEntryId = `t:${toolCallId}`
+    const existing = target.context().thread.byId[toolEntryId]
+    const output: MapperOutput =
+      existing?.kind === 'tool'
+        ? existing.content.length === 0
+          ? {
+              patches: [
+                {
+                  op: 'entry.update',
+                  id: toolEntryId,
+                  changes: { content: [{ type: 'markdown', markdown: payload.plan }] },
+                },
+              ],
+              effects: [],
+            }
+          : { patches: [], effects: [] }
+        : {
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'tool',
+                  id: toolEntryId,
+                  title: t('pi.plan.title'),
+                  toolKind: 'switch_mode',
+                  status: 'pending',
+                  content: [{ type: 'markdown', markdown: payload.plan }],
+                  locations: [],
+                  permission: null,
+                  permissionResult: null,
+                },
+              },
+            ],
+            effects: [],
+          }
+    const options = buildPiPlanOptions(session.prePlanMode)
+    const abort = new AbortController()
+    const dialogEntry = { abort, proc, answered: false }
+    session.dialogs.set(request.id, dialogEntry)
+    let answer: PermissionAnswer = 'cancelled'
+    let withdrawn = false
+    try {
+      answer = await target.requestPermission(
+        {
+          toolCallId,
+          toolEntryId,
+          output,
+          options,
+          plan: payload.plan,
+        },
+        abort.signal,
+      )
+    } catch {
+      withdrawn = true
+    } finally {
+      session.dialogs.delete(request.id)
+    }
+    if (withdrawn || answer === 'cancelled' || !('optionId' in answer)) {
+      if (!dialogEntry.answered) {
+        dialogEntry.answered = true
+        proc.rpc.answer(request.id, { cancelled: true })
+      }
+      return
+    }
+    const nextMode = EXIT_PLAN_BUILD_MODES[answer.optionId]
+    if (nextMode) {
+      session.mode = nextMode
+      session.prePlanMode = nextMode
+      if (session.id) this.sessionModes.set(session.id, nextMode)
+      this.pushConfig(session)
+      if (!dialogEntry.answered) {
+        dialogEntry.answered = true
+        proc.rpc.answer(request.id, {
+          value: JSON.stringify({ approved: true, mode: nextMode }),
+        })
+      }
+      return
+    }
+    const note = answer.note?.trim() || undefined
+    if (!dialogEntry.answered) {
+      dialogEntry.answered = true
+      proc.rpc.answer(request.id, {
+        value: JSON.stringify({ approved: false, ...(note ? { note } : {}) }),
+      })
+    }
+  }
+
+  /**
+   * Re-evaluates queued permission gate cards after a live mode change or fine-grained session
+   * grant so newly permitted non-destructive calls resolve without making the user click twice.
+   */
+  private recheckPendingGates(session: Session): void {
+    if (session.mode === null || session.pendingGates.size === 0) return
+    const ctx = this.policyContext(session, session.mode, this.homeDir())
+    for (const gate of [...session.pendingGates.values()]) {
+      const decision = evaluatePiPermission(gate.payload, gate.details, ctx)
+      if (decision.action === 'allow') {
+        gate.autoAllowed = true
+        gate.abort.abort(new Error('Allowed by updated permission policy'))
+      }
+    }
+  }
+
+  private policyContext(session: Session, mode: PiMode, homeDir?: string): PiPolicyContext {
+    const merged = { ...this.context.env, ...this.context.spec.env }
+    const effectiveHome = homeDir ?? os.homedir()
+    return {
+      mode,
+      cwd: session.cwd,
+      enforced: session.options.enforcePermissions === true,
+      grants: session.grants,
+      additionalDirectories: session.options.additionalDirectories,
+      skillRoots: session.options.skillRoots,
+      localPlugins: session.options.localPlugins,
+      piAgentDir: piAgentDir(merged, effectiveHome, this.platform),
+      platform: this.platform,
+      homeDir,
+    }
   }
 
   private homeDir(): string | undefined {
@@ -1988,8 +2446,16 @@ export class PiConnection implements AgentConnection {
   }
 
   private endDialogs(session: Session): void {
-    for (const abort of session.dialogs.values()) abort.abort(new Error('The run ended'))
+    const entries = [...session.dialogs.entries()]
     session.dialogs.clear()
+    for (const [id, dialog] of entries) {
+      if (!dialog.answered && !dialog.proc.stopping) {
+        dialog.answered = true
+        dialog.proc.rpc.answer(id, { cancelled: true })
+      }
+      dialog.abort.abort(new Error('The run ended'))
+    }
+    session.pendingGates.clear()
   }
 
   private takeNavigationOutcome(session: Session, raw: string | undefined): void {

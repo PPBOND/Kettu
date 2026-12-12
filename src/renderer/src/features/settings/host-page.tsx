@@ -1,5 +1,12 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
-import { Cancel01Icon, CloudIcon, QrCodeIcon, Shield01Icon } from '@hugeicons/core-free-icons'
+import {
+  Cancel01Icon,
+  CloudIcon,
+  FileUploadIcon,
+  FolderOpenIcon,
+  QrCodeIcon,
+  Shield01Icon,
+} from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
 import { addressKey, addressText, parseAddress } from '@shared/remote/address'
 import { DEVICE_NAME_CHARS } from '@shared/remote/device'
@@ -36,6 +43,8 @@ import {
 } from '@renderer/stores/host-scope'
 import { isAway, useHostsStore } from '@renderer/stores/hosts'
 import { openSettingsItem } from '@renderer/stores/view'
+import { HostFileBrowserDialog } from '@renderer/features/files/host-file-browser'
+import { uploadHostFiles } from '@renderer/stores/transfers'
 import {
   CONFIRM,
   ControlError,
@@ -53,6 +62,7 @@ import {
   changeHost,
   configuredRelay,
   hostHasDualRelay,
+  hostOriginalNameText,
   hostVersionText,
   mainRelayOrigin,
   nextHostDisplayName,
@@ -104,7 +114,7 @@ export function HostPage({ id }: { id: string }) {
       ) : (
         <>
           <ItemPageHeader
-            back={t('sections.hosts')}
+            back={t('sections.remote')}
             onBack={back}
             item={id}
             icon={null}
@@ -132,6 +142,7 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
   const mainRelayUrl = useHostsStore((s) => mainRelayOrigin(s.status?.relayNodes))
   const sshHost = host.ssh ? (host as HostStatus & { ssh: SshRoute }) : null
   const dualRelay = hostHasDualRelay(host, mainRelayUrl)
+  const [browserOpen, setBrowserOpen] = useState(false)
   const saveDisplayName = async (draft: string): Promise<string | null> => {
     const next = nextHostDisplayName(host.displayName, host.name, draft)
     if (!next.changed) return null
@@ -140,7 +151,7 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
   return (
     <>
       <ItemPageHeader
-        back={t('sections.hosts')}
+        back={t('sections.remote')}
         onBack={back}
         item={host.id}
         icon={<DeviceTile large icon={<HostIcon platform={host.platform} />} />}
@@ -153,10 +164,10 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
           />
         }
         subtitle={[
-          original,
           platformName(host.platform),
           hostVersionText(t, host.version),
           t('hosts.page.added', { date: monthDay(host.addedAt) }),
+          hostOriginalNameText(t, original),
         ]
           .filter((part): part is string => !!part)
           .join(' \u00b7 ')}
@@ -285,6 +296,35 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
             <RowFrame
               text={
                 <RowText
+                  name={t('hosts.page.files.name', { name })}
+                  description={t('hosts.page.files.description', { name })}
+                />
+              }
+            >
+              <span className="ks-inline-actions">
+                <SetButton
+                  variant="secondary"
+                  disabled={isAway(host.connection)}
+                  icon={<Icon icon={FolderOpenIcon} size={14} />}
+                  onClick={() => setBrowserOpen(true)}
+                >
+                  {t('hosts.page.files.browse')}
+                </SetButton>
+                {!isWeb && (
+                  <SetButton
+                    variant="ghost"
+                    disabled={isAway(host.connection)}
+                    icon={<Icon icon={FileUploadIcon} size={14} />}
+                    onClick={() => void uploadHostFiles(host.id)}
+                  >
+                    {t('hosts.page.files.send')}
+                  </SetButton>
+                )}
+              </span>
+            </RowFrame>
+            <RowFrame
+              text={
+                <RowText
                   name={t('hosts.page.settings.name', { name })}
                   description={t('hosts.page.settings.description', { name })}
                 />
@@ -298,6 +338,12 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
               </SetButton>
             </RowFrame>
           </RowGroup>
+          <HostFileBrowserDialog
+            open={browserOpen}
+            onOpenChange={setBrowserOpen}
+            hostId={host.id}
+            hostName={name}
+          />
         </section>
         <section aria-label={t('hosts.page.remove.name')} className="k-group">
           <RowGroup>

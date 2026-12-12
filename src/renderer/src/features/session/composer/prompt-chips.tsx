@@ -13,6 +13,7 @@ import { isSkillCommand, type SlashCommand } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { foldersOf } from '@renderer/features/session/composer/mentions'
 import { usePane } from '@renderer/features/split/pane-context'
+import { onHost } from '@renderer/lib/host-paths'
 import { formatShortcut, isMod, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import type { DraftAttachment } from '@renderer/stores/attachments'
@@ -25,6 +26,7 @@ import {
   resolveActiveRepository,
 } from '@renderer/stores/project-repos'
 import { useProjectsStore } from '@renderer/stores/projects'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import {
   HOVER_COLLISION_AVOIDANCE,
@@ -33,7 +35,12 @@ import {
   useOverlayBoundary,
 } from '@renderer/features/shell/overlay-boundary'
 import { revealSurface } from '@renderer/features/shell/open-surfaces'
-import { newSessionPanel, openBot } from '@renderer/stores/view'
+import {
+  hasSessionSidePanel,
+  openBot,
+  openSession,
+  panelBrowserSession,
+} from '@renderer/stores/view'
 import { openViewer } from '@renderer/stores/viewer'
 import { openAttachmentPath } from '../attachments/open-attachment'
 import { draftKey } from '../media/viewer-items'
@@ -48,6 +55,7 @@ import { isSurfaceMention, mentionResolver, type BotMentionRef, type Chip } from
 import { draftQuotes, useDraftQuotes } from './draft-quotes'
 import { useMentionSurfaces } from './mention-surfaces'
 import { useDraftMentions } from './plugin-mentions'
+import { draftSessionMentions, useDraftSessionMentions } from './session-mentions'
 import type { ComposerEditorHandle } from './editor'
 import type { ChipHooks } from './editor-chips'
 import { useLinkOpener } from './link-opener'
@@ -102,6 +110,7 @@ export function projectOf(
 export function usePromptChips({
   draft,
   sessionId,
+  sidePanel,
   hostId,
   source,
   attachments,
@@ -115,6 +124,7 @@ export function usePromptChips({
 }: {
   draft: string
   sessionId: string | null
+  sidePanel?: string | null
   hostId: string | null
   source: BoxText
   attachments: readonly DraftAttachment[]
@@ -171,10 +181,11 @@ export function usePromptChips({
     if (projectPath && mentions) ensureFiles(projectPath)
   }, [projectPath, mentions])
   const project = files ? projectOf(files.paths, files.known, files.folders) : null
-  const panel = sessionId ?? (projectPath ? newSessionPanel(projectPath) : null)
+  const panel = sidePanel !== undefined ? sidePanel : sessionId
   const surfaces = useMentionSurfaces(panel)
   const plugins = useDraftMentions(draft)
   const quotes = useDraftQuotes(draft)
+  const sessionMentions = useDraftSessionMentions(draft)
   const botsById = useBotsStore((s) => s.byId)
   const bots = useMemo<BotMentionRef[]>(
     () =>
@@ -197,6 +208,13 @@ export function usePromptChips({
       draftQuotes(draft).find((item) => item.id === id) ??
       null,
     [draft, quotes],
+  )
+  const resolveSession = useMemo(
+    () => (id: string) =>
+      sessionMentions.find((item) => item.id === id) ??
+      draftSessionMentions(draft).find((item) => item.id === id) ??
+      null,
+    [draft, sessionMentions],
   )
   const exclusiveNames = useMemo(
     () => commands.filter((c) => !isSkillCommand(c)).map((c) => c.name),
@@ -260,7 +278,7 @@ export function usePromptChips({
     editor.current?.focus()
   }
 
-  const links = useLinkOpener(sessionId)
+  const links = useLinkOpener(panelBrowserSession(panel))
   const open = (chip: Chip) => {
     setHover(null)
     if (chip.kind === 'command' || chip.kind === 'skill') return
@@ -278,6 +296,13 @@ export function usePromptChips({
       }
       return
     }
+    if (chip.kind === 'session') {
+      const summary = useSessionsStore.getState().byId[chip.session.sessionId]
+      const targetPath =
+        summary?.projectPath ?? onHost(chip.session.clientHostId ?? null, chip.session.projectPath)
+      openSession(chip.session.sessionId, targetPath)
+      return
+    }
     if (chip.kind === 'bot') {
       if (chip.bot) openBot(chip.bot.id)
       return
@@ -287,6 +312,7 @@ export function usePromptChips({
       return
     }
     if (isSurfaceMention(chip.kind)) {
+      if (chip.kind === 'device' && !hasSessionSidePanel(panel)) return
       if (chip.surfaceId && panel) revealSurface(panel, chip.kind, chip.surfaceId)
       return
     }
@@ -341,6 +367,7 @@ export function usePromptChips({
       skills: skillNames,
       resolve,
       resolveQuote,
+      resolveSession,
       githubRepo,
       githubRepos,
       onHover: (chip, element) => handlers.current.onHover(chip, element),
@@ -357,6 +384,7 @@ export function usePromptChips({
       skillNames,
       resolve,
       resolveQuote,
+      resolveSession,
       githubRepo,
       githubRepos,
       pasted,
@@ -474,7 +502,7 @@ export function usePromptChips({
                   sessionId={sessionId}
                   projectPath={projectPath}
                   hostId={hostId}
-                  inSession={!!sessionId && !isWeb}
+                  inSession={!!panelBrowserSession(panel) && !isWeb}
                   onOpen={() => open(hover.chip)}
                 />
               )}

@@ -123,6 +123,22 @@ export function SuggestionCard({
   )
 }
 
+export function WorkflowSuggestionCard({
+  card,
+  hostId,
+  agent,
+}: {
+  card: WorkflowSuggestion
+  hostId: string | null
+  agent: string
+}) {
+  return (
+    <HostScopeContext.Provider value={hostId === null ? LOCAL_SCOPE : hostScope(hostId)}>
+      <Card card={card} agent={agent} />
+    </HostScopeContext.Provider>
+  )
+}
+
 function Card({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
   const answer = card.answer
   const pressed = useSuggestionsStore((s) => s.pressed[card.id] === true)
@@ -213,7 +229,7 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
     away,
     archived,
     origin: summary?.origin,
-    worktreeState: summary?.worktree?.state,
+    worktree: summary?.worktree,
   })
   const name = nameOf(card.workflow, i18n.language)
   const agentSteps = card.workflow.steps.filter((step) => step.by === 'agent')

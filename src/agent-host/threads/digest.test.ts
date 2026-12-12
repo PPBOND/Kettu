@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import type { ThreadEntry, ToolContent, ToolEntry } from '@shared/thread'
+import { compactDiffItem } from '@shared/diff-hunks'
+import type { DiffContent, ThreadEntry, ToolContent, ToolEntry } from '@shared/thread'
 import {
   diffCounts,
+  DIGEST_DIFF_BYTES,
   DIGEST_INPUT_BYTES,
   DIGEST_OUTPUT_BYTES,
   digestEntries,
@@ -186,6 +188,28 @@ describe('tool digests', () => {
       content: [{ type: 'digest', of: 'markdown' }],
     })
   })
+
+  it('经 call_kettu_tool 间接调用的工作流卡片工具不被摘要截断，但仅查询说明或第三方 server 仍照常摘要', () => {
+    const longOutput = `The user sees your suggestion in card wfs-abcdefghij23.\n${'x'.repeat(DIGEST_OUTPUT_BYTES * 2)}`
+    const viaGateway = tool({
+      title: 'mcp__kettu__call_kettu_tool',
+      rawInput: JSON.stringify({
+        tool: 'suggest_workflow',
+        arguments: { workflow_id: 'draft:abcdefgh1234', task: 't'.repeat(DIGEST_INPUT_BYTES) },
+      }),
+      content: [{ type: 'markdown', markdown: longOutput }],
+    })
+    expect(digestEntry(viaGateway)).toBe(viaGateway)
+
+    const describeOnly = tool({
+      title: 'mcp__kettu__call_kettu_tool',
+      rawInput: JSON.stringify({ tool: 'suggest_workflow' }),
+      content: [{ type: 'markdown', markdown: 'x'.repeat(DIGEST_OUTPUT_BYTES + 10) }],
+    })
+    expect(digestEntry(describeOnly)).toMatchObject({
+      content: [{ type: 'digest', of: 'markdown' }],
+    })
+  })
 })
 
 describe('diff counts', () => {
@@ -202,6 +226,95 @@ describe('diff counts', () => {
     expect(diffCounts(numbered(3000), numbered(3000, 10_000))).toEqual({
       added: null,
       removed: null,
+    })
+  })
+
+  it('uses O(H) hunk stats and accurate byte sizing for structured diffs without timing out', () => {
+    // 构造小体积结构化多 Hunk diff（总字节 <= DIGEST_DIFF_BYTES）：直接保留完整内容，不误摘要。
+    const smallStructured: DiffContent = {
+      type: 'diff',
+      path: '/p/small.ts',
+      oldText: '',
+      newText: '',
+      hunks: [
+        { oldStart: 10, newStart: 10, oldText: 'a\nold1\nb\n', newText: 'a\nnew1\nb\n' },
+        { oldStart: 80, newStart: 80, oldText: 'c\nold2\nd\n', newText: 'c\nnew2\nextra\nd\n' },
+      ],
+    }
+    const smallEntry = tool({ toolKind: 'edit', content: [smallStructured] })
+    expect(digestEntry(smallEntry)).toBe(smallEntry)
+
+    // 构造总字节 > DIGEST_DIFF_BYTES 的多 Hunk 结构化 diff（含多字节中文字符）：精确汇总字节与增删行。
+    const filler = '中文上下文填充内容_'.repeat(30)
+    const hunks = Array.from({ length: 12 }, (_, idx) => {
+      const start = (idx + 1) * 100
+      return {
+        oldStart: start,
+        newStart: start + idx,
+        oldText: `${filler}${idx}\nold_line_${idx}\n${filler}end_${idx}\n`,
+        newText: `${filler}${idx}\nnew_line_${idx}_a\nnew_line_${idx}_b\n${filler}end_${idx}\n`,
+      }
+    })
+    const expectedBytes = hunks.reduce(
+      (sum, h) => sum + Buffer.byteLength(h.oldText) + Buffer.byteLength(h.newText),
+      0,
+    )
+    expect(expectedBytes).toBeGreaterThan(DIGEST_DIFF_BYTES)
+
+    const largeMulti: DiffContent = {
+      type: 'diff',
+      path: '/p/large-multi.ts',
+      oldText: '',
+      newText: '',
+      hunks,
+    }
+    const digested = digestEntry(tool({ toolKind: 'edit', content: [largeMulti] }))
+    expect(digested).toMatchObject({
+      content: [
+        {
+          type: 'digest',
+          of: 'diff',
+          path: '/p/large-multi.ts',
+          size: expectedBytes,
+          added: 24,
+          removed: 12,
+        },
+      ],
+    })
+
+    // 通过 compactDiffItem 生成的大文件结构化单 Hunk 同样精确统计，绝不返回 null。
+    const hugeLines = Array.from(
+      { length: 4000 },
+      (_, i) => `const k${i} = "${'x'.repeat(20)}_${i}"\n`,
+    )
+    const oldBig = hugeLines.join('')
+    const newBigLines = [...hugeLines]
+    for (let i = 100; i < 320; i++) {
+      newBigLines[i] = `const k${i} = "${'y'.repeat(24)}_${i}"\n`
+    }
+    const newBig = newBigLines.join('')
+    const compactedBig = compactDiffItem({
+      type: 'diff',
+      path: '/p/big.ts',
+      oldText: oldBig,
+      newText: newBig,
+    })
+    expect(compactedBig.oldStart).toBeDefined()
+    const bigBytes =
+      Buffer.byteLength(compactedBig.oldText ?? '') + Buffer.byteLength(compactedBig.newText)
+    expect(bigBytes).toBeGreaterThan(DIGEST_DIFF_BYTES)
+    const bigDigested = digestEntry(tool({ toolKind: 'edit', content: [compactedBig] }))
+    expect(bigDigested).toMatchObject({
+      content: [
+        {
+          type: 'digest',
+          of: 'diff',
+          path: '/p/big.ts',
+          size: bigBytes,
+          added: 220,
+          removed: 220,
+        },
+      ],
     })
   })
 })

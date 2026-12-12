@@ -1,4 +1,6 @@
+import { useMemo } from 'react'
 import { create } from 'zustand'
+import { useShallow } from 'zustand/react/shallow'
 import { BoundedMap } from '@renderer/lib/bounded-map'
 import { CONTEXT_REFRESH_MS, type ContextReport } from '@shared/context'
 export type { ContextReport } from '@shared/context'
@@ -26,10 +28,26 @@ import {
 import { addCost, mergeSummaries } from '@renderer/features/usage/merge'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
-import { limitWays, type LimitWay } from '@renderer/lib/plan-readings'
+import { limitWays, type HostAgentList, type LimitWay } from '@renderer/lib/plan-readings'
+import {
+  isUsagePageFresh,
+  shouldAutoSyncHost,
+  USAGE_SYNC_FRESH_MS,
+  USAGE_VISIT_FRESH_MS,
+  type UsagePageFreshnessInput,
+} from '@renderer/lib/usage-freshness'
 import { agentsOn, listedAgents, useAgentsStore } from './agents'
-import { otherHosts, shownHosts, useHostsStore } from './hosts'
-import { useViewStore } from './view'
+
+export {
+  isUsagePageFresh,
+  shouldAutoSyncHost,
+  USAGE_SYNC_FRESH_MS,
+  USAGE_VISIT_FRESH_MS,
+  type UsagePageFreshnessInput,
+}
+import { isAway, otherHosts, shownHosts, useHostsStore, type OtherHost } from './hosts'
+import { THIS_COMPUTER, useViewStore } from './view'
+import type { WindowHost } from './window-host'
 
 /** What the usage page shows; kept while the app runs, back to the defaults on launch. */
 export interface UsageFilters {
@@ -73,6 +91,30 @@ export interface UsagePage {
 /** Days the hours of the day cover when the range is one day, whose trend is by hour already. */
 export const CLOCK_DAYS = 30
 
+/** 分解卡片的分组维度。 */
+export type UsageBreakdownGrouping = 'model' | 'project' | 'agent' | 'type'
+
+/** 趋势图图例中被用户手动隐藏的 Agent 集合（按绘制序列标识对齐）。 */
+export interface UsageTrendLegendState {
+  drawn: string
+  hidden: readonly AgentId[]
+}
+
+/** 用量页运行期 UI 状态（分解卡片分组/展开、趋势图图例与滚动位置，非持久化）。 */
+export interface UsageUiState {
+  breakdownGrouping: UsageBreakdownGrouping
+  breakdownExpanded: boolean
+  trendLegend: UsageTrendLegendState
+  scrollTop: number
+}
+
+export const DEFAULT_USAGE_UI: UsageUiState = {
+  breakdownGrouping: 'model',
+  breakdownExpanded: false,
+  trendLegend: { drawn: '', hidden: [] },
+  scrollTop: 0,
+}
+
 interface UsageStore {
   /** Each session's last context breakdown. */
   context: Record<string, ContextReport>
@@ -82,6 +124,10 @@ interface UsageStore {
   /** Today's estimated cost in dollars; null until read, or while no model had a price. */
   todayCost: number | null
   filters: UsageFilters
+  /** 用量页独立的本地设备筛选状态（null 表示全部电脑，THIS_COMPUTER 表示本机，或远程主机 ID）。 */
+  hostFilter: string | null
+  /** 用量页非持久化 UI 状态，切去其他会话再切回时保留。 */
+  ui: UsageUiState
   /** How many times the filters have changed; the page carries `figures` once its figures arrive. */
   generations: Generations
   page: UsagePage | null
@@ -104,11 +150,24 @@ export const useUsageStore = create<UsageStore>()(() => ({
   today: null,
   todayCost: null,
   filters: DEFAULT_FILTERS,
+  hostFilter: null,
+  ui: DEFAULT_USAGE_UI,
   generations: { agent: 0, figures: 0 },
   page: null,
   loading: false,
   error: null,
 }))
+
+/** 更新用量页运行期 UI 状态（分解卡片维度、展开态、趋势图例与滚动位置）。 */
+export function setUsageUi(patch: Partial<UsageUiState>): void {
+  useUsageStore.setState((s) => ({ ui: { ...s.ui, ...patch } }))
+}
+
+/** 更新用量页独立的本地设备筛选状态，不影响侧边栏与窗口全局主机范围。 */
+export function setUsageHostFilter(hostFilter: string | null): void {
+  if (useUsageStore.getState().hostFilter === hostFilter) return
+  useUsageStore.setState({ hostFilter })
+}
 
 function setReport(sessionId: string, report: ContextReport): void {
   useUsageStore.setState((s) => ({ context: { ...s.context, [sessionId]: report } }))
@@ -184,8 +243,79 @@ export async function readLimitsThrough(ways: readonly LimitWay[]): Promise<void
   throw error
 }
 
-/** The hosts the window's usage covers, this computer (null) first: the one chosen, or each. */
+const ALL_SCOPE_KEY = 'all'
+
+/**
+ * 解析用量页当前生效的主机选择键：
+ * - 无远程主机时恒为本机（null）；
+ * - 筛选落在单台主机（本机或仍在列表中的远程主机）时返回该主机（null 或 hostId）；
+ * - 其余情况（默认 null 或被移除主机安全回退）返回 `'all'`（全部电脑）。
+ */
+export function resolveUsageHostKey(
+  hosts: readonly OtherHost[],
+  filter: string | null,
+): string | null {
+  if (hosts.length === 0) return null
+  const shown = shownHosts(hosts, filter)
+  return shown.length === 1 ? shown[0]! : ALL_SCOPE_KEY
+}
+
+/** 仅当已选中的远程主机从主机列表中移除时安全回退为 null（全部电脑），本机与已知主机保持不变。 */
+export function pruneUsageHostFilter(
+  hosts: readonly OtherHost[],
+  filter: string | null,
+): string | null {
+  if (filter === null || filter === THIS_COMPUTER) return filter
+  return hosts.some((host) => host.id === filter) ? filter : null
+}
+
+/** 根据用量页当前生效键计算对应的离线远程主机；本机、全部电脑或在线主机均返回 null。 */
+export function resolveUsageHostAway(
+  hosts: readonly OtherHost[],
+  filter: string | null,
+): OtherHost | null {
+  const key = resolveUsageHostKey(hosts, filter)
+  if (key === null || key === ALL_SCOPE_KEY) return null
+  const matched = hosts.find((host) => host.id === key)
+  return matched && isAway(matched.connection) ? matched : null
+}
+
+function useUsageHostKey(): string | null {
+  const filter = useUsageStore((s) => s.hostFilter)
+  return useHostsStore((s) => resolveUsageHostKey(otherHosts(s), filter))
+}
+
+/** 用量页当前筛选的主机范围：单台主机（null 为本机）或全部电脑。 */
+export function useUsageHost(): WindowHost {
+  const key = useUsageHostKey()
+  return key === ALL_SCOPE_KEY ? { kind: 'all' } : { kind: 'one', hostId: key }
+}
+
+/** 用量页当前筛选范围内各主机的已启用 Agent 列表，本机（null）在前。 */
+export function useUsageHostAgents(): HostAgentList[] {
+  const key = useUsageHostKey()
+  const others = useHostsStore(useShallow((s) => otherHosts(s).map((h) => h.id)))
+  const ids = useMemo(() => (key === ALL_SCOPE_KEY ? [null, ...others] : [key]), [key, others])
+  const lists = useAgentsStore(useShallow((s) => ids.map((id) => agentsOn(s, id))))
+  return useMemo(
+    () => ids.map((hostId, index) => ({ hostId, agents: listedAgents(lists[index]!) })),
+    [ids, lists],
+  )
+}
+
+/** 当用量页聚焦到单台已断开连接的远程主机时返回该主机信息，其余情况返回 null。 */
+export function useUsageHostAway(): OtherHost | null {
+  const filter = useUsageStore((s) => s.hostFilter)
+  return useHostsStore((s) => resolveUsageHostAway(otherHosts(s), filter))
+}
+
+/** 用量页当前筛选覆盖的主机列表，本机（null）在前：选中的单台主机，或全部电脑。 */
 export function usageHosts(): (string | null)[] {
+  return shownHosts(otherHosts(useHostsStore.getState()), useUsageStore.getState().hostFilter)
+}
+
+/** 左侧边栏今日用量统计所跟随的窗口全局主机列表，本机（null）在前。 */
+export function sidebarUsageHosts(): (string | null)[] {
   return shownHosts(otherHosts(useHostsStore.getState()), useViewStore.getState().hostFilter)
 }
 
@@ -224,6 +354,12 @@ let request = 0
 let parts: PageParts | null = null
 let reading: Promise<void> | null = null
 let readAgain = false
+/** 每次收到用量变更或主机集合变化时递增，用于使短时访问缓存立即失效。 */
+let dirtyEpoch = 0
+/** 最近一次成功落盘 `page` 对应的毫秒时间戳，0 表示已过期或尚未读取。 */
+let pageReadAt = 0
+/** 各主机最近一次触发 `usage.sync` 的毫秒时间戳（键为 hostId，本机为 ''）。 */
+const lastSyncedAt = new Map<string, number>()
 /** Hosts whose usage changed while the whole page was read, read again once it is. */
 const changedMeanwhile = new Set<string | null>()
 
@@ -231,10 +367,35 @@ const changedMeanwhile = new Set<string | null>()
 export function usagePageShown(shown: boolean): void {
   pageOpen = shown
   if (!shown) return
-  readPage()
-  // The page asks for a scan when it opens, so it shows what the logs hold now.
-  for (const hostId of usageHosts().filter(reachable)) {
-    void hostAt(hostId, 'usage.sync', undefined).catch(() => {})
+  const now = Date.now()
+  const hosts = usageHosts()
+  const key = usageKey(hosts)
+  const targets = hosts.filter(reachable)
+  const { page, error, filters, generations } = useUsageStore.getState()
+  const fresh =
+    targets.length > 0 &&
+    isUsagePageFresh({
+      page,
+      error,
+      filters,
+      figuresGeneration: generations.figures,
+      key,
+      today: dayOf(now),
+      firstDay: firstDayOfWeek(currentLocale()),
+      readAt: pageReadAt,
+      now,
+      dirty: pageReadAt === 0,
+    })
+  // 数据仍在新鲜期内或已有整页读取在途时，直接复用缓存，避免切页瞬间重复打出多路 SQL 查询。
+  if (!fresh && !reading) readPage()
+  // 进入用量页时按节流窗口触发后台日志扫描，短时间内反复切页不重复扫盘。
+  for (const hostId of targets) {
+    const hostKey = hostId ?? ''
+    if (!shouldAutoSyncHost(lastSyncedAt.get(hostKey), now)) continue
+    lastSyncedAt.set(hostKey, now)
+    void hostAt(hostId, 'usage.sync', undefined).catch(() => {
+      if (lastSyncedAt.get(hostKey) === now) lastSyncedAt.delete(hostKey)
+    })
   }
 }
 
@@ -279,10 +440,12 @@ async function readEach<T>(
  */
 export async function loadUsagePage(): Promise<void> {
   const id = ++request
+  const startedDirty = dirtyEpoch
   const hosts = usageHosts()
   const key = usageKey(hosts)
   const targets = hosts.filter(reachable)
   if (targets.length === 0) {
+    pageReadAt = 0
     useUsageStore.setState({ page: keptPages.get(key) ?? null, loading: false, error: null })
     return
   }
@@ -376,6 +539,7 @@ export async function loadUsagePage(): Promise<void> {
         sameTime: before ?? new Map(),
       }
       keptPages.set(key, next)
+      pageReadAt = startedDirty === dirtyEpoch ? Date.now() : 0
       useUsageStore.setState({ page: next, loading: false, error: null })
       return
     }
@@ -417,6 +581,7 @@ function summaryParams(
  * starts.
  */
 async function readHostPart(hostId: string | null): Promise<void> {
+  const startedDirty = dirtyEpoch
   const base = parts
   const { page } = useUsageStore.getState()
   if (!pageOpen || !reachable(hostId)) return
@@ -491,6 +656,7 @@ async function readHostPart(hostId: string | null): Promise<void> {
   }
   base.page = next
   keptPages.set(next.key, next)
+  if (startedDirty === dirtyEpoch) pageReadAt = Date.now()
   useUsageStore.setState({ page: next, error: null })
 }
 
@@ -545,7 +711,7 @@ let todayRequest = 0
 export async function loadToday(): Promise<void> {
   const id = ++todayRequest
   const today = dayOf(Date.now())
-  const hosts = usageHosts()
+  const hosts = sidebarUsageHosts()
   const reached = hosts.filter(reachable)
   await Promise.all(reached.map((hostId) => readToday(hostId, today)))
   if (id === todayRequest) showToday(hosts, reached, today)
@@ -582,15 +748,19 @@ function showToday(
  * read again, one read at a time, and added to the others as last read.
  */
 export function usageChanged(hostId: string | null = null): void {
-  if (!usageHosts().includes(hostId)) return
-  oneAtATime(todayReads, hostId, async () => {
-    const today = dayOf(Date.now())
-    if (!reachable(hostId)) return
-    await readToday(hostId, today)
-    const hosts = usageHosts()
-    showToday(hosts, hosts.filter(reachable), today)
-  })
-  if (!pageOpen) return
+  // 无论当前是否停留在用量页，只要有新用量事件到达即标脏，保证下次切回立刻刷新。
+  dirtyEpoch += 1
+  pageReadAt = 0
+  if (sidebarUsageHosts().includes(hostId)) {
+    oneAtATime(todayReads, hostId, async () => {
+      const today = dayOf(Date.now())
+      if (!reachable(hostId)) return
+      await readToday(hostId, today)
+      const hosts = sidebarUsageHosts()
+      showToday(hosts, hosts.filter(reachable), today)
+    })
+  }
+  if (!pageOpen || !usageHosts().includes(hostId)) return
   if (reading) changedMeanwhile.add(hostId)
   else oneAtATime(partReads, hostId, () => readHostPart(hostId))
 }
@@ -615,43 +785,91 @@ function readPage(): void {
   })
 }
 
-let followedKey: string | null = null
-let followedReach = ''
+let followedSidebarKey: string | null = null
+let followedSidebarReach = ''
+let followedPageKey: string | null = null
+let followedPageReach = ''
+let stopFollowing: (() => void) | null = null
 
 /**
- * Follows the window's host as the account menu chooses it, and which of its hosts answer: the
- * sidebar's figure and the page are read again for them, the page showing what was last read for
- * the new choice meanwhile.
+ * 分别追踪侧边栏全局主机范围与用量页独立设备筛选：
+ * - 全局主机或其可达性变化时，仅刷新侧边栏今日用量（today / todayCost）；
+ * - 用量页本地设备筛选或主机列表/可达性变化时，仅刷新用量页数据（主机被移除时安全回退到全部电脑）。
  */
-export function followUsageHosts(): void {
-  const follow = (): void => {
+export function followUsageHosts(): () => void {
+  stopFollowing?.()
+  followedSidebarKey = null
+  followedSidebarReach = ''
+  followedPageKey = null
+  followedPageReach = ''
+
+  const followSidebar = (): void => {
+    const hosts = sidebarUsageHosts()
+    const key = usageKey(hosts)
+    const reach = hosts
+      .filter(reachable)
+      .map((hostId) => hostId ?? '')
+      .join('\n')
+    if (key === followedSidebarKey && reach === followedSidebarReach) return
+    const first = followedSidebarKey === null
+    followedSidebarKey = key
+    followedSidebarReach = reach
+    if (first) return
+    void loadToday()
+  }
+
+  const followPage = (): void => {
+    const others = otherHosts(useHostsStore.getState())
+    const currentFilter = useUsageStore.getState().hostFilter
+    const safeFilter = pruneUsageHostFilter(others, currentFilter)
+    if (safeFilter !== currentFilter) {
+      useUsageStore.setState({ hostFilter: safeFilter })
+    }
     const hosts = usageHosts()
     const key = usageKey(hosts)
     const reach = hosts
       .filter(reachable)
       .map((hostId) => hostId ?? '')
       .join('\n')
-    if (key === followedKey && reach === followedReach) return
-    const first = followedKey === null
-    const moved = key !== followedKey
-    followedKey = key
-    followedReach = reach
+    if (key === followedPageKey && reach === followedPageReach) return
+    const first = followedPageKey === null
+    const moved = key !== followedPageKey
+    followedPageKey = key
+    followedPageReach = reach
     if (first) return
+    dirtyEpoch += 1
+    pageReadAt = 0
     if (moved) {
-      // An answer still coming is for the hosts shown before.
+      // 旧主机范围尚未返回的查询结果需作废，并立即切换到目标主机的最近缓存页。
       request++
       useUsageStore.setState({ page: keptPages.get(key) ?? null, loading: false, error: null })
     }
-    void loadToday()
     if (pageOpen) readPage()
   }
-  useViewStore.subscribe((state, previous) => {
-    if (state.hostFilter !== previous.hostFilter) follow()
+
+  const offView = useViewStore.subscribe((state, previous) => {
+    if (state.hostFilter !== previous.hostFilter) followSidebar()
   })
-  useHostsStore.subscribe((state, previous) => {
-    if (state.status !== previous.status || state.kept !== previous.kept) follow()
+  const offUsage = useUsageStore.subscribe((state, previous) => {
+    if (state.hostFilter !== previous.hostFilter) followPage()
   })
-  follow()
+  const offHosts = useHostsStore.subscribe((state, previous) => {
+    if (state.status !== previous.status || state.kept !== previous.kept) {
+      followSidebar()
+      followPage()
+    }
+  })
+  followSidebar()
+  followPage()
+
+  const stop = (): void => {
+    offView()
+    offUsage()
+    offHosts()
+    if (stopFollowing === stop) stopFollowing = null
+  }
+  stopFollowing = stop
+  return stop
 }
 
 export function receiveUsageStatus(status: UsageStatus): void {
@@ -660,13 +878,20 @@ export function receiveUsageStatus(status: UsageStatus): void {
 
 /** Reads a host's logs again, null being this computer. */
 export function syncUsage(hostId: string | null = null): Promise<void> {
+  lastSyncedAt.set(hostId ?? '', Date.now())
   return hostAt(hostId, 'usage.sync', undefined)
 }
 
 export function reimportUsage(agentId: AgentId): Promise<void> {
+  dirtyEpoch += 1
+  pageReadAt = 0
+  lastSyncedAt.clear()
   return host('usage.reimport', { agentId })
 }
 
 export function clearUsageRecord(): Promise<void> {
+  dirtyEpoch += 1
+  pageReadAt = 0
+  lastSyncedAt.clear()
   return host('usage.clearRecord', undefined)
 }

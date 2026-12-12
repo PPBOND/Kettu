@@ -64,6 +64,7 @@ import { useOtherHosts } from '@renderer/stores/hosts'
 import { communityScopeKey } from '@renderer/stores/marketplace'
 import { openMarketplace, openWorkflowEditor } from '@renderer/stores/view'
 import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
+import { WorkflowBlueprint } from './workflow-blueprint'
 import { AgentMenu } from './agent-menu'
 import { startValues } from './start-options'
 import {
@@ -112,12 +113,14 @@ const NAME_TYPE = { size: 12, weight: 560, line: 16 }
 export function WorkflowLaunchCard({
   hostId,
   projectPath,
+  sessionPick,
   firstAgentId,
   inheritFrom,
   onSelectChange,
 }: {
   hostId: string | null
   projectPath: string
+  sessionPick: StepPick | null
   firstAgentId: AgentId | null
   /** The agent and options a run that inherits takes its permission mode from, if any. */
   inheritFrom: { agentId: AgentId; config: readonly ConfigOption[] } | null
@@ -126,7 +129,7 @@ export function WorkflowLaunchCard({
   const { t } = useTranslation(['session', 'tasks', 'common'])
   const workflows = useHostWorkflows(hostId)
   const storedSelection = useWorkflowChoice((s) => s.selections[projectPath])
-  const modelPolicy = useWorkflowChoice((s) => s.modelPolicy)
+  const modelPolicy = useWorkflowChoice((s) => (s.stepModelMode === 'auto' ? 'auto' : 'manual'))
   const stepPins = useWorkflowChoice((s) => s.stepPins[projectPath])
   const placementOverride = useWorkflowChoice((s) => s.placement[projectPath] ?? null)
   const permissionOverride = useWorkflowChoice((s) => s.permissionMode)
@@ -136,6 +139,7 @@ export function WorkflowLaunchCard({
     [storedSelection, workflows.entries],
   )
 
+  const [expanded, setExpanded] = useState(false)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null)
@@ -636,116 +640,137 @@ export function WorkflowLaunchCard({
                 onChange={chooseWorkflowPermissionMode}
               />
             </WorkflowPlacementFields>
-            <div className="flex justify-center overflow-x-auto py-1">
-              <SidewaysFlow
+            <Button
+              size="xs"
+              variant="outline"
+              aria-expanded={expanded}
+              onClick={() => setExpanded(!expanded)}
+            >
+              {t('newSession.workflow.blueprintTitle', { count: activeWorkflow.steps.length })}
+            </Button>
+            {expanded ? (
+              <WorkflowBlueprint
+                projectPath={projectPath}
                 workflow={activeWorkflow}
-                metrics={flowMetrics}
-                scale={(width) => MAX_FLOW_WIDTH / width}
-                labelOf={edgeLabel}
-                labelClassName="text-[10px]"
-                step={(step, index) => {
-                  const pin = effectivePins[step.id] ?? null
-                  const remoteHost =
-                    placement.mode === 'single' ? null : hostLabelFor(pin?.host ?? step.host)
-                  const selected = selectedStepId === step.id
-                  const name = localStepName(activeWorkflow, step.id)
-                  const isFirstManual =
-                    workflowStartIds(activeWorkflow).includes(step.id) &&
-                    modelPolicy === 'manual' &&
-                    !pin &&
-                    firstAgentId !== null
-                  const pinHostId = placementHostId(
-                    placement.mode === 'single' ? placement.host : (pin?.host ?? step.host),
-                    hostId,
-                    otherHosts,
-                  )
-                  const pinModelLabel = pin
-                    ? (pickNames(
-                        optionsOn(useAgentOptionsStore.getState(), pinHostId)[pin.agentId],
-                        pin,
-                      ).model ?? agentName(pin.agentId, pinHostId))
-                    : null
-
-                  return (
-                    <button
-                      type="button"
-                      title={step.hint ? `${name} · ${step.hint}` : name}
-                      disabled={step.by === 'you'}
-                      onClick={() =>
-                        step.by === 'agent' &&
-                        setSelectedStepId((cur) => (cur === step.id ? null : step.id))
-                      }
-                      className={cn(
-                        'flex size-full flex-col justify-between overflow-hidden rounded-[10px] bg-card px-2.5 py-2 text-left shadow-(--thread-card-shadow) transition-shadow',
-                        step.by === 'agent' &&
-                          'cursor-pointer hover:shadow-(--thread-float-shadow)',
-                        selected &&
-                          'ring-[1.5px] ring-(--control-on) ring-offset-0 shadow-[0_0_0_3px_var(--control-on-tint)]',
-                      )}
-                    >
-                      <span className="flex min-w-0 items-center gap-1">
-                        <span className="shrink-0 text-[10px] font-semibold text-(--thread-faint) tabular-nums">
-                          {index + 1}
-                        </span>
-                        <span className="min-w-0 flex-1 truncate text-meta font-medium text-(--thread-ink)">
-                          <Phrase text={name} />
-                        </span>
-                        {step.youReview && step.by !== 'you' && (
-                          <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--attention)_11%,transparent)] px-1.5 py-0.5 text-[9.5px] font-medium text-(--attention)">
-                            {t('newSession.workflow.reviewBadge')}
-                          </span>
-                        )}
-                        {step.reviewOf.length > 0 && (
-                          <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--agent-violet)_11%,transparent)] px-1.5 py-0.5 text-[9.5px] font-medium text-(--agent-violet)">
-                            {t('newSession.workflow.crossReviewBadge')}
-                          </span>
-                        )}
-                      </span>
-                      <span className="flex min-w-0 items-center gap-1.5 text-[10.5px]">
-                        {step.by === 'you' ? (
-                          <span className="inline-flex items-center gap-1 text-(--attention)">
-                            <Glyph icon={UserIcon} size={10} />
-                            <span className="truncate">{t('newSession.workflow.byYouNode')}</span>
-                          </span>
-                        ) : pin ? (
-                          <span className="inline-flex min-w-0 items-center gap-1 text-secondary">
-                            <Glyph icon={PinIcon} size={10} className="shrink-0" />
-                            <span className="truncate">{pinModelLabel}</span>
-                          </span>
-                        ) : isFirstManual ? (
-                          <span className="inline-flex min-w-0 items-center gap-1 text-secondary">
-                            <AgentMark agent={firstAgentId} size={10} hostId={hostId} />
-                            <span className="truncate">{agentName(firstAgentId, hostId)}</span>
-                          </span>
-                        ) : (
-                          <span className="inline-flex min-w-0 items-center gap-1 text-(--agent-violet)">
-                            <Glyph icon={SparklesIcon} size={10} className="shrink-0" />
-                            <span className="truncate">{t('newSession.workflow.autoNode')}</span>
-                          </span>
-                        )}
-                        {remoteHost && (
-                          <span className="ml-auto max-w-16 shrink-0 truncate rounded bg-(--control-on-tint) px-1 py-0.5 text-[9.5px] font-medium text-(--control-on)">
-                            {remoteHost}
-                          </span>
-                        )}
-                      </span>
-                    </button>
-                  )
-                }}
-                end={(end) => (
-                  <span
-                    title={t(`tasks:flow.end.${end}`)}
-                    className="grid size-full place-items-center rounded-full bg-card text-(--thread-faint) shadow-(--thread-card-shadow)"
-                  >
-                    {end === 'done' ? (
-                      <Glyph icon={Tick02Icon} size={11} className="text-(--thread-done)" />
-                    ) : (
-                      <span className="size-1.5 rounded-[2px] bg-current" />
-                    )}
-                  </span>
-                )}
+                workflowId={selection.kind === 'library' ? selection.workflowId : null}
+                workflowLabel={triggerLabel}
+                hostId={hostId}
+                sessionPick={sessionPick}
+                workflowPins={libraryEntry?.pins ?? {}}
+                draftPins={stepPins ?? {}}
               />
-            </div>
+            ) : (
+              <div className="flex justify-center overflow-x-auto py-1">
+                <SidewaysFlow
+                  workflow={activeWorkflow}
+                  metrics={flowMetrics}
+                  scale={(width) => MAX_FLOW_WIDTH / width}
+                  labelOf={edgeLabel}
+                  labelClassName="text-[10px]"
+                  step={(step, index) => {
+                    const pin = effectivePins[step.id] ?? null
+                    const remoteHost =
+                      placement.mode === 'single' ? null : hostLabelFor(pin?.host ?? step.host)
+                    const selected = selectedStepId === step.id
+                    const name = localStepName(activeWorkflow, step.id)
+                    const isFirstManual =
+                      workflowStartIds(activeWorkflow).includes(step.id) &&
+                      modelPolicy === 'manual' &&
+                      !pin &&
+                      firstAgentId !== null
+                    const pinHostId = placementHostId(
+                      placement.mode === 'single' ? placement.host : (pin?.host ?? step.host),
+                      hostId,
+                      otherHosts,
+                    )
+                    const pinModelLabel = pin
+                      ? (pickNames(
+                          optionsOn(useAgentOptionsStore.getState(), pinHostId)[pin.agentId],
+                          pin,
+                        ).model ?? agentName(pin.agentId, pinHostId))
+                      : null
+
+                    return (
+                      <button
+                        type="button"
+                        title={step.hint ? `${name} · ${step.hint}` : name}
+                        disabled={step.by === 'you'}
+                        onClick={() =>
+                          step.by === 'agent' &&
+                          setSelectedStepId((cur) => (cur === step.id ? null : step.id))
+                        }
+                        className={cn(
+                          'flex size-full flex-col justify-between overflow-hidden rounded-[10px] bg-card px-2.5 py-2 text-left shadow-(--thread-card-shadow) transition-shadow',
+                          step.by === 'agent' &&
+                            'cursor-pointer hover:shadow-(--thread-float-shadow)',
+                          selected &&
+                            'ring-[1.5px] ring-(--control-on) ring-offset-0 shadow-[0_0_0_3px_var(--control-on-tint)]',
+                        )}
+                      >
+                        <span className="flex min-w-0 items-center gap-1">
+                          <span className="shrink-0 text-[10px] font-semibold text-(--thread-faint) tabular-nums">
+                            {index + 1}
+                          </span>
+                          <span className="min-w-0 flex-1 truncate text-meta font-medium text-(--thread-ink)">
+                            <Phrase text={name} />
+                          </span>
+                          {step.youReview && step.by !== 'you' && (
+                            <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--attention)_11%,transparent)] px-1.5 py-0.5 text-[9.5px] font-medium text-(--attention)">
+                              {t('newSession.workflow.reviewBadge')}
+                            </span>
+                          )}
+                          {step.reviewOf.length > 0 && (
+                            <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--agent-violet)_11%,transparent)] px-1.5 py-0.5 text-[9.5px] font-medium text-(--agent-violet)">
+                              {t('newSession.workflow.crossReviewBadge')}
+                            </span>
+                          )}
+                        </span>
+                        <span className="flex min-w-0 items-center gap-1.5 text-[10.5px]">
+                          {step.by === 'you' ? (
+                            <span className="inline-flex items-center gap-1 text-(--attention)">
+                              <Glyph icon={UserIcon} size={10} />
+                              <span className="truncate">{t('newSession.workflow.byYouNode')}</span>
+                            </span>
+                          ) : pin ? (
+                            <span className="inline-flex min-w-0 items-center gap-1 text-secondary">
+                              <Glyph icon={PinIcon} size={10} className="shrink-0" />
+                              <span className="truncate">{pinModelLabel}</span>
+                            </span>
+                          ) : isFirstManual ? (
+                            <span className="inline-flex min-w-0 items-center gap-1 text-secondary">
+                              <AgentMark agent={firstAgentId} size={10} hostId={hostId} />
+                              <span className="truncate">{agentName(firstAgentId, hostId)}</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex min-w-0 items-center gap-1 text-(--agent-violet)">
+                              <Glyph icon={SparklesIcon} size={10} className="shrink-0" />
+                              <span className="truncate">{t('newSession.workflow.autoNode')}</span>
+                            </span>
+                          )}
+                          {remoteHost && (
+                            <span className="ml-auto max-w-16 shrink-0 truncate rounded bg-(--control-on-tint) px-1 py-0.5 text-[9.5px] font-medium text-(--control-on)">
+                              {remoteHost}
+                            </span>
+                          )}
+                        </span>
+                      </button>
+                    )
+                  }}
+                  end={(end) => (
+                    <span
+                      title={t(`tasks:flow.end.${end}`)}
+                      className="grid size-full place-items-center rounded-full bg-card text-(--thread-faint) shadow-(--thread-card-shadow)"
+                    >
+                      {end === 'done' ? (
+                        <Glyph icon={Tick02Icon} size={11} className="text-(--thread-done)" />
+                      ) : (
+                        <span className="size-1.5 rounded-[2px] bg-current" />
+                      )}
+                    </span>
+                  )}
+                />
+              </div>
+            )}
 
             {/* Blocked / pending approval inline prompt */}
             {blocked && libraryEntry && (
@@ -764,7 +789,7 @@ export function WorkflowLaunchCard({
             )}
 
             {/* Inline per-step model & host override bar when a node is clicked */}
-            {selectedStep && selectedStep.by === 'agent' ? (
+            {!expanded && selectedStep && selectedStep.by === 'agent' ? (
               <StepOverrideBar
                 key={JSON.stringify([
                   selectedStep.id,

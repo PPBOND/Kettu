@@ -40,7 +40,8 @@ export type CapabilityNoteKey =
   | 'acpNoRewind'
   | 'acpStdioAlwaysHttpDepends'
   | 'acpStdioOnlyNoHttp'
-  | 'agyNoSilentDelete'
+  | 'agyForkHistoryFallback'
+  | 'agyForkMinVersion'
   | 'clineModelRequestsOnly'
   | 'clineSdkOnly'
   | 'codexEstimatesOnly'
@@ -85,6 +86,7 @@ export interface RuntimeCapabilitiesSnapshot {
   readonly steering?: boolean
   readonly forkSession?: boolean
   readonly forkAtMessage?: boolean
+  readonly forkAtMessageFallback?: boolean
   readonly mcpHttp?: boolean | null
   readonly additionalDirectories?: boolean
   readonly prompt?: { readonly image: boolean } | null
@@ -301,16 +303,26 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
     sideChat: NO_SILENT_DELETE,
     workflowsAndRoutines: SUPPORTED,
   },
+  zcode: {
+    steering: UPSTREAM_UNAVAILABLE,
+    rewind: UPSTREAM_UNAVAILABLE,
+    fileRewind: UPSTREAM_UNAVAILABLE,
+    fork: UPSTREAM_UNAVAILABLE,
+    imageInput: SUPPORTED,
+    mcp: UPSTREAM_UNAVAILABLE,
+    additionalDirectories: UPSTREAM_UNAVAILABLE,
+    contextBreakdown: UNAVAILABLE,
+    usageHistory: UNAVAILABLE,
+    planLimits: LIMITS_NOT_YET_SUPPORTED,
+    sideChat: NO_SILENT_DELETE,
+    workflowsAndRoutines: SUPPORTED,
+  },
   antigravity: acpProfile(SUPPORTED, {
     steering: SUPPORTED,
     mcp: SUPPORTED,
     contextBreakdown: SUPPORTED,
     usageHistory: SUPPORTED,
-    sideChat: {
-      status: 'unavailable',
-      gapReason: 'upstream',
-      note: 'agyNoSilentDelete',
-    },
+    sideChat: SUPPORTED,
   }),
   'fake-agent': acpProfile(SUPPORTED, {
     fork: SUPPORTED,
@@ -324,7 +336,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
   cursor: acpProfile(SUPPORTED),
   devin: acpProfile(SUPPORTED),
   droid: acpProfile(SUPPORTED),
-  grok: acpProfile(SUPPORTED),
+  grok: acpProfile(SUPPORTED, { usageHistory: SUPPORTED }),
   junie: acpProfile(SUPPORTED, {
     sideChat: {
       status: 'partial',
@@ -340,7 +352,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
 
   // ACP harnesses with verified upstream plan-limits constraints.
   gemini: acpProfile(LIMITS_VENDOR_DISALLOWS),
-  codebuddy: acpProfile(LIMITS_HARNESS_NO_OFFER),
+  codebuddy: acpProfile(LIMITS_HARNESS_NO_OFFER, { contextBreakdown: SUPPORTED }),
   muse: acpProfile(LIMITS_HARNESS_NO_OFFER),
   poolside: acpProfile(LIMITS_HARNESS_NO_OFFER),
   qwen: acpProfile(LIMITS_HARNESS_NO_OFFER),
@@ -381,6 +393,7 @@ export function harnessCapabilities(id: AgentId): HarnessCapabilityMap {
  * (`prompt !== null` or `mcpHttp !== null`). Static non-ACP entries are returned unchanged.
  */
 function refineWithRuntime(
+  harness: HarnessId,
   id: HarnessCapabilityId,
   entry: HarnessCapabilityEntry,
   runtime: RuntimeCapabilitiesSnapshot,
@@ -395,12 +408,15 @@ function refineWithRuntime(
 
   if (id === 'fork' && entry.note === 'dependsOnAcpAdapter' && observed) {
     if (runtime.forkSession === true) {
-      return runtime.forkAtMessage === true
-        ? SUPPORTED
+      if (runtime.forkAtMessage === true) return SUPPORTED
+      return runtime.forkAtMessageFallback === true
+        ? { status: 'partial', gapReason: 'upstream', note: 'agyForkHistoryFallback' }
         : { status: 'partial', gapReason: 'upstream', note: 'acpNoForkAtMessage' }
     }
     if (runtime.forkSession === false) {
-      return UPSTREAM_UNAVAILABLE
+      return harness === 'antigravity'
+        ? { status: 'unavailable', gapReason: 'upstream', note: 'agyForkMinVersion' }
+        : UPSTREAM_UNAVAILABLE
     }
   }
 
@@ -436,10 +452,11 @@ export function resolveHarnessCapabilities(
   id: AgentId,
   runtime?: RuntimeCapabilitiesSnapshot | null,
 ): ResolvedHarnessCapability[] {
-  const map = harnessCapabilities(id)
+  const harness = harnessOf(id)
+  const map = HARNESS_CAPABILITIES[harness]
   return HARNESS_CAPABILITY_IDS.map((capId) => {
     const base = map[capId]
-    const resolved = runtime ? refineWithRuntime(capId, base, runtime) : base
+    const resolved = runtime ? refineWithRuntime(harness, capId, base, runtime) : base
     return { id: capId, ...resolved }
   })
 }

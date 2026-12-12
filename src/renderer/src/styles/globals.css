@@ -13,7 +13,10 @@
 @import './session.css';
 @import './control.css';
 @import './composer-tray.css';
+@import './providers.css';
 @import './genui.css';
+@import './decision.css';
+@import './sync-settings.css';
 @import './theme.css';
 
 /* Streamdown and its code plugin style their elements with Tailwind classes. */
@@ -33,8 +36,7 @@
     text-rendering: optimizeLegibility;
     scrollbar-color: var(--scrollbar-thumb) transparent;
     scrollbar-width: thin;
-    /* The window is the desk the sheets lie on, painted here alone: on macOS it is translucent, and
-       a second layer would thicken it. */
+    /* 窗口底层桌面色统一使用不透明 --bg-desk（即 --bg-sidebar），各面板作为实体卡片叠在其上。 */
     background-color: var(--bg-desk);
   }
   /* Interface text is --ui-size; the root stays 16 px so Tailwind's rem scale is unchanged. */
@@ -90,6 +92,63 @@
   textarea,
   [contenteditable] {
     caret-color: var(--control-on);
+  }
+  /* 多行文本框右下角缩放手柄与滚动条角落：消除 Chromium/WebKit 深色模式原生浅色直角方框，
+     复用主题语义色绘制内缩双斜线，适配明暗/自定义/高对比度主题，并在 10px–15px 角落盒与圆角下避免裁切。 */
+  textarea {
+    --textarea-resizer-color: color-mix(in srgb, var(--icon-default) 46%, transparent);
+    --textarea-resizer-angle: 135deg;
+  }
+  textarea:not(:disabled):hover,
+  textarea:not(:disabled):focus {
+    --textarea-resizer-color: color-mix(in srgb, var(--icon-default) 74%, transparent);
+  }
+  textarea:disabled {
+    --textarea-resizer-color: color-mix(in srgb, var(--text-disabled) 40%, transparent);
+  }
+  textarea::-webkit-scrollbar-corner {
+    border: 0;
+    background: transparent;
+  }
+  textarea::-webkit-resizer {
+    border: 0;
+    outline: 0;
+    box-shadow: none;
+    background-color: transparent;
+    background-image: linear-gradient(
+      var(--textarea-resizer-angle),
+      transparent 0 calc(50% - 0.65px),
+      var(--textarea-resizer-color) calc(50% - 0.4px) calc(50% + 0.4px),
+      transparent calc(50% + 0.65px) calc(50% + 2.35px),
+      var(--textarea-resizer-color) calc(50% + 2.6px) calc(50% + 3.4px),
+      transparent calc(50% + 3.65px)
+    );
+    background-repeat: no-repeat;
+    background-position: right 3px bottom 3px;
+    background-size: 7px 7px;
+  }
+  textarea:dir(rtl) {
+    --textarea-resizer-angle: 225deg;
+  }
+  textarea:dir(rtl)::-webkit-resizer {
+    background-position: left 3px bottom 3px;
+  }
+  @media (prefers-contrast: more) {
+    textarea:not(:disabled) {
+      --textarea-resizer-color: var(--icon-default);
+    }
+    textarea:not(:disabled):hover,
+    textarea:not(:disabled):focus {
+      --textarea-resizer-color: var(--text-primary);
+    }
+  }
+  @media (forced-colors: active) {
+    textarea::-webkit-resizer {
+      --textarea-resizer-color: CanvasText;
+    }
+    textarea:disabled::-webkit-resizer {
+      --textarea-resizer-color: GrayText;
+    }
   }
   /* Keyboard focus only: a pointer never shows the ring. */
   :focus-visible {
@@ -436,10 +495,22 @@
   }
 }
 
-/* The running turn's dots (features/session/turn-dots.tsx), whose loops are Web Animations set
-   there. `contain: strict` isolates the 3x3 grid. */
+/* 侧栏更新卡片不确定进度条的扫光轨道与滑块：隔离合成层并以 20fps 步进限帧，避免高刷屏整窗重绘。 */
+.kettu-update-sheen-track {
+  contain: layout paint style;
+  isolation: isolate;
+}
+.kettu-update-sheen {
+  animation: sheen 1.4s steps(28, end) infinite;
+  will-change: transform;
+}
+
+/* 运行中状态九点网格（features/session/turn-dots.tsx）：由共享限帧时钟统一驱动，
+   通过 contain: strict 与独立合成层将重绘严格限制在 12×12px 区域内，不扩散到侧栏或整窗。 */
 [data-turn-dots] {
   contain: strict;
+  isolation: isolate;
+  transform: translateZ(0);
 }
 [data-turn-dots] > span {
   width: 70%;
@@ -447,6 +518,18 @@
   border-radius: 9999px;
   background: currentColor;
   opacity: 0.22;
+}
+
+/* 环形加载指示器隔离绘制边界，侧栏及更新卡片内的旋转小环限帧至 20fps，避免高刷屏空烧 GPU。 */
+[data-slot='spinner'] {
+  contain: layout paint style;
+}
+span[data-slot='spinner'] {
+  will-change: transform;
+}
+.ui-as-side :is([data-slot='spinner'], [data-slot='spinner'] .animate-spin),
+[data-update-card] :is([data-slot='spinner'], [data-slot='spinner'] .animate-spin) {
+  animation-timing-function: steps(18, end);
 }
 /* A session's row becoming its task's (features/sidebar/task-row.tsx): the ring turns in where
    the agent's mark was. */
@@ -487,10 +570,17 @@
   .animate-attention,
   .animate-breathe,
   .shimmer,
+  .kettu-update-sheen,
   [data-caret],
   [data-sd-animate],
   [data-sd-animate-marker]::marker {
     animation: none !important;
+  }
+  .kettu-update-sheen {
+    opacity: 0.4;
+  }
+  .kettu-update-sheen > span {
+    width: 100%;
   }
   /* The jump button's dots hold their frame and change at once; it neither nudges nor shakes. */
   [data-jump-dots] circle {
@@ -527,10 +617,38 @@
   & .animate-attention,
   & .animate-breathe,
   & .shimmer,
+  & .kettu-update-sheen,
   & [data-caret],
   & [data-sd-animate],
-  & [data-sd-animate-marker]::marker {
+  & [data-sd-animate-marker]::marker,
+  & .ui-tcc__spinner,
+  & .ui-ansc__mark-big,
+  & .ui-ansc__mark-small,
+  & .ui-ansc__caret,
+  & .ui-thinkc__mark i,
+  & .ui-thinkc__dot,
+  & .ui-stc__pulse::after,
+  & .ui-stc__step-icon[data-status='active'] svg,
+  & .ui-cwc__spinner,
+  & .ui-cwc__cell[data-busy],
+  & .ui-cwc__cell[data-busy]::after {
     animation: none !important;
+  }
+  /* 应用降动效模式下彻底隐藏所有扫光叠加层，避免空转或残留高亮带。 */
+  & .ui-tcc__glint,
+  & .ui-ansc__glint,
+  & .ui-thinkc__glint,
+  & .ui-stc__glint,
+  & .ui-cwc__glint,
+  & .ui-shm::after,
+  & .ui-shm-text__glint {
+    display: none !important;
+  }
+  & .kettu-update-sheen {
+    opacity: 0.4;
+  }
+  & .kettu-update-sheen > span {
+    width: 100%;
   }
   & [data-jump-dots] circle {
     animation-play-state: paused !important;
@@ -549,13 +667,17 @@
   }
 }
 
-/* Pause infinite decorative animations while the page is hidden (minimized / another Space / hidden panel). */
-:root[data-page-hidden] {
+/* Pause infinite decorative animations while the page is hidden (minimized / another Space / hidden
+   panel) or another app has the focus. */
+:root:is([data-page-hidden], [data-window-blurred]) {
   & .animate-pulse,
+  & .motion-safe\:animate-pulse,
+  & .motion-safe\:animate-ping,
   & .animate-spin,
   & .animate-attention,
   & .animate-breathe,
   & .shimmer,
+  & .kettu-update-sheen,
   & [data-caret],
   & [data-jump-dots] circle,
   & .ks-status__glint,
@@ -585,15 +707,18 @@
   & .ui-thinkc__dot,
   & .ui-stc__glint,
   & .ui-stc__glint::after,
+  & .ui-stc__pulse::after,
   & .ui-stc__step-icon[data-status='active'] svg,
   & .ui-cwc__glint,
   & .ui-cwc__glint::after,
+  & .ui-cwc__spinner,
+  & .ui-cwc__cell[data-busy],
+  & .ui-cwc__cell[data-busy]::after,
   & .ui-shm::after,
   & .ui-shm-text__glint,
   & .ui-shm-text__glint::after,
   & .ui-shm-text__glint > span,
   & .kettu-host-mark__dot[data-state='connecting'],
-  & .kettu-user-meta-dot[data-state='connecting'],
   & .kettu-limit__wave-front,
   & .kettu-limit__wave-back,
   & .ctl-light__spin,
@@ -863,6 +988,15 @@
     @apply thread-link;
   }
 
+  /* Subtle visual gap around icon-prefixed inline links directly adjacent to CJK or ASCII
+     alphanumeric text (marked post-sanitize in rehype.ts without mutating text nodes). */
+  & [data-icon-gap-start] {
+    margin-inline-start: 0.25em;
+  }
+  & [data-icon-gap-end] {
+    margin-inline-end: 0.15em;
+  }
+
   & [data-streamdown='inline-code'] {
     border-radius: var(--radius-sm);
     background: var(--bg-code-inline);
@@ -911,7 +1045,7 @@
 
   /* A GitHub alert is a quote whose bar and title take the alert's color (alert.tsx). */
   & [data-alert] {
-    --alert-color: var(--primary-foreground);
+    --alert-color: var(--info);
     margin-block: 0.9333em;
     box-shadow: inset 2px 0 0 var(--alert-color);
     padding: 2px 0 2px 14px;
@@ -1005,8 +1139,8 @@
   }
   & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell']) {
     border: 0;
-    padding: 9px 14px 9px 0;
-    line-height: calc(var(--prose-size) + 3px);
+    padding: 9px 18px 9px 0;
+    line-height: calc(var(--prose-size) + 6px);
     white-space: nowrap;
     text-align: left;
     vertical-align: top;
@@ -1020,32 +1154,53 @@
     color: var(--text-tertiary);
     font-size: calc(var(--prose-size) - 2.5px);
     font-weight: var(--font-weight-medium);
-    line-height: calc(var(--prose-size) - 1px);
+    line-height: calc(var(--prose-size) + 2px);
+    vertical-align: bottom;
   }
   & [data-streamdown='table-cell'] {
     color: var(--text-primary);
     font-size: calc(var(--prose-size) - 1.5px);
     vertical-align: top;
   }
-  /* Prose and long code columns wrap cleanly while holding a readable minimum measure so multi-
-     column tables scroll horizontally rather than collapsing into narrow vertical strips. */
-  & [data-streamdown='table-cell'][data-prose] {
-    min-width: 12em;
+  /* 正文与表头共享同一套折行规则和内容感知最小宽度，避免含行内代码/文件引用的列被压成窄竖条或表头错位。 */
+  & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell'])[data-prose] {
+    min-width: var(--table-col-min, 12em);
     white-space: normal;
     overflow-wrap: anywhere;
     text-wrap: pretty;
   }
-  & [data-streamdown='table-cell'][data-prose='wide'] {
-    min-width: 17em;
+  & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell'])[data-prose='wide'] {
+    min-width: var(--table-col-min, 18em);
+  }
+  /* 正文为短标签/数字但表头自身较长时，仅允许表头柔和换行并保持基本可读宽，不强行撑宽正文列也不压成单字竖柱。 */
+  & [data-streamdown='table-header-cell'][data-header-wrap] {
+    min-width: 10em;
+    white-space: normal;
+    overflow-wrap: break-word;
+    text-wrap: pretty;
   }
   &
-    [data-streamdown='table-cell'][data-prose]
+    :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell'])[data-prose]
     :is([data-streamdown='inline-code'], [data-file-ref]) {
     white-space: normal;
     overflow-wrap: anywhere;
   }
+  &
+    :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell'])[data-prose]
+    [data-streamdown='inline-code'] {
+    display: inline-block;
+    max-width: 100%;
+    line-height: 1.4;
+    text-align: left;
+    vertical-align: baseline;
+  }
+  & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell']) [data-file-ref] {
+    max-width: 100%;
+    text-align: left;
+    vertical-align: baseline;
+  }
   & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell'])[data-numeric] {
-    padding-left: 14px;
+    padding-left: 16px;
     text-align: right;
   }
   &
@@ -1070,8 +1225,11 @@
   & [data-streamdown='table-body'] > [data-streamdown='table-row']:hover {
     background: var(--bg-hover);
   }
-  & [data-streamdown='table-cell'] [data-streamdown='inline-code'] {
+  &
+    :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell'])
+    [data-streamdown='inline-code'] {
     font-size: calc(var(--prose-size) - 3px + var(--code-size-offset));
+    box-decoration-break: clone;
   }
   & [data-table-tools] {
     display: flex;

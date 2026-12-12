@@ -24,6 +24,7 @@ import {
   type NativePluginPlatform,
   type SignedReleaseManifest,
 } from '@shared/native-plugins'
+import { isPluginPermission } from '@shared/plugins'
 import {
   DOWNLOADS_URL,
   GITHUB_SOURCE,
@@ -57,12 +58,7 @@ const VALID_PLATFORMS = new Set<NativePluginPlatform>(['darwin', 'win32', 'linux
 const VALID_ARCHES = new Set<NativePluginArch>(['arm64', 'x64'])
 
 export type NativePluginErrorCode =
-  | 'untrusted'
-  | 'integrity'
-  | 'network'
-  | 'invalid'
-  | 'not_found'
-  | 'io'
+  'untrusted' | 'integrity' | 'network' | 'invalid' | 'not_found' | 'io'
 
 /** 原生插件分发与校验阶段的显式错误类型。 */
 export class NativePluginError extends Error {
@@ -196,9 +192,7 @@ export function canonicalJson(value: unknown): string {
 }
 
 /** 构造发版清单的 Ed25519 签名原始字节载荷。 */
-export function manifestSigningBytes(
-  unsigned: Omit<SignedReleaseManifest, 'signature'>,
-): Buffer {
+export function manifestSigningBytes(unsigned: Omit<SignedReleaseManifest, 'signature'>): Buffer {
   return Buffer.concat([
     Buffer.from(MANIFEST_SIGNING_DOMAIN, 'utf8'),
     Buffer.from(canonicalJson(unsigned), 'utf8'),
@@ -320,6 +314,19 @@ function parseManifestEntry(raw: unknown): NativePluginManifestEntry | null {
   if (raw.signingIdentity !== undefined && typeof raw.signingIdentity !== 'string') return null
   if (raw.license !== undefined && typeof raw.license !== 'string') return null
   if (raw.notarized !== undefined && typeof raw.notarized !== 'boolean') return null
+  if (raw.headless !== undefined && typeof raw.headless !== 'boolean') return null
+  if (raw.streamBus !== undefined && typeof raw.streamBus !== 'boolean') return null
+  let permissions: string[] | undefined
+  if (raw.permissions !== undefined) {
+    if (
+      !Array.isArray(raw.permissions) ||
+      raw.permissions.length > 32 ||
+      !raw.permissions.every((p) => typeof p === 'string' && isPluginPermission(p))
+    ) {
+      return null
+    }
+    permissions = [...new Set(raw.permissions as string[])]
+  }
   const locales = parseLocales(raw.locales)
   if (locales === null) return null
 
@@ -331,6 +338,9 @@ function parseManifestEntry(raw: unknown): NativePluginManifestEntry | null {
     official: raw.official,
     runtimeTier: 3,
     category: raw.category,
+    ...(raw.headless !== undefined ? { headless: raw.headless } : {}),
+    ...(raw.streamBus !== undefined ? { streamBus: raw.streamBus } : {}),
+    ...(permissions !== undefined ? { permissions } : {}),
     platforms: [...new Set(raw.platforms as NativePluginPlatform[])],
     ...(arches ? { arches } : {}),
     binaryName: raw.binaryName,
@@ -345,6 +355,11 @@ function parseManifestEntry(raw: unknown): NativePluginManifestEntry | null {
     ...(raw.notarized !== undefined ? { notarized: raw.notarized } : {}),
     ...(locales !== undefined ? { locales } : {}),
   }
+}
+
+function entryTargets(entry: NativePluginManifestEntry): string[] {
+  const arches = entry.arches ?? [...VALID_ARCHES]
+  return entry.platforms.flatMap((platform) => arches.map((arch) => `${platform}-${arch}`))
 }
 
 /**
@@ -387,17 +402,25 @@ export function verifyReleaseManifest(
     return { ok: false, reason: 'untrusted', message: '清单 Ed25519 签名校验失败，已拒绝信任' }
   }
 
-  const seenIds = new Set<string>()
+  // One ID may list a build per platform and architecture, all of one version, never two builds
+  // for the same target.
+  const seenTargets = new Map<string, { version: string; targets: Set<string> }>()
   const plugins: NativePluginManifestEntry[] = []
   for (const item of raw.plugins) {
     const parsed = parseManifestEntry(item)
     if (!parsed) {
       return { ok: false, reason: 'invalid', message: '清单中存在字段不合法的原生插件条目' }
     }
-    if (seenIds.has(parsed.id)) {
-      return { ok: false, reason: 'invalid', message: `清单中存在重复的插件 ID: ${parsed.id}` }
+    const targets = entryTargets(parsed)
+    const seen = seenTargets.get(parsed.id)
+    if (seen) {
+      if (seen.version !== parsed.version || targets.some((target) => seen.targets.has(target))) {
+        return { ok: false, reason: 'invalid', message: `清单中存在重复的插件 ID: ${parsed.id}` }
+      }
+      for (const target of targets) seen.targets.add(target)
+    } else {
+      seenTargets.set(parsed.id, { version: parsed.version, targets: new Set(targets) })
     }
-    seenIds.add(parsed.id)
     plugins.push(parsed)
   }
 
@@ -570,7 +593,9 @@ export function pluginBinaryPath(
 }
 
 /** 计算本地文件的 SHA-256（小写 hex）与精确字节数。 */
-export async function hashFileSha256(filePath: string): Promise<{ sha256: string; sizeBytes: number }> {
+export async function hashFileSha256(
+  filePath: string,
+): Promise<{ sha256: string; sizeBytes: number }> {
   const hash = createHash('sha256')
   let sizeBytes = 0
   await new Promise<void>((resolve, reject) => {
@@ -615,7 +640,7 @@ export async function verifyInstalledBinary(
 }
 
 /** 检查路径是否可读取（开发/随包回退探测）。 */
-async function canReadFile(filePath: string): Promise<boolean> {
+export async function canReadFile(filePath: string): Promise<boolean> {
   try {
     await access(filePath, fsConstants.R_OK)
     const info = await stat(filePath)
@@ -640,7 +665,9 @@ async function downloadToTempFile(
 
   const report = (): void => {
     const percent =
-      expectedSizeBytes > 0 ? Math.min(99, Math.floor((receivedBytes / expectedSizeBytes) * 100)) : 0
+      expectedSizeBytes > 0
+        ? Math.min(99, Math.floor((receivedBytes / expectedSizeBytes) * 100))
+        : 0
     onProgress?.({
       id: pluginId,
       stage: 'downloading',
@@ -862,10 +889,7 @@ export async function installNativePluginBinary(
     }
 
     await commitVersionDirectoryAtomically(stagingDir, targetDir)
-    await pruneOldVersions(options.baseDir, entry.id, [
-      entry.version,
-      options.keepPreviousVersion,
-    ])
+    await pruneOldVersions(options.baseDir, entry.id, [entry.version, options.keepPreviousVersion])
 
     return {
       version: entry.version,
@@ -880,7 +904,10 @@ export async function installNativePluginBinary(
     if (!options.bundledSourcePath || !(await canReadFile(options.bundledSourcePath))) {
       return null
     }
-    const stagingDir = join(tmpRoot, `${entry.id}-${entry.version}-${randomBytes(6).toString('hex')}`)
+    const stagingDir = join(
+      tmpRoot,
+      `${entry.id}-${entry.version}-${randomBytes(6).toString('hex')}`,
+    )
     const tempBinary = join(stagingDir, entry.binaryName)
     try {
       const actual = await copyFileToTemp(
@@ -916,7 +943,10 @@ export async function installNativePluginBinary(
   let lastError: unknown = null
 
   for (const candidate of candidates) {
-    const stagingDir = join(tmpRoot, `${entry.id}-${entry.version}-${randomBytes(6).toString('hex')}`)
+    const stagingDir = join(
+      tmpRoot,
+      `${entry.id}-${entry.version}-${randomBytes(6).toString('hex')}`,
+    )
     const tempBinary = join(stagingDir, entry.binaryName)
     try {
       const response = await fetcher(candidate.url, { headers, signal: options.signal })
@@ -982,7 +1012,10 @@ export async function rollbackNativePluginVersion(options: {
     options.expectedSizeBytes,
   )
   if (!verified.ok) {
-    throw new NativePluginError('integrity', `无法回滚至版本 ${options.previousVersion}: ${verified.reason}`)
+    throw new NativePluginError(
+      'integrity',
+      `无法回滚至版本 ${options.previousVersion}: ${verified.reason}`,
+    )
   }
   return {
     version: options.previousVersion,

@@ -4,6 +4,39 @@ import type { ActiveControl, SurfaceControl } from './control'
 /** The partition every page in the side panel's browser uses, shared by all sessions. */
 export const BROWSER_PARTITION = 'persist:kettu-browser'
 
+/** Prefix identifying a New session draft browser context before the first message creates a session. */
+export const DRAFT_BROWSER_PREFIX = 'new-session:'
+
+/** Maximum character length for a draft browser context key (`new-session:<projectPath>`). */
+export const DRAFT_BROWSER_SESSION_MAX_CHARS = 4_096
+
+/** Whether `id` names a draft New session browser context rather than a persisted session. */
+export function isDraftBrowserSession(id: string): boolean {
+  return id.startsWith(DRAFT_BROWSER_PREFIX) && id.length > DRAFT_BROWSER_PREFIX.length
+}
+
+/**
+ * Reconciles active draft browser context keys against previously tracked ones, returning the
+ * sorted active list and any stale draft keys that left draft mode and must be closed/reclaimed.
+ */
+export function reconcileDraftBrowserSessions(
+  trackedDrafts: Iterable<string>,
+  nextActiveDrafts: Iterable<string>,
+): { active: string[]; stale: string[] } {
+  const activeSet = new Set<string>()
+  for (const id of nextActiveDrafts) {
+    if (isDraftBrowserSession(id)) activeSet.add(id)
+  }
+  const staleSet = new Set<string>()
+  for (const id of trackedDrafts) {
+    if (isDraftBrowserSession(id) && !activeSet.has(id)) staleSet.add(id)
+  }
+  return {
+    active: [...activeSet].sort(),
+    stale: [...staleSet].sort(),
+  }
+}
+
 /** Where the page sits in the window, in device-independent pixels. */
 export interface BrowserBounds {
   x: number
@@ -665,6 +698,21 @@ export function isBrowserElementAnnotation(value: unknown): value is BrowserElem
 }
 
 /**
+ * 判断当前选中的浏览器标签页是否正由 Agent 独占控制（回合进行中且选中页即为 `agentTab`），
+ * 此时工具栏中的标注与页面尺寸等用户操作均需禁用等待接管或完成。
+ */
+export function isAgentOwnedBrowserTab(
+  state: Pick<BrowserState, 'control' | 'selected' | 'agentTab'> | undefined,
+): boolean {
+  return (
+    state !== undefined &&
+    state.control.kind === 'agent' &&
+    state.selected !== null &&
+    state.selected === state.agentTab
+  )
+}
+
+/**
  * The active browser control for UI surfaces (label, turn status). Returns null when idle or when
  * takeover/ask control no longer has a live agent tab (all tabs closed or the agent tab is gone).
  */
@@ -682,6 +730,8 @@ export function activeBrowserControl(state: BrowserState | undefined): ActiveCon
 
 /** The browser tools the `kettu` MCP server offers, which main runs on the page. */
 export const BROWSER_TOOL_NAMES = [
+  'browser_targets',
+  'browser_select_target',
   'browser_navigate',
   'browser_navigate_back',
   'browser_reload',
@@ -691,6 +741,7 @@ export const BROWSER_TOOL_NAMES = [
   'browser_press_key',
   'browser_scroll',
   'browser_select_option',
+  'browser_upload_file',
   'browser_take_screenshot',
   'browser_wait_for',
   'browser_console_messages',
@@ -734,12 +785,47 @@ export const BROWSER_NO_WINDOW =
   '(for example, during a background Routine run or while all desktop windows are closed). ' +
   'Continue without the browser, or ask the user to open a Kettu desktop window and check the page.'
 
+/** 单次 `browser_upload_file` 允许上传的最大本地文件数。 */
+export const MAX_UPLOAD_FILES = 20
+
+/** 单个本地上传文件路径的最大字符数。 */
+export const MAX_UPLOAD_PATH_CHARS = 4_096
+
+/** `browser_upload_file` CSS 选择器的最大字符数。 */
+export const MAX_UPLOAD_SELECTOR_CHARS = 500
+
+/** 经本机校验后的单个待上传文件元数据，用于安全审批卡展示与结构化返回。 */
+export interface BrowserUploadFileInfo {
+  /** 规范化后的本机绝对路径（已解析符号链接真实目标）。 */
+  path: string
+  /** 文件名（basename）。 */
+  name: string
+  /** 文件大小（字节）。 */
+  size: number
+}
+
+/** 待用户确认的浏览器本地文件上传审批载荷。 */
+export interface BrowserUploadApprovalRequest {
+  /** 单次上传审批唯一标识（单次有效，不跨调用复用）。 */
+  id: string
+  /** 目标页面站点域名（如 `gemini.google.com` 或 `localhost:3000`）。 */
+  site: string
+  /** 目标页面完整 URL。 */
+  url: string
+  /** 经本机存在性、非目录、可读性与路径安全校验后的文件清单。 */
+  files: BrowserUploadFileInfo[]
+}
+
 /** A refused browser call, whose message says what to do next. */
 export interface BrowserToolError {
   code: BrowserToolErrorCode
   message: string
   /** With `needs_allow`, the user's tab the call would act on. */
   tab?: { id: string; title: string }
+  /** 携带 `needs_allow` 时，待用户确认切换的外部浏览器目标（Profile）信息。 */
+  target?: { id: string; name: string }
+  /** 携带 `needs_allow` 时，待用户确认上传的本机文件与目标站点清单。 */
+  upload?: BrowserUploadApprovalRequest
 }
 
 /** What main answers for a browser call: the tool's result, or its error. */
@@ -764,6 +850,12 @@ export interface BrowserCallRequest {
   projectPath: string
   /** A tab of the user's they just allowed the agent, which the call may then act on. */
   allowTab?: string
+  /** 用户刚刚批准本会话切换到的外部浏览器目标 ID（扩展 instanceId 或 'autoconnect'）。 */
+  allowTarget?: string
+  /** 用户刚刚批准的单次本地文件上传审批令牌（仅匹配同一审批请求，不跨调用复用）。 */
+  allowUpload?: string
+  /** 是否为隔离 Bot 工作会话（强制锁定内置浏览器，禁止切换或操控外部桌面浏览器）。 */
+  isolated?: boolean
 }
 
 /** A dev server on the agent's own host, which another computer's page reaches through a forward. */
@@ -849,6 +941,162 @@ export function idleDetachMs(mode: BrowserIdleDetachMode): number | null {
 export type ExternalDesktopBrowserId =
   'chrome' | 'chrome-beta' | 'chrome-canary' | 'edge' | 'brave' | 'arc' | 'vivaldi' | 'chromium'
 
+/** 宿主进程或浏览器扩展可上报的已知规范化外部浏览器标识集合。 */
+export const KNOWN_EXTERNAL_EXTENSION_BROWSER_IDS = [
+  'chrome',
+  'chrome-beta',
+  'chrome-canary',
+  'chrome-dev',
+  'edge',
+  'brave',
+  'arc',
+  'vivaldi',
+  'chromium',
+  'opera',
+] as const
+
+export type KnownExternalExtensionBrowserId = (typeof KNOWN_EXTERNAL_EXTENSION_BROWSER_IDS)[number]
+
+/** 规范化外部浏览器标识；`'unknown'` 表示宿主已检查父进程并确认不属于已知品牌。 */
+export type ExternalExtensionBrowserId = KnownExternalExtensionBrowserId | 'unknown'
+
+const KNOWN_EXTENSION_BROWSER_ID_SET = new Set<string>(KNOWN_EXTERNAL_EXTENSION_BROWSER_IDS)
+
+/** 规范化外部浏览器标识对应的标准显示名。 */
+export const EXTERNAL_EXTENSION_BROWSER_NAMES: Record<KnownExternalExtensionBrowserId, string> = {
+  chrome: 'Google Chrome',
+  'chrome-beta': 'Google Chrome Beta',
+  'chrome-canary': 'Google Chrome Canary',
+  'chrome-dev': 'Google Chrome Dev',
+  edge: 'Microsoft Edge',
+  brave: 'Brave',
+  arc: 'Arc',
+  vivaldi: 'Vivaldi',
+  chromium: 'Chromium',
+  opera: 'Opera',
+}
+
+/** 仅接受白名单内的规范化浏览器标识（防脏字符串或路径混入）；无效值返回 null。 */
+export function normalizeExternalExtensionBrowserId(
+  value: unknown,
+): ExternalExtensionBrowserId | null {
+  if (typeof value !== 'string') return null
+  const normalized = value.trim().toLowerCase()
+  if (normalized === 'unknown') return 'unknown'
+  if (KNOWN_EXTENSION_BROWSER_ID_SET.has(normalized)) {
+    return normalized as KnownExternalExtensionBrowserId
+  }
+  return null
+}
+
+/** 返回已知外部浏览器标识对应的规范显示名。 */
+export function canonicalExternalBrowserName(id: KnownExternalExtensionBrowserId): string {
+  return EXTERNAL_EXTENSION_BROWSER_NAMES[id]
+}
+
+/** 从浏览器显示名称推断规范标识（用于旧版宿主回退匹配）。 */
+export function inferExternalBrowserIdFromName(
+  name: string | null | undefined,
+): KnownExternalExtensionBrowserId | null {
+  if (!name) return null
+  const lower = name.trim().toLowerCase()
+  if (!lower) return null
+  if (lower.includes('vivaldi')) return 'vivaldi'
+  if (lower.includes('edge')) return 'edge'
+  if (lower.includes('brave')) return 'brave'
+  if (/\barc\b/.test(lower)) return 'arc'
+  if (lower.includes('opera')) return 'opera'
+  if (lower.includes('chromium')) return 'chromium'
+  if (lower.includes('chrome')) {
+    if (lower.includes('canary')) return 'chrome-canary'
+    if (lower.includes('beta')) return 'chrome-beta'
+    if (/\bdev\b/.test(lower)) return 'chrome-dev'
+    return 'chrome'
+  }
+  return null
+}
+
+/** 判断扩展自报的浏览器名是否属于泛化回落的 Chrome 名称（如 Vivaldi/Arc 隐藏 UA 品牌时的误报）。 */
+export function isGenericChromeBrowserName(name: string | null | undefined): boolean {
+  if (!name) return true
+  const lower = name.trim().toLowerCase()
+  return lower.length === 0 || lower === 'google chrome' || lower === 'chrome'
+}
+
+/**
+ * 综合宿主进程识别结果（`hostBrowserId`）与扩展握手自报信息，解析最终的规范浏览器标识与显示名。
+ *
+ * 优先级：
+ * 1. 宿主识别的已知 `hostBrowserId`（即使运行旧版扩展也能准确校正 Vivaldi / Arc / Beta 等）；
+ * 2. 宿主明确确认非已知品牌（`hostBrowserId === 'unknown'`）时，保留扩展自报的非泛化品牌，
+ *    拒绝把泛化回落的 `Google Chrome` 强行标成 Google Chrome；
+ * 3. 无 `hostBrowserId`（向后兼容旧版 `kettu-browser-host`）时，优先采信扩展自报的 `reportedBrowserId`，
+ *    否则回退至原有的 `reportedBrowserName` 识别逻辑。
+ */
+export function resolveExtensionBrowserIdentity(input: {
+  hostBrowserId?: unknown
+  reportedBrowserId?: unknown
+  reportedBrowserName?: unknown
+}): { browserId: ExternalExtensionBrowserId | null; browserName: string } {
+  const hostId = normalizeExternalExtensionBrowserId(input.hostBrowserId)
+  const reportedId = normalizeExternalExtensionBrowserId(input.reportedBrowserId)
+  const rawName =
+    typeof input.reportedBrowserName === 'string' ? input.reportedBrowserName.trim() : ''
+  const inferredFromName = inferExternalBrowserIdFromName(rawName)
+
+  if (hostId && hostId !== 'unknown') {
+    return {
+      browserId: hostId,
+      browserName: canonicalExternalBrowserName(hostId),
+    }
+  }
+
+  if (hostId === 'unknown') {
+    if (
+      reportedId &&
+      reportedId !== 'unknown' &&
+      reportedId !== 'chrome' &&
+      reportedId !== 'chromium'
+    ) {
+      return {
+        browserId: reportedId,
+        browserName: canonicalExternalBrowserName(reportedId),
+      }
+    }
+    if (rawName && !isGenericChromeBrowserName(rawName)) {
+      const nonGenericInferred =
+        inferredFromName && inferredFromName !== 'chrome' && inferredFromName !== 'chromium'
+          ? inferredFromName
+          : 'unknown'
+      return {
+        browserId: nonGenericInferred,
+        browserName: rawName,
+      }
+    }
+    return {
+      browserId: 'unknown',
+      browserName: 'Chromium',
+    }
+  }
+
+  if (reportedId && reportedId !== 'unknown') {
+    return {
+      browserId: reportedId,
+      browserName: canonicalExternalBrowserName(reportedId),
+    }
+  }
+  if (rawName) {
+    return {
+      browserId: inferredFromName,
+      browserName: rawName,
+    }
+  }
+  return {
+    browserId: null,
+    browserName: 'Chromium',
+  }
+}
+
 export interface DetectedDesktopBrowser {
   id: ExternalDesktopBrowserId
   name: string
@@ -861,12 +1109,72 @@ export interface DetectedDesktopBrowser {
 export interface ExternalExtensionInstance {
   instanceId: string
   profileName: string
+  /** 宿主或扩展规范化识别出的浏览器标识；旧版协议未提供时可为 undefined/null。 */
+  browserId?: ExternalExtensionBrowserId | null
   browserName: string
   browserVersion: string
   extensionVersion: string
   extensionId: string
   activeTabs: number
   isDefault: boolean
+}
+
+/** 当前会话实际绑定的浏览器目标摘要（供 `browser_targets` 与 `browser_select_target` 返回）。 */
+export interface BrowserCurrentTarget {
+  id: string | null
+  engine: SessionBrowserEngine
+  name: string
+  profileName: string | null
+  browserId: ExternalExtensionBrowserId | null
+  browserName: string | null
+  mode: SessionBrowserEngine
+  online: boolean
+}
+
+/** 单个已连接（或已发现直连端口）的外部浏览器目标 / Profile 运行态信息。 */
+export interface ExternalBrowserTargetInfo {
+  id: string
+  name: string
+  profileName: string | null
+  browserId: ExternalExtensionBrowserId | null
+  browserName: string
+  browserVersion: string | null
+  mode: 'extension' | 'autoconnect'
+  extensionVersion: string | null
+  online: boolean
+  isDefault: boolean
+  activeTabs: number
+  current: boolean
+}
+
+/** 判断活跃扩展实例是否对应指定已安装浏览器：优先用结构化 `browserId`，缺失时回退名称推断。 */
+export function extensionInstanceMatchesBrowser(
+  inst: Pick<ExternalExtensionInstance, 'browserId' | 'browserName'>,
+  browserId: ExternalDesktopBrowserId,
+): boolean {
+  const structuredId = normalizeExternalExtensionBrowserId(inst.browserId)
+  if (structuredId !== null) {
+    return structuredId === browserId
+  }
+  return inferExternalBrowserIdFromName(inst.browserName) === browserId
+}
+
+/** 过滤尚未被活跃扩展实例代表的已安装浏览器列表（同浏览器的多个已连接 Profile 各自保留独立行）。 */
+export function filterRemainingInstalledBrowsers(
+  detectedBrowsers: readonly DetectedDesktopBrowser[],
+  extensionInstances: readonly Pick<ExternalExtensionInstance, 'browserId' | 'browserName'>[],
+  dedupeWithExtensions: boolean,
+): DetectedDesktopBrowser[] {
+  return detectedBrowsers.filter((browser) => {
+    if (!browser.installed) return false
+    if (
+      dedupeWithExtensions &&
+      extensionInstances.some((inst) => extensionInstanceMatchesBrowser(inst, browser.id))
+    ) {
+      return false
+    }
+    return true
+  })
 }
 
 export interface ExternalExtensionPingResult {
@@ -889,6 +1197,62 @@ export interface ExternalBrowserStatus {
   nativeHostBrowsers: string[]
   nativeHostPath: string | null
   ipcPath: string | null
+}
+
+/** Known Chrome direct-connection error categories mapped to localized UI copy. */
+export const EXTERNAL_CHROME_ERROR_CODES = [
+  'notConnected',
+  'authTimeout',
+  'connectionClosed',
+  'connectFailed',
+  'timeout',
+  'protocolError',
+] as const
+
+export type ExternalChromeErrorCode = (typeof EXTERNAL_CHROME_ERROR_CODES)[number]
+
+/**
+ * Classifies a raw Chrome direct-connection error string from main/CDP into a stable localization
+ * key, or null when the message does not match a known category.
+ */
+export function classifyExternalChromeError(
+  rawError: string | null | undefined,
+): ExternalChromeErrorCode | null {
+  if (typeof rawError !== 'string') return null
+  const msg = rawError.trim()
+  if (!msg) return null
+  const lower = msg.toLowerCase()
+
+  if (lower.includes('external chrome is not connected') || lower.includes('devtoolsactiveport')) {
+    return 'notConnected'
+  }
+  if (
+    lower.includes('timed out waiting for chrome remote debugging authorization') ||
+    (lower.includes('authorization') && lower.includes('timed out'))
+  ) {
+    return 'authTimeout'
+  }
+  if (
+    lower.includes('chrome closed the remote debugging connection') ||
+    lower.includes('external chrome connection closed') ||
+    /unexpected server response:\s*40[13]\b/.test(lower) ||
+    lower.includes('remote debugging authorization denied')
+  ) {
+    return 'connectionClosed'
+  }
+  if (
+    lower.includes('could not connect to chrome remote debugging') ||
+    /\b(?:econnrefused|econnreset|ehostunreach|eaddrnotavail)\b/.test(lower)
+  ) {
+    return 'connectFailed'
+  }
+  if (lower.includes('timed out') || /\betimedout\b/.test(lower)) {
+    return 'timeout'
+  }
+  if (lower.startsWith('cdp error') || lower.includes('protocol error')) {
+    return 'protocolError'
+  }
+  return null
 }
 
 /** A user Chrome tab listed strictly for the user's own "share tab" picker UI (never for agents). */
@@ -925,6 +1289,33 @@ export interface ExternalBrowserSessionState {
   /** Count of other open desktop browser tabs hidden from agents under tab isolation. */
   privateTabCount: number
   error: string | null
+}
+
+/** Where `browser:open-link` opened a session link so the renderer knows whether to reveal the built-in pane. */
+export type BrowserOpenLinkResult = 'builtin' | 'external' | 'system' | 'ignored'
+
+/** 渲染进程当前聚焦的会话摘要，用于桌面浏览器扩展定位默认共享目标并展示会话标题。 */
+export interface ExternalActiveSession {
+  sessionId: string
+  title: string | null
+  agentName: string | null
+  readOnly: boolean
+}
+
+/** 桌面端回传给浏览器扩展的操作反馈（用于在扩展弹窗中即时提示成功或拒绝原因）。 */
+export interface ExternalActionFeedback {
+  seq: number
+  kind: 'ok' | 'error'
+  code: string
+  message: string
+}
+
+/** 浏览器扩展触发共享、暂存、收回或被拒绝后，推送给桌面端用于展示轻提示的通知事件。 */
+export interface ExternalBrowserNotice {
+  kind: 'shared' | 'pending-shared' | 'revoked' | 'rejected'
+  sessionId: string | null
+  tabTitle: string
+  reason?: 'bot-isolated' | 'protected-page' | 'tab-gone'
 }
 
 /** 官方浏览器扩展下载页地址（英文 / 简体中文）。 */

@@ -7,10 +7,13 @@ import {
   Alert02Icon,
   CheckmarkCircle02Icon,
   Clock01Icon,
+  Copy01Icon,
   Delete02Icon,
   Edit02Icon,
   File02Icon,
+  Globe02Icon,
   Key01Icon,
+  Link01Icon,
   RefreshIcon,
   Search01Icon,
   ServerStack02Icon,
@@ -21,6 +24,7 @@ import { useTranslation } from 'react-i18next'
 import type {
   ManagedSshServer,
   SshAccessLease,
+  SshPortForward,
   SshServerTier,
   SshTestResult,
 } from '@shared/ssh-vault'
@@ -34,13 +38,20 @@ import {
 } from '@renderer/components/ui/dialog'
 import { Switch } from '@renderer/components/ui/switch'
 import { toast } from '@renderer/components/ui/toast'
+import { openLinkIn } from '@renderer/features/session/open-link'
+import {
+  canOpenForwardInBuiltInBrowser,
+  formatForwardRemoteTarget,
+} from '@renderer/features/session/ssh-forwards-model'
 import { TurnDots } from '@renderer/features/session/turn-dots'
+import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { refreshSshVault, useHostSshState } from '@renderer/stores/ssh-vault'
 import { openSettingsItem } from '@renderer/stores/view'
 import { SshFingerprintDialog } from './ssh-fingerprint-dialog'
 import { SshImportDialog } from './ssh-import-dialog'
+import { SshSelect, type SshSelectOption } from './ssh-select'
 
 function formatRemaining(expiresAt: number | null, now: number, sessionLabel: string): string {
   if (expiresAt === null) return sessionLabel
@@ -91,7 +102,7 @@ export function SshMasterSwitch() {
 export function SshServersWorkbench() {
   const { t } = useTranslation('settings')
   const scope = useHostScope()
-  const { snapshot, leases, loaded, loading, error } = useHostSshState(scope.hostId)
+  const { snapshot, leases, forwards, loaded, loading, error } = useHostSshState(scope.hostId)
 
   const servers = useMemo(() => snapshot?.servers ?? [], [snapshot])
   const credentials = useMemo(() => snapshot?.credentials ?? [], [snapshot])
@@ -132,6 +143,22 @@ export function SshServersWorkbench() {
     }
     return [...set].sort()
   }, [servers])
+
+  const groupFilterOptions = useMemo<SshSelectOption[]>(
+    () => [
+      { value: 'all', label: t('sshServers.filter.allGroups') },
+      ...allGroups.filter((g) => g !== 'all').map((g) => ({ value: g, label: g })),
+    ],
+    [allGroups, t],
+  )
+
+  const credentialOptions = useMemo<SshSelectOption[]>(
+    () => [
+      { value: '', label: t('sshServers.fields.unboundCredential') },
+      ...credentials.map((cred) => ({ value: cred.id, label: cred.name })),
+    ],
+    [credentials, t],
+  )
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -273,6 +300,32 @@ export function SshServersWorkbench() {
     }
   }
 
+  const canPreviewForward = canOpenForwardInBuiltInBrowser(scope.hostId, isWeb)
+
+  const handleOpenForward = (forward: SshPortForward): void => {
+    if (canPreviewForward) {
+      openLinkIn(forward.previewUrl, 'session', forward.sessionId)
+      return
+    }
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(forward.previewUrl).then(
+        () => toast(t('sshServers.toast.forwardCopied', { url: forward.previewUrl })),
+        (err: unknown) => toast(err instanceof Error ? err.message : String(err)),
+      )
+    }
+  }
+
+  const handleStopForward = async (forward?: SshPortForward): Promise<void> => {
+    try {
+      await scope.request('ssh.stopForward', forward ? { id: forward.id } : { all: true })
+      toast(
+        forward ? t('sshServers.toast.forwardStopped') : t('sshServers.toast.allForwardsStopped'),
+      )
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err))
+    }
+  }
+
   const unverifiedCount = servers.filter((s) => !s.hostKey).length
   const allVisibleChecked = filtered.length > 0 && filtered.every((s) => activeSelection.has(s.id))
 
@@ -351,18 +404,13 @@ export function SshServersWorkbench() {
             />
           </div>
 
-          <select
+          <SshSelect
             value={groupFilter}
-            onChange={(e) => setGroupFilter(e.target.value)}
-            className="h-8 rounded-lg border border-border-default bg-surface px-2.5 text-hint text-foreground outline-none focus:border-(--focus)"
-          >
-            <option value="all">{t('sshServers.filter.allGroups')}</option>
-            {allGroups.map((g) => (
-              <option key={g} value={g}>
-                {g}
-              </option>
-            ))}
-          </select>
+            options={groupFilterOptions}
+            onValueChange={setGroupFilter}
+            ariaLabel={t('sshServers.fields.group')}
+            triggerClassName="min-w-28 max-w-48 text-hint text-foreground"
+          />
 
           <div className="inline-flex rounded-lg bg-subtle p-0.5 text-[12px] font-medium">
             {(['all', 'standard', 'production'] as const).map((tier) => (
@@ -762,6 +810,80 @@ export function SshServersWorkbench() {
         )}
       </div>
 
+      {forwards.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-hint font-medium text-secondary">
+              <HugeiconsIcon
+                icon={Link01Icon}
+                size={14}
+                strokeWidth={1.8}
+                className="text-(--switch-on)"
+              />
+              <span>
+                {t('sshServers.forwards.title')} ({forwards.length})
+              </span>
+            </div>
+            <Button
+              type="button"
+              size="xs"
+              variant="destructive-outline"
+              onClick={() => void handleStopForward()}
+            >
+              {t('sshServers.forwards.stopAll')}
+            </Button>
+          </div>
+
+          <div className="divide-y divide-border-subtle overflow-hidden rounded-xl border border-border-default bg-surface">
+            {forwards.map((forward) => (
+              <div
+                key={forward.id}
+                className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-hint"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="min-w-0 max-w-full truncate font-medium text-foreground">
+                      {forward.serverAlias}
+                    </span>
+                    <span className="font-mono text-[11px] tabular-nums text-secondary">
+                      {formatForwardRemoteTarget(forward)} → {forward.localHost}:{forward.localPort}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => handleOpenForward(forward)}
+                  >
+                    <HugeiconsIcon
+                      icon={canPreviewForward ? Globe02Icon : Copy01Icon}
+                      size={12}
+                      strokeWidth={1.9}
+                    />
+                    <span>
+                      {canPreviewForward
+                        ? t('sshServers.forwards.open')
+                        : t('sshServers.forwards.copyUrl')}
+                    </span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="destructive-outline"
+                    onClick={() => void handleStopForward(forward)}
+                  >
+                    {t('sshServers.forwards.stop')}
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       <SshImportDialog
         open={importOpen}
         editing={editingServer}
@@ -800,18 +922,14 @@ export function SshServersWorkbench() {
               className="h-9 rounded-lg border border-border-default bg-surface px-3 text-ui text-foreground outline-none focus:border-(--focus)"
             />
           ) : (
-            <select
+            <SshSelect
               value={bulkCredInput}
-              onChange={(e) => setBulkCredInput(e.target.value)}
-              className="h-9 rounded-lg border border-border-default bg-surface px-2.5 text-ui text-foreground outline-none focus:border-(--focus)"
-            >
-              <option value="">{t('sshServers.fields.unboundCredential')}</option>
-              {credentials.map((cred) => (
-                <option key={cred.id} value={cred.id}>
-                  {cred.name}
-                </option>
-              ))}
-            </select>
+              options={credentialOptions}
+              onValueChange={setBulkCredInput}
+              ariaLabel={t('sshServers.fields.credential')}
+              disabled={bulkBusy}
+              triggerClassName="w-full data-[size=default]:h-9 text-ui text-foreground"
+            />
           )}
           <DialogFooter>
             <Button type="button" variant="outline" size="dialog" onClick={() => setBulkMode(null)}>

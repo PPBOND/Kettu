@@ -1,21 +1,25 @@
 // Makes and prepares sessions' worktrees: the project's settings, the copy and the setup command.
 
 import {
+  WORKTREE_DEFAULT_REPO_LIMIT,
   withLongPaths,
   type ProjectWorktreeSettings,
   type WorktreeFailure,
   type WorktreeRepositoryRecord,
 } from '@shared/git'
 import type { Platform } from '@shared/platform'
+import { invalidParams } from '../errors'
 import { t } from '../i18n'
 import { pathKey } from '../paths'
 import type { WorktreeRecord } from '../storage'
 import type {
+  LinkedWorktreeResolution,
   RemoveWorktreeResult,
   WorktreeBranchRemoval,
   WorktreeGit,
   WorktreeInspection,
 } from './api'
+import { formatTooManyReposMessage, TASK_FOLDER_CONCURRENCY } from './task-folder'
 
 export const SETUP_TIMEOUT_MS = 10 * 60_000
 const MAX_LOG = 256 * 1024
@@ -80,6 +84,8 @@ export class WorktreeManager {
       repositories?: string[]
       projectRoot?: string
       projectRepositories?: string[]
+      /** 强制按单仓工作树创建，跳过所属多仓工作区的子仓自动发现。 */
+      singleRepository?: boolean
       text: string
       type?: string
       issue?: string
@@ -89,7 +95,11 @@ export class WorktreeManager {
     const settings = this.settings(projectPath)
     let projectRoot = request.projectRoot
     let projectRepositories = request.projectRepositories
-    if (projectRepositories === undefined && this.deps.projectRepositories) {
+    if (
+      request.singleRepository !== true &&
+      projectRepositories === undefined &&
+      this.deps.projectRepositories
+    ) {
       const discovered = await this.deps.projectRepositories(projectPath)
       if (discovered) {
         projectRoot ??= discovered.projectRoot
@@ -144,10 +154,37 @@ export class WorktreeManager {
     }
     if (projectRepositories !== undefined) {
       if (projectRepositories.length === 0) return null
-      const bases = await Promise.all(
-        projectRepositories.map((repo) => this.deps.git.defaultBase(repo).catch(() => null)),
-      )
-      if (!bases.some((base) => base !== null)) return null
+      // 显式指定了 repositories 时直接交由 create() 解析目标子仓库，避免对无关子仓库全量探测。
+      if (request.repositories === undefined) {
+        const defaultSetting = this.settings(projectPath).repositories
+        const hasDefaultCap =
+          defaultSetting === undefined && projectRepositories.length > WORKTREE_DEFAULT_REPO_LIMIT
+        const validRepos: string[] = []
+        // 分批限流探测：确认有效子仓库超过默认自动全选上限时立即前置短路并给出可选列表。
+        for (let i = 0; i < projectRepositories.length; i += TASK_FOLDER_CONCURRENCY) {
+          const batch = projectRepositories.slice(i, i + TASK_FOLDER_CONCURRENCY)
+          const results = await Promise.all(
+            batch.map(async (repo) =>
+              (await this.deps.git.defaultBase(repo).catch(() => null)) !== null ? repo : null,
+            ),
+          )
+          for (const repo of results) {
+            if (repo !== null) validRepos.push(repo)
+          }
+          if (hasDefaultCap && validRepos.length > WORKTREE_DEFAULT_REPO_LIMIT) {
+            throw invalidParams(
+              formatTooManyReposMessage({
+                baseMessage: t('worktree.tooManyRepos'),
+                available: projectRepositories,
+                projectRoot: projectRoot ?? projectPath,
+                platform: this.deps.platform,
+              }),
+            )
+          }
+          if (!hasDefaultCap && validRepos.length > 0) break
+        }
+        if (validRepos.length === 0) return null
+      }
     } else {
       const base = await this.deps.git.defaultBase(projectPath).catch(() => null)
       if (base === null) return null
@@ -231,6 +268,11 @@ export class WorktreeManager {
     return this.deps.git.inspect(projectPath, record)
   }
 
+  /** 经真实 Git 元数据校验目标目录是否为有效 linked worktree 及其所属主仓。 */
+  resolveLinkedWorktree(targetPath: string): Promise<LinkedWorktreeResolution> {
+    return this.deps.git.resolveLinkedWorktree(targetPath)
+  }
+
   async remove(
     projectPath: string,
     record: WorktreeRecord,
@@ -271,11 +313,9 @@ export class WorktreeManager {
   }
 
   /**
-   * Makes the worktree again from its branch, with the project's local files copied in as at its
-   * first start; the setup command is the user's to run again, since it may take long.
+   * 将项目 `.worktreeinclude` 与配置中指定的本地忽略文件复制到工作树；失败仅记录警告，不阻塞续聊。
    */
-  async recreate(projectPath: string, record: WorktreeRecord): Promise<void> {
-    await this.deps.git.recreate(projectPath, record)
+  async copyLocalFiles(projectPath: string, record: WorktreeRecord): Promise<void> {
     const { copy } = this.settings(projectPath)
     const pairs =
       record.repositories && record.repositories.length > 0
@@ -288,6 +328,15 @@ export class WorktreeManager {
         this.deps.log('warn', `Worktree copy failed in ${pair.target}: ${messageOf(error)}`)
       }
     }
+  }
+
+  /**
+   * Makes the worktree again from its branch, with the project's local files copied in as at its
+   * first start; the setup command is the user's to run again, since it may take long.
+   */
+  async recreate(projectPath: string, record: WorktreeRecord): Promise<void> {
+    await this.deps.git.recreate(projectPath, record)
+    await this.copyLocalFiles(projectPath, record)
   }
 
   prune(projectPath: string, record?: WorktreeRecord): Promise<void> {

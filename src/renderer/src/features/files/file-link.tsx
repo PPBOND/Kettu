@@ -9,6 +9,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import type { IconGapProps } from '@shared/markdown-icon-link-gap'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -21,10 +22,17 @@ import { SessionIdContext } from '@renderer/features/session/media/grants'
 import { BrowserIcon as DefaultBrowserIcon } from '@renderer/features/session/markdown/web-link'
 import { useNoHover } from '@renderer/hooks/use-no-hover'
 import { fileManagerName, isMod, isWeb } from '@renderer/lib/platform'
-import { openFile } from '@renderer/stores/files'
+import { openFile, revealFolder } from '@renderer/stores/files'
 import { loadSiteIcons, useDefaultBrowser } from '@renderer/stores/site-icons'
-import { canDownloadProjectFile, downloadProjectFile } from './download-project-file'
-import type { FilePreviewSource } from './file-hover-cache'
+import {
+  canDownloadFromProject,
+  downloadHostArchive,
+  downloadHostFile,
+  downloadProjectArchive,
+  downloadProjectFile,
+  transferHostIdOf,
+} from '@renderer/stores/transfers'
+import { isDetectedDirectory, type FilePreviewSource } from './file-hover-cache'
 import {
   formatFileTarget,
   formatLineRange,
@@ -63,22 +71,33 @@ function FileChip({
   path,
   line,
   endLine = null,
+  folder = false,
   projectPath,
   hostFile,
   previewSource,
   onOpen,
+  onOpenEntry = null,
+  onDetectedFolder,
+  onDownload = null,
   page = null,
+  'data-icon-gap-start': iconGapStart,
+  'data-icon-gap-end': iconGapEnd,
 }: {
   path: string
   line: number | null
   endLine?: number | null
+  /** 是否以文件夹样式与交互渲染（文件夹图标、目录悬浮预览与文件树定位）。 */
+  folder?: boolean
   projectPath: string
   /** The file's path as its host writes it, without any line suffix. */
   hostFile: string
   previewSource: FilePreviewSource
-  onOpen: () => void
+  onOpen: (() => void) | null
+  onOpenEntry?: ((path: string, folder: boolean) => void) | null
+  onDetectedFolder?: () => void
+  onDownload?: (() => void) | null
   page?: PagePreview | null
-}) {
+} & IconGapProps) {
   const { t } = useTranslation('files')
   const noHover = useNoHover()
   const [menuOpen, setMenuOpen] = useState(false)
@@ -97,7 +116,7 @@ function FileChip({
     }),
     [],
   )
-  const range = normalizeLineRange(line, endLine)
+  const range = folder ? null : normalizeLineRange(line, endLine)
   const lineLabel = formatLineRange(range)
   const target = formatFileTarget(path, range)
   const { localFile } = fileLinkActions({ projectPath, hostFile, web: isWeb })
@@ -109,10 +128,13 @@ function FileChip({
     setHoverOpen(false)
     if (fileLinkClickTarget({ localFile, mod: isMod(event) }) === 'default-app') {
       event.preventDefault()
-      openFileInDefaultApp(localFile!)
+      // 文件夹无法通过默认应用打开，Mod+点击改为在系统文件管理器中定位显示。
+      if (folder) showFileInManager(localFile!)
+      else openFileInDefaultApp(localFile!)
       return
     }
-    onOpen()
+    if (onOpen) onOpen()
+    else if (folder && localFile) showFileInManager(localFile)
   }
   const trigger = (
     <ContextMenuTrigger
@@ -122,6 +144,9 @@ function FileChip({
           ref={triggerRef}
           type="button"
           data-file-ref=""
+          data-folder-ref={folder ? '' : undefined}
+          data-icon-gap-start={!page ? iconGapStart : undefined}
+          data-icon-gap-end={!page ? iconGapEnd : undefined}
           title={noHover ? target : undefined}
           aria-label={t('link.open', { target })}
           onClick={handleClick}
@@ -135,6 +160,7 @@ function FileChip({
     <span className="thread-link">
       <FileTypeIcon
         path={path}
+        folder={folder}
         className="relative -top-[1.5px] mr-1.5 inline-block size-4 align-middle"
       />
       {nameOf(path)}
@@ -147,7 +173,10 @@ function FileChip({
         source={previewSource}
         path={path}
         range={range}
+        kind={folder ? 'folder' : 'file'}
         onOpen={onOpen}
+        onOpenEntry={onOpenEntry}
+        onDetectedFolder={onDetectedFolder}
         open={hoverOpen}
         onOpenChange={setHoverOpen}
         suppressed={menuOpen}
@@ -157,24 +186,26 @@ function FileChip({
         {label}
       </FileHoverPreview>
       <ContextMenuContent className="min-w-56">
-        {page && <PageItems page={page} onOpen={onOpen} />}
-        {previewSource.kind === 'project' && canDownloadProjectFile(projectPath) && (
-          <ContextMenuItem onClick={() => void downloadProjectFile(projectPath, path)}>
-            <HugeiconsIcon icon={Download01Icon} strokeWidth={1.9} aria-hidden />
-            {t('preview.saveToComputer')}
-          </ContextMenuItem>
-        )}
+        {page && onOpen && <PageItems page={page} onOpen={onOpen} />}
         {localFile && (
           <>
-            <ContextMenuItem onClick={() => openFileInDefaultApp(localFile)}>
-              <HugeiconsIcon icon={LinkSquare02Icon} strokeWidth={1.9} aria-hidden />
-              {t('preview.openWithDefault')}
-            </ContextMenuItem>
+            {!folder && (
+              <ContextMenuItem onClick={() => openFileInDefaultApp(localFile)}>
+                <HugeiconsIcon icon={LinkSquare02Icon} strokeWidth={1.9} aria-hidden />
+                {t('preview.openWithDefault')}
+              </ContextMenuItem>
+            )}
             <ContextMenuItem onClick={() => showFileInManager(localFile)}>
               <HugeiconsIcon icon={FolderOpenIcon} strokeWidth={1.9} aria-hidden />
               {t('preview.showIn', { name: fileManagerName() })}
             </ContextMenuItem>
           </>
+        )}
+        {onDownload && (
+          <ContextMenuItem onClick={onDownload}>
+            <HugeiconsIcon icon={Download01Icon} strokeWidth={1.9} aria-hidden />
+            {folder ? t('transfer.downloadZip') : t('transfer.download')}
+          </ContextMenuItem>
         )}
         <ContextMenuItem onClick={() => copyFilePathText(hostFile)}>
           <HugeiconsIcon icon={Link01Icon} strokeWidth={1.9} aria-hidden />
@@ -185,7 +216,7 @@ function FileChip({
   )
   if (!page) return chip
   return (
-    <span className="ks-ref-page">
+    <span className="ks-ref-page" data-icon-gap-start={iconGapStart} data-icon-gap-end={iconGapEnd}>
       {chip}
       <span className="ks-ref-page__dock">
         <Tooltip>
@@ -239,28 +270,56 @@ function PageItems({ page, onOpen }: { page: PagePreview; onOpen: () => void }) 
  * line, with a scrollable preview on hover on desktop. It opens the file in the Files pane at its
  * line.
  */
-export function FileLink({ file }: { file: FileRef & { projectPath: string } }) {
+export function FileLink({
+  file,
+  'data-icon-gap-start': iconGapStart,
+  'data-icon-gap-end': iconGapEnd,
+}: { file: FileRef & { projectPath: string } } & IconGapProps) {
   const sessionId = useContext(SessionIdContext)
-  const previewable = useHtmlPreview(sessionId, file.projectPath) && isHtmlFile(file.path)
+  const fileRoot = file.root ?? file.projectPath
+  const htmlPreviewAllowed = useHtmlPreview(sessionId, fileRoot)
+  const targetKey = `${fileRoot}\0${file.path}`
+  const [detectedFolderKey, setDetectedFolderKey] = useState<string | null>(null)
   const range = normalizeLineRange(file.line, file.endLine)
   const previewSource = useMemo<FilePreviewSource>(
     () => ({
       kind: 'project',
-      projectPath: file.projectPath,
+      projectPath: fileRoot,
       path: file.path,
-      ...(shouldReadAsText(file.path, range) && { asText: true }),
+      ...(!file.folder && shouldReadAsText(file.path, range) && { asText: true }),
     }),
-    [file.projectPath, file.path, range],
+    [fileRoot, file.path, file.folder, range],
   )
+  const isFolder =
+    file.folder === true || detectedFolderKey === targetKey || isDetectedDirectory(previewSource)
+  const previewable = !isFolder && !file.root && htmlPreviewAllowed && isHtmlFile(file.path)
+  const rootOption = file.root ? { root: file.root } : undefined
   return (
     <FileChip
       path={file.path}
       line={file.line}
       endLine={file.endLine ?? null}
-      projectPath={file.projectPath}
-      hostFile={hostFilePath(file.projectPath, file.path)}
+      folder={isFolder}
+      projectPath={fileRoot}
+      hostFile={hostFilePath(fileRoot, file.path)}
       previewSource={previewSource}
-      onOpen={() => openFile(file.projectPath, file.path, file.line, { preview: true })}
+      onOpen={
+        isFolder
+          ? () => revealFolder(file.projectPath, file.path, rootOption)
+          : () => openFile(file.projectPath, file.path, file.line, { preview: true, ...rootOption })
+      }
+      onOpenEntry={(entryPath, entryFolder) => {
+        if (entryFolder) revealFolder(file.projectPath, entryPath, rootOption)
+        else openFile(file.projectPath, entryPath, null, { preview: true, ...rootOption })
+      }}
+      onDetectedFolder={() => setDetectedFolderKey(targetKey)}
+      onDownload={
+        canDownloadFromProject(fileRoot)
+          ? isFolder
+            ? () => void downloadProjectArchive(fileRoot, [file.path])
+            : () => void downloadProjectFile(fileRoot, file.path)
+          : null
+      }
       page={
         previewable && sessionId
           ? {
@@ -269,30 +328,55 @@ export function FileLink({ file }: { file: FileRef & { projectPath: string } }) 
             }
           : null
       }
+      data-icon-gap-start={iconGapStart}
+      data-icon-gap-end={iconGapEnd}
     />
   )
 }
 
-/** A link to a file of the session agent's own folder, drawn the same; it opens read-only. */
-export function AgentFileLink({ file }: { file: AgentFileRef }) {
+/** A link to a file or folder of the session agent's own folder, drawn the same; files open read-only. */
+export function AgentFileLink({
+  file,
+  'data-icon-gap-start': iconGapStart,
+  'data-icon-gap-end': iconGapEnd,
+}: { file: AgentFileRef } & IconGapProps) {
+  const targetKey = `${file.sessionId}\0${file.path}`
+  const [detectedFolderKey, setDetectedFolderKey] = useState<string | null>(null)
   const previewSource = useMemo<FilePreviewSource>(
     () => ({ kind: 'agent', sessionId: file.sessionId, path: file.path }),
     [file.sessionId, file.path],
   )
+  const isFolder =
+    file.folder === true || detectedFolderKey === targetKey || isDetectedDirectory(previewSource)
   return (
     <FileChip
       path={file.path}
       line={file.line}
       endLine={file.endLine ?? null}
+      folder={isFolder}
       projectPath={file.projectPath}
       hostFile={file.path}
       previewSource={previewSource}
-      onOpen={() =>
-        openFile(file.projectPath, file.path, file.line, {
-          preview: true,
-          agent: { sessionId: file.sessionId, agentId: file.agentId },
-        })
+      onOpen={
+        isFolder
+          ? null
+          : () =>
+              openFile(file.projectPath, file.path, file.line, {
+                preview: true,
+                agent: { sessionId: file.sessionId, agentId: file.agentId },
+              })
       }
+      onDetectedFolder={() => setDetectedFolderKey(targetKey)}
+      onDownload={(() => {
+        if (!canDownloadFromProject(file.projectPath)) return null
+        const hostId = transferHostIdOf(file.projectPath)
+        if (!hostId) return null
+        return isFolder
+          ? () => void downloadHostArchive(hostId, [file.path])
+          : () => void downloadHostFile(hostId, file.path)
+      })()}
+      data-icon-gap-start={iconGapStart}
+      data-icon-gap-end={iconGapEnd}
     />
   )
 }

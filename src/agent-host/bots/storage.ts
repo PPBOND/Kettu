@@ -1,6 +1,8 @@
 // Local persistence for Bots: each Bot gets its own folder (bot.json, ROLE.md, avatar and
 // empty isolated workspace); the dispatch ledger lives in <userDataPath>/state/bots-requests.json.
 
+import { createHash } from 'node:crypto'
+import type { Stats } from 'node:fs'
 import {
   lstat,
   mkdir,
@@ -67,7 +69,9 @@ import {
   type BotWorkspaceEntry,
   type BotWorkspaceFileContent,
   type BotWorkspaceList,
+  type DeviceBotWorkspaceFileContent,
 } from '@shared/bots'
+import type { MediaFile, MediaGrant } from '@shared/media'
 import {
   grantLevelOfScope,
   grantsFromAuthorizedHosts,
@@ -99,12 +103,65 @@ const MIME_BY_EXT: Record<string, BotAvatarMimeType> = {
   '.jpeg': 'image/jpeg',
 }
 
+/** Bot limits schema 版本：v2 起四项防跑飞限额默认全为 null（无限制），按需开启。 */
+const BOT_LIMITS_VERSION = 2
+
+/** 计算 ROLE.md 文本的 SHA-256 十六进制摘要，用于精确识别外部编辑与写前冲突。 */
+export function hashRoleMarkdown(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex')
+}
+
+/** ROLE.md 磁盘文件元数据指纹（仅依赖单次 stat，用于低开销新鲜度探测）。 */
+export interface BotRoleStat {
+  exists: boolean
+  mtimeMs: number | null
+  mtimeNs: bigint | null
+  ctimeNs: bigint | null
+  size: bigint | null
+  ino: bigint | null
+}
+
+/** ROLE.md 内存缓存快照，结合文件 stat 指纹与内容 SHA-256 哈希防止静默覆盖外部编辑。 */
+export interface BotRoleSnapshot extends BotRoleStat {
+  markdown: string
+  /** 磁盘原始文本内容的 SHA-256 十六进制摘要（文件不存在时为空串的 SHA-256）。 */
+  hash: string
+  /** 上次从磁盘校验/读取该快照的墙钟时间戳（ms），用于规避粗粒度时钟同时间片写入。 */
+  checkedAt: number
+}
+
+const MISSING_ROLE_STAT: BotRoleStat = {
+  exists: false,
+  mtimeMs: null,
+  mtimeNs: null,
+  ctimeNs: null,
+  size: null,
+  ino: null,
+}
+
+/** 写入 ROLE.md 前检出磁盘内容已被外部修改时抛出的冲突异常，附带最新磁盘快照。 */
+export class BotRoleConflictError extends Error {
+  constructor(
+    readonly botId: string,
+    readonly expectedHash: string,
+    readonly disk: BotRoleSnapshot,
+  ) {
+    super(
+      'ROLE.md was modified externally since it was last loaded. Reload the latest ROLE.md before saving.',
+    )
+    this.name = 'BotRoleConflictError'
+  }
+}
+
 /** Single Bot record persisted on disk. */
 export interface StoredBot {
   bot: Bot
   roleMarkdown: string
+  roleSnapshot: BotRoleSnapshot
   /** Saved before chats existed: its earlier topics are still to become chats. */
   legacyTopics?: true
+  /** 旧版强制设限时期写入的 bot.json，加载后需迁移为默认无限制并回写标记。 */
+  legacyLimits?: true
 }
 
 /** Lifecycle phase of an active @Bot handoff tracked across main turns and dispatched work. */
@@ -373,9 +430,65 @@ interface HandoffsEnvelope {
 /** How many ended hand-offs are kept, the newest. */
 export const MAX_HANDOFF_HISTORY = 300
 
+/** Bot 临时目录默认最大体积配额（256 MiB）。 */
+export const DEFAULT_TEMP_MAX_BYTES = 256 * 1024 * 1024
+/** Bot 临时目录默认热文件保护窗口（10 分钟），避免淘汰正在写入的临时产物。 */
+export const DEFAULT_TEMP_HOT_PROTECT_MS = 10 * 60 * 1000
+
+/** Bot 临时目录清理的可选体积配额与热保护参数。 */
+export interface SweepTempOptions {
+  /** 允许保留的最大总字节数，默认 256 MiB。 */
+  maxBytes?: number
+  /** 近期活跃文件/目录保护窗口（毫秒），默认 10 分钟。 */
+  hotProtectMs?: number
+}
+
 const MAX_STORED_REQUESTS = 500
 /** How deep the workspace size walk goes, against runaway nesting or link loops. */
 const MAX_WORKSPACE_WALK_DEPTH = 32
+/** 工作区体积单次扫描允许检查的最大文件系统条目数（目录 + 文件），避免巨型目录拖垮 agent-host。 */
+export const MAX_WORKSPACE_WALK_ENTRIES = 10_000
+/** 工作区体积单次扫描的时间预算（毫秒），超时后提前收口返回已统计体积。 */
+export const MAX_WORKSPACE_WALK_MS = 200
+/** 单目录内并发执行 lstat 的批次上限，控制 libuv 线程池压力。 */
+const WORKSPACE_WALK_CONCURRENCY = 6
+/** 每处理固定数量条目后让出一次事件循环，避免长目录遍历饿死其他主机 RPC。 */
+const WORKSPACE_WALK_YIELD_EVERY = 128
+/** 工作区总字节内存缓存有效期（毫秒），过期前复用缓存避免切页反复全盘扫描。 */
+export const WORKSPACE_BYTES_CACHE_TTL_MS = 30_000
+
+/** 工作区体积扫描的可选安全限流与预算参数。 */
+export interface WorkspaceBytesScanOptions {
+  maxDepth?: number
+  maxEntries?: number
+  maxDurationMs?: number
+  concurrency?: number
+  yieldEvery?: number
+  /** 可注入时间源（毫秒），便于确定性单元测试。 */
+  now?: () => number
+}
+
+/** 工作区体积扫描结果。 */
+export interface WorkspaceBytesScanResult {
+  totalBytes: number
+  visitedEntries: number
+  truncated: boolean
+}
+
+/** Optional media grant/description hooks used by `readWorkspaceFile`. */
+export interface ReadWorkspaceFileOptions {
+  /** True when the caller is a paired remote device (describes media without granting on main). */
+  forDevice?: boolean
+  media?: (real: string, info: Stats) => Promise<MediaGrant | null>
+  describeMedia?: (real: string, info: Stats) => Promise<Omit<MediaFile, 'path'> | null>
+}
+
+/** BotStorage 可选运行时调优参数。 */
+export interface BotStorageOptions {
+  workspaceBytesCacheTtlMs?: number
+  workspaceScanOptions?: WorkspaceBytesScanOptions
+  now?: () => number
+}
 /** Leading bytes checked for a NUL to tell a binary file, as git does. */
 const WORKSPACE_BINARY_PROBE_BYTES = 8_000
 /** Extensions taken as binary without decoding the file. */
@@ -510,6 +623,177 @@ async function listWorkspaceDir(
   return entries.sort(compareWorkspaceEntries)
 }
 
+/** Bot inbox 文件名最大长度。 */
+const SPACE_FILE_NAME_MAX_CHARS = 200
+/** 视为已包含有效文件扩展名的格式（至少含 1 个 ASCII 字母，避免将版本号 `.2` 或尾随 `.` 误判为后缀）。 */
+const VALID_FILE_EXTENSION_RE = /^\.[a-z0-9]*[a-z][a-z0-9]{0,15}$/i
+/** 前导 BOM / XML 声明 / 注释 / DOCTYPE 之后以 `<svg` 开头的矢量图识别正则。 */
+const SVG_MAGIC_RE =
+  /^\uFEFF?\s*(?:<\?xml[^>]*\?>\s*)?(?:(?:<!--[\s\S]*?-->|<!DOCTYPE[^>[]*(?:\[[\s\S]*?\])?\s*>)\s*)*<svg[\s/>]/i
+/** PDF 文件头 `%PDF-` 允许出现在前 1 KiB 内。 */
+const PDF_MAGIC_PROBE_BYTES = 1024
+/** SVG 魔数检测读取的最大前缀字节数。 */
+const SVG_MAGIC_PROBE_BYTES = 4096
+
+/** 常见 MIME 类型对应的小写文件扩展名映射表。 */
+const SPACE_EXT_BY_MIME: Readonly<Record<string, string>> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/gif': '.gif',
+  'image/webp': '.webp',
+  'image/bmp': '.bmp',
+  'image/x-ms-bmp': '.bmp',
+  'image/svg+xml': '.svg',
+  'image/avif': '.avif',
+  'image/heic': '.heic',
+  'image/heif': '.heif',
+  'image/tiff': '.tiff',
+  'image/x-icon': '.ico',
+  'image/vnd.microsoft.icon': '.ico',
+  'audio/wav': '.wav',
+  'audio/x-wav': '.wav',
+  'audio/wave': '.wav',
+  'audio/mpeg': '.mp3',
+  'audio/mp3': '.mp3',
+  'audio/ogg': '.ogg',
+  'audio/flac': '.flac',
+  'audio/x-flac': '.flac',
+  'audio/mp4': '.m4a',
+  'audio/x-m4a': '.m4a',
+  'audio/m4a': '.m4a',
+  'audio/aac': '.aac',
+  'audio/webm': '.weba',
+  'video/mp4': '.mp4',
+  'video/quicktime': '.mov',
+  'video/webm': '.webm',
+  'video/x-matroska': '.mkv',
+  'application/pdf': '.pdf',
+  'application/zip': '.zip',
+  'application/x-zip-compressed': '.zip',
+  'application/gzip': '.gz',
+  'application/x-gzip': '.gz',
+  'application/json': '.json',
+  'text/plain': '.txt',
+  'text/markdown': '.md',
+  'text/x-markdown': '.md',
+  'text/csv': '.csv',
+  'text/html': '.html',
+  'application/xml': '.xml',
+  'text/xml': '.xml',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx',
+  'application/vnd.ms-excel': '.xls',
+}
+
+/** 规范化 MIME 类型（去除 `; charset=...` 等参数并转小写），通用二进制占位类型视为未知。 */
+function normalizeSpaceMimeType(mimeType: string | null | undefined): string | null {
+  if (typeof mimeType !== 'string') return null
+  const base = mimeType.split(';', 1)[0]?.trim().toLowerCase() ?? ''
+  if (!base || base === 'application/octet-stream') return null
+  return base
+}
+
+/** 按文件头魔数嗅探常见媒体与文档的小写扩展名，用于无 MIME 或通用二进制流兜底。 */
+export function sniffSpaceFileExtension(bytes: Uint8Array): string | null {
+  if (bytes.byteLength === 0) return null
+  const head = Buffer.from(bytes.buffer, bytes.byteOffset, Math.min(bytes.byteLength, 32))
+  const ascii = (start: number, end: number) =>
+    head.length >= end ? head.toString('latin1', start, end) : ''
+
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (head.length >= 8 && head[0] === 0x89 && ascii(1, 8) === 'PNG\r\n\x1a\n') return '.png'
+  // JPEG: FF D8 FF
+  if (head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return '.jpg'
+  // GIF: GIF87a / GIF89a
+  if (head.length >= 6 && (ascii(0, 6) === 'GIF87a' || ascii(0, 6) === 'GIF89a')) return '.gif'
+  // RIFF 容器：WebP / WAV
+  if (head.length >= 12 && ascii(0, 4) === 'RIFF') {
+    const format = ascii(8, 12)
+    if (format === 'WEBP') return '.webp'
+    if (format === 'WAVE') return '.wav'
+  }
+  // BMP：14 字节文件头 + 4 字节保留字全为 0，避免误判普通以 "BM" 开头的纯文本。
+  if (
+    head.length >= 14 &&
+    head[0] === 0x42 &&
+    head[1] === 0x4d &&
+    head[6] === 0 &&
+    head[7] === 0 &&
+    head[8] === 0 &&
+    head[9] === 0
+  ) {
+    return '.bmp'
+  }
+  // ICO: 00 00 01 00
+  if (
+    head.length >= 6 &&
+    head[0] === 0x00 &&
+    head[1] === 0x00 &&
+    head[2] === 0x01 &&
+    head[3] === 0x00
+  ) {
+    return '.ico'
+  }
+  // ISO BMFF 图片品牌：AVIF / HEIC
+  if (head.length >= 12 && ascii(4, 8) === 'ftyp') {
+    const brand = ascii(8, 12)
+    if (brand === 'avif' || brand === 'avis') return '.avif'
+    if (
+      brand === 'heic' ||
+      brand === 'heix' ||
+      brand === 'hevc' ||
+      brand === 'mif1' ||
+      brand === 'msf1'
+    ) {
+      return '.heic'
+    }
+  }
+  // OGG / FLAC
+  if (head.length >= 4 && ascii(0, 4) === 'OggS') return '.ogg'
+  if (head.length >= 4 && ascii(0, 4) === 'fLaC') return '.flac'
+  // MP3（ID3 标签或 MPEG Audio 帧同步头）与 ADTS AAC
+  if (head.length >= 4 && ascii(0, 3) === 'ID3') return '.mp3'
+  if (head.length >= 3 && head[0] === 0xff) {
+    if ((head[1]! & 0xf6) === 0xf0) return '.aac'
+    const isMpegAudio =
+      (head[1]! & 0xe0) === 0xe0 &&
+      ((head[1]! >> 3) & 3) !== 1 &&
+      ((head[1]! >> 1) & 3) !== 0 &&
+      head[2]! >> 4 !== 15
+    if (isMpegAudio) return '.mp3'
+  }
+  // PDF：允许前导字节，在前 1 KiB 中查找 `%PDF-` 标记。
+  const pdfProbe = Buffer.from(
+    bytes.buffer,
+    bytes.byteOffset,
+    Math.min(bytes.byteLength, PDF_MAGIC_PROBE_BYTES),
+  )
+  if (pdfProbe.includes('%PDF-', 0, 'latin1')) return '.pdf'
+  // SVG：排除含 NUL 的二进制内容后按 UTF-8 检查根 `<svg` 标记。
+  const svgProbe = Buffer.from(
+    bytes.buffer,
+    bytes.byteOffset,
+    Math.min(bytes.byteLength, SVG_MAGIC_PROBE_BYTES),
+  )
+  if (!svgProbe.includes(0) && SVG_MAGIC_RE.test(svgProbe.toString('utf8'))) return '.svg'
+  return null
+}
+
+/** 优先按显式 MIME 类型、其次按内容魔数推断应补齐的小写文件扩展名。 */
+function inferSpaceFileExtension(
+  mimeType: string | null | undefined,
+  bytes: Uint8Array,
+): string | null {
+  const normalizedMime = normalizeSpaceMimeType(mimeType)
+  if (normalizedMime) {
+    const mapped = SPACE_EXT_BY_MIME[normalizedMime]
+    if (mapped) return mapped
+  }
+  return sniffSpaceFileExtension(bytes)
+}
+
 /** A dropped file's name as the inbox keeps it: its base name, without separators or controls. */
 function spaceFileName(name: string): string {
   const base = name.split(/[\\/]/).pop() ?? ''
@@ -517,11 +801,35 @@ function spaceFileName(name: string): string {
     // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u001f\u007f:*?"<>|]/g, '_')
     .trim()
-    .slice(0, 200)
+    .slice(0, SPACE_FILE_NAME_MAX_CHARS)
   if (!clean || clean === '.' || clean === '..' || clean.startsWith('.')) {
     throw invalidParams('Invalid file name')
   }
   return clean
+}
+
+/**
+ * 归一化存入 Bot inbox 的文件名：
+ * - 先执行原有路径剥离、控制字符清洗与非法名拦截；
+ * - 若文件名已有有效扩展名，保持原样不重复追加；
+ * - 若缺少扩展名，依据 `mimeType` 或文件头魔数补齐小写扩展名，并保证总长度不超上限。
+ */
+export function resolveSpaceFileName(
+  name: string,
+  bytes: Uint8Array,
+  mimeType?: string | null,
+): string {
+  const clean = spaceFileName(name)
+  if (VALID_FILE_EXTENSION_RE.test(path.extname(clean))) return clean
+  const inferred = inferSpaceFileExtension(mimeType, bytes)
+  if (!inferred) return clean
+  const trimmedStem = clean.replace(/\.+$/, '').trim()
+  const maxStemChars = Math.max(1, SPACE_FILE_NAME_MAX_CHARS - inferred.length)
+  const stem = trimmedStem.slice(0, maxStemChars).trim()
+  if (!stem || stem === '.' || stem === '..' || stem.startsWith('.')) {
+    throw invalidParams('Invalid file name')
+  }
+  return `${stem}${inferred}`
 }
 
 function spaceEntry(name: string, size: number, mtimeMs: number): BotWorkspaceEntry {
@@ -542,31 +850,176 @@ function compareWorkspaceEntries(a: BotWorkspaceEntry, b: BotWorkspaceEntry): nu
   )
 }
 
-/** Total bytes of the workspace's regular files; links are not followed. */
-async function sumWorkspaceBytes(dir: string, depth = 0): Promise<number> {
-  if (depth > MAX_WORKSPACE_WALK_DEPTH) return 0
+/**
+ * 统计工作区普通文件总字节数（BFS + 受限并发 lstat + 事件循环让出 + 条目/时间预算保护）；
+ * 绝不跟随任何符号链接。
+ */
+export async function scanWorkspaceBytes(
+  dir: string,
+  options?: WorkspaceBytesScanOptions,
+): Promise<WorkspaceBytesScanResult> {
+  const maxDepth = Math.max(0, options?.maxDepth ?? MAX_WORKSPACE_WALK_DEPTH)
+  const maxEntries = Math.max(0, options?.maxEntries ?? MAX_WORKSPACE_WALK_ENTRIES)
+  const maxDurationMs = Math.max(0, options?.maxDurationMs ?? MAX_WORKSPACE_WALK_MS)
+  const concurrency = Math.max(1, options?.concurrency ?? WORKSPACE_WALK_CONCURRENCY)
+  const yieldEvery = Math.max(1, options?.yieldEvery ?? WORKSPACE_WALK_YIELD_EVERY)
+  const now = options?.now ?? (() => Date.now())
+  const startedAt = now()
+  const isTimedOut = () => now() - startedAt >= maxDurationMs
+  const yieldEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve))
+
+  let totalBytes = 0
+  let visitedEntries = 0
+  let truncated = false
+  let opsSinceYield = 0
+  const queue: { dir: string; depth: number }[] = [{ dir, depth: 0 }]
+  let head = 0
+
+  while (head < queue.length) {
+    if (visitedEntries >= maxEntries || isTimedOut()) {
+      truncated = true
+      break
+    }
+    const current = queue[head++]!
+    let entries
+    try {
+      entries = await readdir(current.dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+
+    const files: string[] = []
+    let nonFileOps = 0
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue
+      if (visitedEntries >= maxEntries || isTimedOut()) {
+        truncated = true
+        break
+      }
+      visitedEntries++
+      const full = path.join(current.dir, entry.name)
+      if (entry.isDirectory()) {
+        nonFileOps++
+        if (current.depth < maxDepth) {
+          queue.push({ dir: full, depth: current.depth + 1 })
+        }
+      } else if (entry.isFile()) {
+        files.push(full)
+      }
+    }
+
+    for (let i = 0; i < files.length; i += concurrency) {
+      if (isTimedOut()) {
+        truncated = true
+        break
+      }
+      const batch = files.slice(i, i + concurrency)
+      const sizes = await Promise.all(
+        batch.map(async (filePath) => {
+          try {
+            const info = await lstat(filePath)
+            return info.isFile() ? info.size : 0
+          } catch {
+            // 扫描期间文件可能被并发删除或不可读，安全忽略。
+            return 0
+          }
+        }),
+      )
+      for (const size of sizes) totalBytes += size
+      opsSinceYield += batch.length
+      if (opsSinceYield >= yieldEvery) {
+        opsSinceYield = 0
+        await yieldEventLoop()
+      }
+    }
+
+    if (truncated) break
+    opsSinceYield += nonFileOps
+    if (opsSinceYield >= yieldEvery) {
+      opsSinceYield = 0
+      await yieldEventLoop()
+    }
+  }
+
+  return { totalBytes, visitedEntries, truncated }
+}
+
+/** 采集工作区根目录及三块顶层空间目录的轻量 stat 指纹，用于低开销探测外部增删变更。 */
+async function workspaceTopLevelFingerprint(rootReal: string): Promise<string> {
+  const targets = [
+    rootReal,
+    path.join(rootReal, BOT_SPACE_FOLDERS.notes),
+    path.join(rootReal, BOT_SPACE_FOLDERS.inbox),
+    path.join(rootReal, BOT_SPACE_FOLDERS.temp),
+  ]
+  const stats = await Promise.all(
+    targets.map(async (target) => {
+      try {
+        const info = await stat(target, { bigint: true })
+        return `${info.ino}:${info.mtimeNs}:${info.ctimeNs}:${info.size}`
+      } catch {
+        return 'missing'
+      }
+    }),
+  )
+  return stats.join('|')
+}
+
+/** 临时目录中单个顶层条目的扫描快照，用于配额统计与 LRU 淘汰。 */
+interface TempEntryStats {
+  name: string
+  fullPath: string
+  isSymbolicLink: boolean
+  bytes: number
+  /** 条目有效活跃时间：普通文件/软链接取自身 mtime，目录取目录及内部所有子项的最新 mtime。 */
+  effectiveMtimeMs: number
+}
+
+/** 递归统计临时子目录的真实普通文件字节数与最新活跃时间；绝不跟随任何符号链接。 */
+async function inspectTempDir(
+  dir: string,
+  dirMtimeMs: number,
+  depth = 0,
+): Promise<{ bytes: number; latestMtimeMs: number }> {
+  let bytes = 0
+  let latestMtimeMs = dirMtimeMs
+  if (depth > MAX_WORKSPACE_WALK_DEPTH) return { bytes, latestMtimeMs }
   let entries
   try {
     entries = await readdir(dir, { withFileTypes: true })
   } catch {
-    return 0
+    return { bytes, latestMtimeMs }
   }
-  let total = 0
   for (const entry of entries) {
-    if (entry.isSymbolicLink()) continue
     const full = path.join(dir, entry.name)
-    if (entry.isDirectory()) {
-      total += await sumWorkspaceBytes(full, depth + 1)
-    } else if (entry.isFile()) {
-      try {
-        const info = await lstat(full)
-        if (info.isFile()) total += info.size
-      } catch {
-        // Deleted meanwhile.
-      }
+    const info = await lstat(full).catch(() => null)
+    if (!info) continue
+    // 绝不跟随符号链接计算外部目标大小或进入外部目录。
+    if (info.isSymbolicLink()) continue
+    if (info.mtimeMs > latestMtimeMs) latestMtimeMs = info.mtimeMs
+    if (info.isDirectory()) {
+      const sub = await inspectTempDir(full, info.mtimeMs, depth + 1)
+      bytes += sub.bytes
+      if (sub.latestMtimeMs > latestMtimeMs) latestMtimeMs = sub.latestMtimeMs
+    } else if (info.isFile()) {
+      bytes += info.size
     }
   }
-  return total
+  return { bytes, latestMtimeMs }
+}
+
+/** 安全移除单个临时条目：软链接仅删除链接本身，并发被删或权限异常时安全降级不抛错。 */
+async function removeTempEntry(
+  fullPath: string,
+  isSymbolicLink: boolean,
+): Promise<'removed' | 'missing' | 'failed'> {
+  try {
+    await rm(fullPath, { recursive: !isSymbolicLink, force: true })
+    return 'removed'
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing'
+    return 'failed'
+  }
 }
 
 /** A folder's direct children, links that leave the workspace not counted. */
@@ -659,7 +1112,17 @@ function parseBotJson(raw: unknown): Bot | null {
   const grants = safeGrants(
     Array.isArray(o.grants) ? normalizeBotGrants(o.grants) : legacyGrants(o),
   )
-  const limits = isBotLimits(o.limits) ? o.limits : normalizeBotLimits(DEFAULT_BOT_LIMITS)
+  // 旧版未标记 limitsVersion: 2 的 bot.json 采用当时强制默认上限，升级后统一迁移为无限制。
+  const limits =
+    o.limitsVersion === BOT_LIMITS_VERSION
+      ? isBotLimits(o.limits)
+        ? o.limits
+        : normalizeBotLimits(
+            typeof o.limits === 'object' && o.limits !== null && !Array.isArray(o.limits)
+              ? (o.limits as Partial<Bot['limits']>)
+              : undefined,
+          )
+      : normalizeBotLimits(DEFAULT_BOT_LIMITS)
   const channels = normalizeBotChannels(o.channels)
   const webhooks = normalizeBotWebhooks(o.webhooks)
   const createdAt =
@@ -721,8 +1184,10 @@ const LEGACY_BOT_KEYS = [
 ] as const
 
 /** A Bot as written to bot.json, without the fields grants replaced, its main chat in step. */
-function storedBot(bot: Bot): Bot {
-  const copy = { ...bot } as Bot & Partial<Record<(typeof LEGACY_BOT_KEYS)[number], unknown>>
+function storedBot(bot: Bot): Bot & { limitsVersion: number } {
+  const copy = { ...bot, limitsVersion: BOT_LIMITS_VERSION } as Bot & {
+    limitsVersion: number
+  } & Partial<Record<(typeof LEGACY_BOT_KEYS)[number], unknown>>
   for (const key of LEGACY_BOT_KEYS) delete copy[key]
   const chats = botChats(bot)
   const def = botDefaultChat({ ...bot, chats })
@@ -796,6 +1261,11 @@ function parseRequest(raw: unknown): BotRequest | null {
       ? { serviceTier: o.serviceTier }
       : {}),
     worktree: o.worktree === true,
+    ...(Array.isArray(o.repositories) &&
+    o.repositories.length > 0 &&
+    o.repositories.every((item) => typeof item === 'string' && item.trim() !== '')
+      ? { repositories: o.repositories.map((item) => item.trim()) }
+      : {}),
     branch: typeof o.branch === 'string' ? o.branch : null,
     sessionId: typeof o.sessionId === 'string' ? o.sessionId : null,
     status: o.status as BotRequest['status'],
@@ -1018,27 +1488,164 @@ function parseHandoffView(raw: unknown): BotHandoffView | null {
   }
 }
 
+/** 工作区总字节内存缓存项。 */
+interface WorkspaceBytesCacheEntry {
+  rootReal: string
+  fingerprint: string
+  totalBytes: number
+  updatedAt: number
+  truncated: boolean
+}
+
+/** 进行中的工作区体积扫描去重记录。 */
+interface WorkspaceBytesInFlightEntry {
+  rootReal: string
+  fingerprint: string
+  generation: number
+  promise: Promise<number>
+}
+
 /** File-backed storage for Bot configs, ROLE.md files, avatars, and dispatch ledger. */
 export class BotStorage {
   readonly botsRoot: string
   readonly requestsFile: string
   readonly handoffsFile: string
   readonly runtimeFile: string
+  private readonly workspaceBytesCacheTtlMs: number
+  private readonly workspaceScanOptions?: WorkspaceBytesScanOptions
+  private readonly now: () => number
+  private readonly workspaceBytesCache = new Map<string, WorkspaceBytesCacheEntry>()
+  private readonly workspaceBytesInFlight = new Map<string, WorkspaceBytesInFlightEntry>()
+  private readonly workspaceBytesGeneration = new Map<string, number>()
 
   constructor(
     userDataPath: string,
     private readonly log: LogFn,
+    options?: BotStorageOptions,
   ) {
     this.botsRoot = path.join(userDataPath, 'bots')
     this.requestsFile = path.join(userDataPath, 'state', 'bots-requests.json')
     this.handoffsFile = path.join(userDataPath, 'state', 'bots-handoffs.json')
     this.runtimeFile = path.join(userDataPath, 'state', 'bots-runtime.json')
+    this.workspaceBytesCacheTtlMs = Math.max(
+      0,
+      options?.workspaceBytesCacheTtlMs ?? WORKSPACE_BYTES_CACHE_TTL_MS,
+    )
+    this.workspaceScanOptions = options?.workspaceScanOptions
+    this.now = options?.now ?? (() => Date.now())
+  }
+
+  /** 失效指定 Bot 的工作区体积缓存并单调递增代际，防止在途旧扫描结果回写污染缓存。 */
+  invalidateWorkspaceBytesCache(botId: string): void {
+    this.workspaceBytesCache.delete(botId)
+    this.workspaceBytesInFlight.delete(botId)
+    this.workspaceBytesGeneration.set(botId, (this.workspaceBytesGeneration.get(botId) ?? 0) + 1)
+  }
+
+  /** 读取工作区总字节数：命中未过期缓存直接返回，否则合并并发扫描并在安全预算内刷新缓存。 */
+  private async readWorkspaceBytes(botId: string, rootReal: string): Promise<number> {
+    const now = this.now()
+    const fingerprint = await workspaceTopLevelFingerprint(rootReal)
+    const cached = this.workspaceBytesCache.get(botId)
+    if (
+      cached &&
+      cached.rootReal === rootReal &&
+      cached.fingerprint === fingerprint &&
+      now - cached.updatedAt < this.workspaceBytesCacheTtlMs
+    ) {
+      return cached.totalBytes
+    }
+
+    const existing = this.workspaceBytesInFlight.get(botId)
+    if (existing && existing.rootReal === rootReal && existing.fingerprint === fingerprint) {
+      return existing.promise
+    }
+
+    const generation = this.workspaceBytesGeneration.get(botId) ?? 0
+    const promise = scanWorkspaceBytes(rootReal, {
+      ...this.workspaceScanOptions,
+      now: this.workspaceScanOptions?.now ?? this.now,
+    })
+      .then((result) => {
+        if ((this.workspaceBytesGeneration.get(botId) ?? 0) === generation) {
+          this.workspaceBytesCache.set(botId, {
+            rootReal,
+            fingerprint,
+            totalBytes: result.totalBytes,
+            updatedAt: this.now(),
+            truncated: result.truncated,
+          })
+        }
+        return result.totalBytes
+      })
+      .finally(() => {
+        const active = this.workspaceBytesInFlight.get(botId)
+        if (active?.promise === promise) {
+          this.workspaceBytesInFlight.delete(botId)
+        }
+      })
+
+    this.workspaceBytesInFlight.set(botId, { rootReal, fingerprint, generation, promise })
+    return promise
   }
 
   /** Directory holding a single Bot's files. */
   botDir(botId: string): string {
     if (!BOT_ID_RE.test(botId)) throw new Error(`Invalid botId: ${botId}`)
     return path.join(this.botsRoot, botId)
+  }
+
+  /** Bot 角色文档 ROLE.md 的磁盘绝对路径。 */
+  roleFilePath(botId: string): string {
+    return path.join(this.botDir(botId), 'ROLE.md')
+  }
+
+  /** 读取 ROLE.md 的磁盘 stat 元数据指纹；文件不存在时返回 exists=false。 */
+  async statRole(botId: string): Promise<BotRoleStat> {
+    try {
+      const info = await stat(this.roleFilePath(botId), { bigint: true })
+      return {
+        exists: true,
+        mtimeMs: Number(info.mtimeNs) / 1_000_000,
+        mtimeNs: info.mtimeNs,
+        ctimeNs: info.ctimeNs,
+        size: info.size,
+        ino: info.ino,
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { ...MISSING_ROLE_STAT }
+      throw error
+    }
+  }
+
+  /** 从磁盘读取 ROLE.md 最新内容、stat 指纹与 SHA-256 哈希快照。 */
+  async readRole(botId: string): Promise<BotRoleSnapshot> {
+    // 先 stat 再 readFile：即便期间发生并发修改，旧 stat 也只会触发下次重读，绝不会漏检新内容。
+    const fileStat = await this.statRole(botId)
+    const checkedAt = Date.now()
+    if (!fileStat.exists) {
+      return {
+        ...MISSING_ROLE_STAT,
+        markdown: '',
+        hash: hashRoleMarkdown(''),
+        checkedAt,
+      }
+    }
+    const rawText = await readText(this.roleFilePath(botId))
+    if (rawText === null) {
+      return {
+        ...MISSING_ROLE_STAT,
+        markdown: '',
+        hash: hashRoleMarkdown(''),
+        checkedAt,
+      }
+    }
+    return {
+      ...fileStat,
+      markdown: rawText.slice(0, BOT_ROLE_CHARS),
+      hash: hashRoleMarkdown(rawText),
+      checkedAt,
+    }
   }
 
   /** Physically isolated empty workspace directory for the Bot's main conversation. */
@@ -1124,7 +1731,7 @@ export class BotStorage {
       part(BOT_SPACE_FOLDERS.notes),
       part(BOT_SPACE_FOLDERS.inbox),
       part(BOT_SPACE_FOLDERS.temp),
-      sumWorkspaceBytes(rootReal),
+      this.readWorkspaceBytes(botId, rootReal),
     ])
     const loose = root.filter((entry) => !folders.has(entry.name) && !entry.name.startsWith('.'))
     return {
@@ -1146,8 +1753,9 @@ export class BotStorage {
     name: string,
     bytes: Uint8Array,
     platform: Platform,
+    mimeType?: string | null,
   ): Promise<BotWorkspaceEntry> {
-    const clean = spaceFileName(name)
+    const clean = resolveSpaceFileName(name, bytes, mimeType)
     if (bytes.byteLength > BOT_SPACE_ADD_MAX_BYTES) {
       throw invalidParams('File is too large for the Bot space')
     }
@@ -1174,28 +1782,102 @@ export class BotStorage {
         if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue
         throw error
       }
+      this.invalidateWorkspaceBytesCache(botId)
       return spaceEntry(candidate, bytes.byteLength, Date.now())
     }
     throw new Error('Too many files of the same name in the Bot space')
   }
 
-  /** Removes what lay in the temporary part longer than `keepMs`; returns how many went. */
-  async sweepTemp(botId: string, now: number, keepMs: number, platform: Platform): Promise<number> {
+  /**
+   * 清理 Bot 临时目录（workspace/tmp）：
+   * 1. 先按 `keepMs` 移除已过期顶层条目；
+   * 2. 若剩余总字节数超过 `maxBytes`（默认 256 MiB），跳过热保护窗口内的条目并按有效 mtime 从旧到新 LRU 淘汰。
+   * 返回本次实际移除的顶层条目数量。
+   */
+  async sweepTemp(
+    botId: string,
+    now: number,
+    keepMs: number,
+    platform: Platform,
+    options?: SweepTempOptions,
+  ): Promise<number> {
     const rootReal = await realpath(await this.ensureWorkspace(botId))
     const tempPath = path.join(rootReal, BOT_SPACE_FOLDERS.temp)
     const tempInfo = await lstat(tempPath).catch(() => null)
-    // Never follow a part replaced by a link: what it points at is not the Bot's.
+    // 绝不跟随被替换为符号链接的 tmp 目录，防止越界删除外部数据。
     if (!tempInfo || tempInfo.isSymbolicLink() || !tempInfo.isDirectory()) return 0
     const tempReal = await realpath(tempPath)
     if (!withinWorkspaceRoot(tempReal, rootReal, platform)) return 0
+
+    const maxBytes =
+      options?.maxBytes === undefined || Number.isNaN(options.maxBytes)
+        ? DEFAULT_TEMP_MAX_BYTES
+        : Math.max(0, options.maxBytes)
+    const hotProtectMs =
+      options?.hotProtectMs === undefined || !Number.isFinite(options.hotProtectMs)
+        ? DEFAULT_TEMP_HOT_PROTECT_MS
+        : Math.max(0, options.hotProtectMs)
+
+    const items = await readdir(tempReal, { withFileTypes: true }).catch(() => [])
     let removed = 0
-    for (const item of await readdir(tempReal, { withFileTypes: true })) {
-      const full = path.join(tempReal, item.name)
-      const info = await lstat(full).catch(() => null)
-      if (!info || now - info.mtimeMs < keepMs) continue
-      await rm(full, { recursive: !info.isSymbolicLink(), force: true }).catch(() => {})
-      removed++
+    let totalBytes = 0
+    const remaining: TempEntryStats[] = []
+
+    // 阶段 1：保留原有按 keepMs 清理过期条目的行为，并统计剩余条目的体积与有效活跃时间。
+    for (const item of items) {
+      const fullPath = path.join(tempReal, item.name)
+      const info = await lstat(fullPath).catch(() => null)
+      if (!info) continue
+      const isSymbolicLink = info.isSymbolicLink()
+      if (now - info.mtimeMs >= keepMs) {
+        const outcome = await removeTempEntry(fullPath, isSymbolicLink)
+        if (outcome === 'removed') removed++
+        continue
+      }
+
+      let bytes = 0
+      let effectiveMtimeMs = info.mtimeMs
+      if (!isSymbolicLink) {
+        if (info.isDirectory()) {
+          const stats = await inspectTempDir(fullPath, info.mtimeMs)
+          bytes = stats.bytes
+          effectiveMtimeMs = stats.latestMtimeMs
+        } else if (info.isFile()) {
+          bytes = info.size
+        }
+      }
+      totalBytes += bytes
+      remaining.push({
+        name: item.name,
+        fullPath,
+        isSymbolicLink,
+        bytes,
+        effectiveMtimeMs,
+      })
     }
+
+    // 阶段 2：剩余体积超配额时，仅对非热条目按有效活跃时间从旧到新执行 LRU 淘汰。
+    if (totalBytes > maxBytes) {
+      const candidates = remaining
+        .filter((entry) => now - entry.effectiveMtimeMs >= hotProtectMs)
+        .sort(
+          (a, b) =>
+            a.effectiveMtimeMs - b.effectiveMtimeMs ||
+            (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+        )
+      for (const entry of candidates) {
+        if (totalBytes <= maxBytes) break
+        const outcome = await removeTempEntry(entry.fullPath, entry.isSymbolicLink)
+        if (outcome === 'removed') {
+          removed++
+          totalBytes -= entry.bytes
+        } else if (outcome === 'missing') {
+          totalBytes -= entry.bytes
+        }
+      }
+    }
+
+    if (removed > 0) this.invalidateWorkspaceBytesCache(botId)
     return removed
   }
 
@@ -1250,7 +1932,7 @@ export class BotStorage {
     }
     const [entries, totalBytes] = await Promise.all([
       listWorkspaceDir(targetReal, relPosix, rootReal, platform),
-      sumWorkspaceBytes(rootReal),
+      this.readWorkspaceBytes(botId, rootReal),
     ])
     return {
       botId,
@@ -1261,13 +1943,17 @@ export class BotStorage {
     }
   }
 
-  /** Reads one text file of the workspace, up to 512 KB; binary files are only reported. */
+  /**
+   * Reads one file of the workspace for preview: returns a media/document grant (or descriptor for
+   * a paired device) when recognized, reports binary files, or decodes up to 512 KB of UTF-8 text.
+   */
   async readWorkspaceFile(
     botId: string,
     relPath: string,
     platform: Platform,
-  ): Promise<BotWorkspaceFileContent> {
-    const { targetReal, relPosix } = await this.resolveExistingWorkspaceTarget(
+    options?: ReadWorkspaceFileOptions,
+  ): Promise<BotWorkspaceFileContent | DeviceBotWorkspaceFileContent> {
+    const { rootReal, targetReal, relPosix } = await this.resolveExistingWorkspaceTarget(
       botId,
       relPath,
       platform,
@@ -1276,9 +1962,44 @@ export class BotStorage {
     const info = await stat(targetReal)
     if (!info.isFile()) throw invalidParams('Workspace path is not a file')
 
+    if (options?.forDevice && options.describeMedia) {
+      const mediaFile = await options.describeMedia(targetReal, info)
+      if (mediaFile) {
+        return {
+          path: relPosix,
+          content: '',
+          truncated: false,
+          size: info.size,
+          binary: true,
+          workspacePath: rootReal,
+          mediaFile,
+        }
+      }
+    } else if (!options?.forDevice && options?.media) {
+      const media = await options.media(targetReal, info)
+      if (media) {
+        return {
+          path: relPosix,
+          content: '',
+          truncated: false,
+          size: info.size,
+          binary: true,
+          workspacePath: rootReal,
+          media,
+        }
+      }
+    }
+
     const ext = path.extname(targetReal).toLowerCase()
     if (BINARY_EXTENSIONS.has(ext)) {
-      return { path: relPosix, content: '', truncated: false, size: info.size, binary: true }
+      return {
+        path: relPosix,
+        content: '',
+        truncated: false,
+        size: info.size,
+        binary: true,
+        workspacePath: rootReal,
+      }
     }
 
     const handle = await open(targetReal, 'r')
@@ -1300,14 +2021,28 @@ export class BotStorage {
       const probeLen = Math.min(sample.length, WORKSPACE_BINARY_PROBE_BYTES)
       for (let i = 0; i < probeLen; i++) {
         if (sample[i] === 0) {
-          return { path: relPosix, content: '', truncated: false, size: info.size, binary: true }
+          return {
+            path: relPosix,
+            content: '',
+            truncated: false,
+            size: info.size,
+            binary: true,
+            workspacePath: rootReal,
+          }
         }
       }
       const truncated =
         totalRead > BOT_WORKSPACE_READ_MAX_BYTES || info.size > BOT_WORKSPACE_READ_MAX_BYTES
       const slice = truncated ? sample.subarray(0, BOT_WORKSPACE_READ_MAX_BYTES) : sample
       const content = new TextDecoder('utf-8', { fatal: false }).decode(slice)
-      return { path: relPosix, content, truncated, size: info.size, binary: false }
+      return {
+        path: relPosix,
+        content,
+        truncated,
+        size: info.size,
+        binary: false,
+        workspacePath: rootReal,
+      }
     } finally {
       await handle.close()
     }
@@ -1334,6 +2069,7 @@ export class BotStorage {
         await rm(full, { recursive: !item.isSymbolicLink(), force: true })
         removed++
       }
+      if (removed > 0) this.invalidateWorkspaceBytesCache(botId)
       return { removed }
     }
 
@@ -1366,6 +2102,7 @@ export class BotStorage {
     }
     if (linkInfo.isSymbolicLink()) {
       await rm(safeTarget, { force: true })
+      this.invalidateWorkspaceBytesCache(botId)
       return { removed: 1 }
     }
     const targetReal = await realpath(safeTarget)
@@ -1373,6 +2110,7 @@ export class BotStorage {
       throw invalidParams('Path escapes Bot workspace via symlink')
     }
     await rm(targetReal, { recursive: true, force: true })
+    this.invalidateWorkspaceBytesCache(botId)
     return { removed: 1 }
   }
 
@@ -1409,13 +2147,17 @@ export class BotStorage {
           this.log('warn', `Skipping malformed bot config in ${entry}`)
           continue
         }
-        const roleText = (await readText(path.join(dir, 'ROLE.md'))) ?? ''
+        const roleSnapshot = await this.readRole(entry)
         result.push({
           bot: parsed,
-          roleMarkdown: roleText.slice(0, BOT_ROLE_CHARS),
+          roleMarkdown: roleSnapshot.markdown,
+          roleSnapshot,
           ...(Array.isArray((raw as { chats?: unknown }).chats)
             ? {}
             : { legacyTopics: true as const }),
+          ...((raw as { limitsVersion?: unknown }).limitsVersion === BOT_LIMITS_VERSION
+            ? {}
+            : { legacyLimits: true as const }),
         })
       } catch (error) {
         this.log('warn', `Could not read bot ${entry}: ${(error as Error).message}`)
@@ -1424,19 +2166,52 @@ export class BotStorage {
     return result.sort((a, b) => a.bot.createdAt - b.bot.createdAt)
   }
 
-  /** Atomically writes bot.json and ROLE.md and ensures the isolated workspace exists. */
-  async saveBot(bot: Bot, roleMarkdown: string): Promise<void> {
+  /** 仅原子写入 bot.json 并确保隔离工作区存在，绝不重写或触碰 ROLE.md。 */
+  async saveBotConfig(bot: Bot): Promise<void> {
     const dir = this.botDir(bot.id)
     await mkdir(this.workspaceDir(bot.id), { recursive: true })
     await writeFileAtomic(
       path.join(dir, 'bot.json'),
       `${JSON.stringify(storedBot(bot), null, 2)}\n`,
     )
-    await writeFileAtomic(path.join(dir, 'ROLE.md'), roleMarkdown)
+  }
+
+  /**
+   * 原子写入 ROLE.md 并返回最新磁盘快照；当提供 expectedHash 时先校验磁盘真实内容哈希，
+   * 若与预期不符则拒绝覆盖、记警告并抛出 BotRoleConflictError。
+   */
+  async saveRole(
+    botId: string,
+    roleMarkdown: string,
+    options?: { expectedHash?: string },
+  ): Promise<BotRoleSnapshot> {
+    const dir = this.botDir(botId)
+    await mkdir(dir, { recursive: true })
+    const normalized = roleMarkdown.slice(0, BOT_ROLE_CHARS)
+    if (options?.expectedHash !== undefined) {
+      const disk = await this.readRole(botId)
+      if (disk.hash !== options.expectedHash) {
+        this.log(
+          'warn',
+          `Refused to overwrite externally modified ROLE.md for Bot ${botId} ` +
+            `(expected=${options.expectedHash.slice(0, 12)}, disk=${disk.hash.slice(0, 12)})`,
+        )
+        throw new BotRoleConflictError(botId, options.expectedHash, disk)
+      }
+    }
+    await writeFileAtomic(this.roleFilePath(botId), normalized)
+    const fileStat = await this.statRole(botId)
+    return {
+      ...fileStat,
+      markdown: normalized,
+      hash: hashRoleMarkdown(normalized),
+      checkedAt: Date.now(),
+    }
   }
 
   /** Removes a Bot's directory on disk (session retention is handled by BotManager). */
   async deleteBotDir(botId: string): Promise<void> {
+    this.invalidateWorkspaceBytesCache(botId)
     await rm(this.botDir(botId), { recursive: true, force: true })
   }
 

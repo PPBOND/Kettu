@@ -2,6 +2,7 @@
 // the host's key and the settings, starts the hosts and stops them in order. It alone writes the
 // settings, so a change from the CLI comes through the control socket and applies at once.
 
+import { OWN_RELAY_SYNC_BACKEND_ID, type ConfigSyncBackendOption } from '@shared/config-sync'
 import { bundleForDevice, ReportShelf } from '@shared/log/report-bundle'
 import { chmod, readdir, rm } from 'node:fs/promises'
 import os from 'node:os'
@@ -24,6 +25,8 @@ import {
 import type { DiagnosticsStatus } from '@shared/remote/host-admin'
 import { matchLocale, resolveLocale } from '@shared/locale'
 import type { MarketAccount } from '@shared/market-publish'
+import { parsePluginSyncBackendId } from '@shared/plugin-sync'
+import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import { addressKey, MAX_OWN_ADDRESSES, parsePort } from '@shared/remote/address'
 import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
 import { RELAY_TOKENS_FEATURE, RELAY_URL, RELAY_URL_ENV, relayUrlFrom } from '@shared/remote/relay'
@@ -33,9 +36,10 @@ import {
   type OwnRelayCheck,
   type OwnRelayInput,
 } from '@shared/remote/own-relay'
+import { BUILTIN_THEME_ID } from '@shared/themes'
 import { useOwnRelay } from '../main/own-relay'
 import { loadAccessKey, saveAccessKey } from '../main/remote-identity'
-import { checkRelayHere } from '../remote-host/relay-net'
+import { checkRelayHere, createPinnedRelayFetch } from '../remote-host/relay-net'
 import type { HostAdmin } from '../main/host-admin'
 import { Account, NotSignedIn } from '../main/account'
 import { accountBaseUrl, AccountApi, clientInfo, DAEMON_CLIENT } from '../main/account/service'
@@ -44,9 +48,19 @@ import { MarketUnauthorized, runMarketCall } from '../main/market-api'
 import { locale as currentLocale, setLocale, t } from '../main/i18n'
 import { createLogger } from '../main/log'
 import { MarketKeys, marketKeysFile } from '../main/market-keys'
+import {
+  ensureProtocolBridge,
+  registerProtocolBridge,
+} from '../main/native-plugins/protocol-bridge'
 import { SshAuditLog, sshAuditFile } from '../main/ssh-audit'
 import { SshSecretsStore, sshSecretsFile } from '../main/ssh-secrets'
 import { SshVault, sshVaultFile } from '../main/ssh-vault'
+import { KettuCloudSyncBackend } from '../main/sync/cloud-backend'
+import { DesktopLocalSyncAdapter } from '../main/sync/local-adapter'
+import { PluginSyncStorageBackend } from '../main/sync/plugin-backend'
+import { ConfigSyncService, resolveOwnRelaySyncConfig } from '../main/sync/service'
+import { ThemeCatalog } from '../main/theme-catalog'
+import { readPluginThemes, readThemeFolder, readThemeSources, ThemeStore } from '../main/themes'
 import { installDiscoveredMcp } from '../main/mcp-install'
 import { watchClockJump } from '../main/clock-jump'
 import { RelayFeatures, RelayToken, readRelayFeatures } from '../main/relay-token'
@@ -65,10 +79,13 @@ import {
   type ControlConnection,
   type ControlHandlers,
   type ControlServer,
+  type DaemonBusyWorkReport,
   type DaemonStatus,
   type DirectReport,
   type TerminalReport,
+  type WebAdminReport,
 } from './control'
+import { detectServiceCgroupProcesses, mergeBusyTerminals } from './cgroup-processes'
 import { isUnavailable, type HostTimings } from './forked-host'
 import { Hosts } from './hosts'
 import { takeDebugRun } from './debug'
@@ -83,10 +100,12 @@ import {
   prepareDataFolder,
 } from './key'
 import { proxiedFetch } from './proxy'
+import { createDaemonNativePlugins, type DaemonNativePlugins } from './native-plugins'
 import { keyPath } from './paths'
 import { clearReports, daemonReport, reportsFolder, submitBundle } from './problem-report'
 import { DaemonUpdater } from './remote-updater'
 import { readSshPort, writeSshPort } from './ssh-port'
+import { createStorageCleanupService } from '../main/storage-cleanup'
 
 const log = createLogger('daemon')
 
@@ -95,6 +114,27 @@ export const SERVICE_ENV = 'KETTU_DAEMON_SERVICE'
 
 /** Names the direct connections' port at every start, in place of the one picked on the first. */
 export const DIRECT_PORT_ENV = 'KETTU_DIRECT_PORT'
+
+/** Opts in to letting paired web clients manage relays, discovery, and device pairing at start. */
+export const WEB_REMOTE_ADMIN_ENV = 'KETTU_WEB_REMOTE_ADMIN'
+
+/** Parses a boolean daemon environment variable (`1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`). */
+export function parseWebAdminEnv(raw: string): boolean | null {
+  switch (raw.trim().toLowerCase()) {
+    case '1':
+    case 'true':
+    case 'yes':
+    case 'on':
+      return true
+    case '0':
+    case 'false':
+    case 'no':
+    case 'off':
+      return false
+    default:
+      return null
+  }
+}
 
 /** How long `kettu verbose on` keeps the detailed records on, as the app's switch. */
 const VERBOSE_MS = 24 * 60 * 60 * 1000
@@ -127,6 +167,8 @@ export class AlreadyRunning extends Error {
 export interface RunningDaemon {
   /** Stops the hosts, then lets the control socket go; the same promise for every call. */
   stop(): Promise<void>
+  /** 无头守护进程托管的 Tier 3 原生插件运行时（自动屏蔽桌面专属插件）。 */
+  readonly nativePlugins: DaemonNativePlugins
 }
 
 /** Listens on the control socket, the lock on the data folder, unless a daemon answers on it. */
@@ -196,11 +238,21 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   await prepareDataFolder(options.dataPath)
   let stopping = false
   let hosts: Hosts | null = null
+  let configSync: ConfigSyncService | null = null
   let debugPorts: DebugPortsFile | null = null
 
   const starting = (): Hosts => {
     if (!hosts) throw new ControlError('unavailable', 'The daemon is starting')
     return hosts
+  }
+  const runSyncAction = async <T>(run: (service: ConfigSyncService) => Promise<T>): Promise<T> => {
+    if (!configSync) throw new ControlError('unavailable', 'Cloud sync is starting')
+    try {
+      return await run(configSync)
+    } catch (error) {
+      if (error instanceof ControlError) throw error
+      throw new ControlError('unavailable', error instanceof Error ? error.message : String(error))
+    }
   }
   // Set once the settings and the keys are read: checks the owner's relay and switches to it.
   let ownRelay: ((input: OwnRelayInput) => Promise<OwnRelayCheck>) | null = null
@@ -233,8 +285,43 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     })
     return { pairId }
   }
+  const collectBusyWork = async (
+    timeoutMs: number,
+    excludePids?: readonly number[],
+  ): Promise<DaemonBusyWorkReport> => {
+    const runningHosts = hosts
+    const isService = options.env[SERVICE_ENV] === '1'
+    const [sessions, terminalResult] = runningHosts
+      ? await Promise.all([
+          runningHosts.busySessions(timeoutMs),
+          runningHosts.busyTerminalsChecked(timeoutMs, excludePids),
+        ])
+      : [[], { terminals: [], covered: false }]
+    const alreadyReportedPids = new Set<number>()
+    for (const terminal of terminalResult.terminals) {
+      if (typeof terminal.pid === 'number' && terminal.pid > 0) {
+        alreadyReportedPids.add(terminal.pid)
+      }
+    }
+    const cgroup = await detectServiceCgroupProcesses({
+      platform: process.platform,
+      daemonPid: process.pid,
+      service: isService,
+      terminalHostPid: runningHosts?.status().terminal.pid ?? null,
+      terminalHostCovered: terminalResult.covered,
+      alreadyReportedPids,
+      excludePids,
+    })
+    return {
+      sessions,
+      terminals: mergeBusyTerminals(terminalResult.terminals, cgroup.processes),
+      systemdCgroupKill: cgroup.inServiceCgroup,
+    }
+  }
+
   const handlers: ControlHandlers = {
     status: async () => status(),
+    'busy.get': async (params) => collectBusyWork(2_000, params?.excludePids),
     'host.socket': async ({ host }) => {
       try {
         return { path: await starting().socket(host) }
@@ -247,14 +334,28 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     'requests.get': async () => {
       const running = starting()
       const event = running.pendingDiscovery()
-      return event && { event, added: running.discoveryAdded() }
+      const addedName = running.discoveryAddedName()
+      return (
+        event && {
+          event,
+          added: running.discoveryAdded(),
+          ...(addedName ? { addedName } : {}),
+        }
+      )
     },
     'requests.subscribe': async (_, connection) => {
       const running = starting()
       requestWatchers.add(connection)
       connection.onClose(() => requestWatchers.delete(connection))
       const event = running.pendingDiscovery()
-      return event && { event, added: running.discoveryAdded() }
+      const addedName = running.discoveryAddedName()
+      return (
+        event && {
+          event,
+          added: running.discoveryAdded(),
+          ...(addedName ? { addedName } : {}),
+        }
+      )
     },
     'requests.answer': async ({ requestId, add, name }) =>
       (await starting().answerDiscovery(requestId, add, name)) ? null : 'gone',
@@ -327,6 +428,15 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       changeSettings({ remote: { direct: { web: enabled } } })
       return directReport()
     },
+    'web-admin.get': async () => {
+      starting()
+      return webAdminReport()
+    },
+    'web-admin.set': async ({ enabled }) => {
+      starting()
+      changeSettings({ remote: { webRemoteAdmin: enabled } })
+      return webAdminReport()
+    },
     'terminal.get': async () => {
       starting()
       return terminalReport()
@@ -391,6 +501,41 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       await starting().removeHost(id)
       return null
     },
+    'mcp.external.get': async () => {
+      const status = await starting().externalMcpStatus(false)
+      if (!status) throw new ControlError('unavailable', 'Agent host is not ready yet')
+      return status
+    },
+    'mcp.external.set': async (patch) => {
+      const running = starting()
+      if (Object.keys(patch).length > 0) {
+        changeSettings({ mcp: { kettu: { external: patch } } })
+      }
+      const status = await running.externalMcpStatus(false)
+      if (!status) throw new ControlError('unavailable', 'Agent host is not ready yet')
+      return status
+    },
+    'mcp.external.rotateToken': async () => {
+      const status = await starting().externalMcpStatus(true)
+      if (!status) throw new ControlError('unavailable', 'Agent host is not ready yet')
+      return status
+    },
+    'sync.status': () => runSyncAction((service) => service.getState()),
+    'sync.init': () => runSyncAction((service) => service.enableFresh()),
+    'sync.restore': ({ recoveryCode }) =>
+      runSyncAction((service) => service.restoreWithRecoveryCode(recoveryCode)),
+    'sync.handoff': (params) =>
+      runSyncAction((service) => service.requestKeyHandoff(params?.targetHostId)),
+    'sync.now': () => runSyncAction((service) => service.syncNow()),
+    'sync.setEnabled': ({ enabled }) => runSyncAction((service) => service.setEnabled(enabled)),
+    'sync.setDomain': ({ domain, enabled }) =>
+      runSyncAction((service) => service.setDomainEnabled(domain, enabled)),
+    'sync.setBackend': ({ backendId }) => runSyncAction((service) => service.setBackend(backendId)),
+    'sync.setAutoTrustHandoff': ({ enabled }) =>
+      runSyncAction((service) => service.setAutoTrustKeyHandoff(enabled)),
+    'sync.setRequireExecutableGate': ({ enabled }) =>
+      runSyncAction((service) => service.setRequireExecutableGate(enabled)),
+    'sync.reset': () => runSyncAction((service) => service.resetCloudVault()),
     'ssh.setup': async ({ device }) => {
       const running = starting()
       // Throws while nothing listens, before the device is added.
@@ -426,6 +571,15 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         log.error(`${DIRECT_PORT_ENV} must be a port from 1024 to 65535; it is ignored`)
       } else if (port !== settings.get().remote.direct.port) {
         settings.update({ remote: { direct: { port } } })
+      }
+    }
+    const wantedWebAdmin = options.env[WEB_REMOTE_ADMIN_ENV]?.trim()
+    if (wantedWebAdmin) {
+      const enabled = parseWebAdminEnv(wantedWebAdmin)
+      if (enabled === null) {
+        log.error(`${WEB_REMOTE_ADMIN_ENV} must be on/off or 1/0; it is ignored`)
+      } else if (enabled !== settings.get().remote.webRemoteAdmin) {
+        settings.update({ remote: { webRemoteAdmin: enabled } })
       }
     }
     sshPort = await readSshPort(options.dataPath)
@@ -529,6 +683,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         hosts?.accountChanged()
         hosts?.settingsChanged(new Set(['remote']))
         hosts?.marketAccountChanged()
+        void configSync?.onAccountChanged()
       },
       log: accountLog,
     })
@@ -593,6 +748,19 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     log: createLogger('ssh-vault'),
   })
   const sshAudit = new SshAuditLog(sshAuditFile(options.dataPath), createLogger('ssh-audit'))
+  const nativePlugins = createDaemonNativePlugins({
+    dataPath: options.dataPath,
+    version: options.version,
+    settings,
+    env: options.env,
+    log: createLogger('native-plugins'),
+  })
+  registerProtocolBridge(nativePlugins, { appVersion: options.version })
+  await nativePlugins.init().catch((error: unknown) => {
+    log.warn(
+      `Could not initialize headless native plugins: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  })
   settings.onChange((_, changed) => {
     if (changed.has('marketplace')) marketKeys.prune()
   })
@@ -622,7 +790,9 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     sshSecrets: () => sshSecrets.pushPayload(),
     onSshAudit: (record) => void sshAudit.append(record),
     marketOAuth: (serverId, state) => void marketKeys.setOAuth(serverId, state),
-    installMcp: (entries) => installDiscoveredMcp(settings, marketKeys, entries),
+    ensureProtocolBridge: (onProgress) =>
+      ensureProtocolBridge(nativePlugins, (progress) => onProgress(progress.percent)),
+    installMcp: (entries) => installDiscoveredMcp(settings, marketKeys, entries, log),
     mcpBackupKey: () =>
       marketKeys.ensureBackupKey().then(
         () => null,
@@ -640,6 +810,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       ),
     botChannelSecret: (connectionId, values) =>
       marketKeys.setBotChannelSecrets(connectionId, values).then(
+        () => null,
+        (error: unknown) => (error as Error).message,
+      ),
+    providerKey: (providerId, value) =>
+      marketKeys.setProviderKey(providerId, value).then(
         () => null,
         (error: unknown) => (error as Error).message,
       ),
@@ -717,6 +892,10 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       log.info(`Device ${device.id} joined (${via})`)
     },
     relayUnauthorized: (token) => relayToken?.unauthorized(token),
+    syncPeerNotified: (notification) => configSync?.handleIncomingPeerNotification(notification),
+    syncHandoffConfirm: (prompt) => configSync?.handleIncomingKeyHandoffConfirm(prompt),
+    pluginSyncBackendsChanged: () => void configSync?.onPluginBackendsChanged(),
+    ownRelayCapsChanged: () => void configSync?.onAccountChanged(),
   })
   hosts = running
   if (account) {
@@ -741,30 +920,193 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       current: () => settings.get().remote.ownRelay,
       apply: (own) => settings.useOwnRelay(own),
       changed: () => running.relayChanged(),
-      check: checkRelayHere,
+      check: async (opts) => {
+        const checked = await checkRelayHere(opts)
+        if (checked.ok) running.seedOwnRelayFeatures(checked.url, checked.pin, checked.features)
+        return checked
+      },
     })
+  const updaterFetch = proxiedFetch(() => settings.get().proxy, options.env)
+  const themesDir = path.join(options.dataPath, 'themes')
+  const sourcesFile = path.join(options.dataPath, 'theme-sources.json')
+  const pluginThemesFile = path.join(options.dataPath, PLUGIN_THEMES_FILE)
+  const themes = new ThemeStore(
+    await readThemeFolder(themesDir),
+    await readThemeSources(sourcesFile),
+    await readPluginThemes(pluginThemesFile),
+    BUILTIN_THEME_ID,
+    {
+      dir: themesDir,
+      sourcesFile,
+      pluginFile: pluginThemesFile,
+      catalog: new ThemeCatalog(updaterFetch),
+      // The daemon has no window to show a theme in; each device shows the one it chose.
+      select: () => {},
+      changed: () => admin?.themesChanged(themes.hostThemes()),
+    },
+  )
+  const configSyncLog = createLogger('config-sync')
+  const resolvedDaemonDeviceId =
+    (await loadAccountDeviceId(options.dataPath, (message) => configSyncLog.warn(message)).catch(
+      () => undefined,
+    )) ?? os.hostname()
+  const configSyncFetch = ((input: string | URL | Request, init?: RequestInit) => {
+    const url =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    return updaterFetch(url, init ?? {})
+  }) as typeof fetch
+  const configSyncAccessToken = async (): Promise<string | null> => {
+    if (!signedIn() || !account) return null
+    return (await account.currentToken().catch(() => null))?.token ?? null
+  }
+  const ownRelaySyncConfig = () => {
+    const { ownRelayEnabled, ownRelay } = settings.get().remote
+    return resolveOwnRelaySyncConfig({
+      ownRelayEnabled,
+      ownRelay,
+      accessKey,
+      features: ownRelay ? running.ownRelayFeatures(ownRelay.url, ownRelay.pin) : null,
+      createFetch: createPinnedRelayFetch,
+    })
+  }
+  configSync = new ConfigSyncService({
+    userDataPath: options.dataPath,
+    getDeviceId: () => resolvedDaemonDeviceId,
+    getDeviceName: hostName,
+    getAccountStatus: () =>
+      account?.status() ?? { state: 'signed-out', reason: null, failure: null },
+    isCloudEnabled: () => settings.get().cloud.enabled,
+    getAccessToken: configSyncAccessToken,
+    ...(accountBase ? { accountBaseUrl: accountBase } : {}),
+    identityCipher: NO_SYSTEM_ENCRYPTION,
+    adapter: new DesktopLocalSyncAdapter({
+      userDataPath: options.dataPath,
+      settings,
+      themes,
+      sshVault,
+      marketKeys,
+      sshSecrets,
+      ownRelayKey: {
+        read: async () => accessKey,
+        write: async (key) => {
+          if (key) {
+            await saveAccessKey(options.dataPath, NO_SYSTEM_ENCRYPTION, key)
+            accessKey = key
+          } else {
+            accessKey = null
+          }
+          running.relayChanged()
+        },
+      },
+      agentHost: {
+        readSnapshot: () => running.readConfigSyncSnapshot(),
+        applyChanges: (request) => running.applyConfigSyncChanges(request),
+      },
+      log: configSyncLog,
+    }),
+    getOwnRelaySyncConfig: ownRelaySyncConfig,
+    ensureOwnRelaySyncCapabilities: async () => {
+      await running.ensureOwnRelayCapabilities()
+    },
+    listPluginBackends: (): ConfigSyncBackendOption[] =>
+      running.listPluginSyncBackends().map((backend) => ({
+        id: backend.id,
+        name: backend.name,
+        kind: 'plugin',
+        pluginId: backend.pluginId,
+        ...(backend.description ? { description: backend.description } : {}),
+        requiresPro: false,
+      })),
+    createBackend: (backendId) => {
+      if (backendId === 'kettu-cloud') {
+        if (!accountBase) throw new Error('Account service URL is not configured')
+        return new KettuCloudSyncBackend({
+          accountUrl: accountBase,
+          getAccessToken: configSyncAccessToken,
+          deviceId: resolvedDaemonDeviceId,
+          fetch: configSyncFetch,
+        })
+      }
+      if (backendId === OWN_RELAY_SYNC_BACKEND_ID) {
+        const own = ownRelaySyncConfig()
+        if (!own || !own.supportsSync) {
+          throw new Error('Self-hosted relay sync backend is not available or lacks sync support')
+        }
+        return new KettuCloudSyncBackend({
+          id: OWN_RELAY_SYNC_BACKEND_ID,
+          syncBaseUrl: `${own.url.replace(/\/+$/, '')}/v1/sync`,
+          getAccessToken: own.getAccessKey,
+          deviceId: resolvedDaemonDeviceId,
+          fetch: own.fetch,
+        })
+      }
+      if (parsePluginSyncBackendId(backendId)) {
+        return new PluginSyncStorageBackend({
+          backendId,
+          invoke: (call) => running.invokePluginSyncBackend(call),
+        })
+      }
+      throw new Error(`Unsupported sync storage backend: ${backendId}`)
+    },
+    listOnlinePeers: () => running.onlinePeers(),
+    sendPeerNotification: (notification) => running.sendSyncPeerNotification(notification),
+    requestRemoteKeyHandoff: (params) => running.requestSyncKeyHandoff(params),
+    answerRemoteKeyHandoffConfirm: (confirmId, approved, masterKeyBase64) =>
+      running.answerSyncKeyHandoffConfirm(confirmId, approved, masterKeyBase64),
+    fetch: configSyncFetch,
+    log: configSyncLog,
+  })
+  running.onHostsChanged(() => configSync?.onOnlinePeersChanged())
+  configSync.onChange((state) => admin?.syncChanged(state))
+  void configSync.start().catch((error: unknown) => {
+    configSyncLog.warn(`Daemon config sync init failed: ${String(error)}`)
+  })
   const updater = new DaemonUpdater({
     version: options.version,
     bundleDir: options.bundleDir,
     service: options.env[SERVICE_ENV] === '1',
     env: options.env,
+    proxy: () => settings.get().proxy,
+    logDir: logFolder(),
     releaseOptions: () => {
       const current = settings.get()
       return { cloudEnabled: current.cloud.enabled, source: current.updates.source }
     },
-    fetch: ((input, init) =>
-      proxiedFetch(() => settings.get().proxy, options.env)(
-        String(input),
-        init ?? {},
-      )) as typeof fetch,
-    busyWork: async (timeoutMs) => {
-      const [sessions, terminals] = await Promise.all([
-        running.busySessions(timeoutMs),
-        running.busyTerminals(timeoutMs),
-      ])
-      return { sessions, terminals }
-    },
+    fetch: ((input, init) => updaterFetch(String(input), init ?? {})) as typeof fetch,
+    busyWork: (timeoutMs) => collectBusyWork(timeoutMs),
     onChanged: (next) => admin?.updatesChanged(next),
+  })
+  const daemonVersionsDir =
+    path.basename(path.dirname(options.bundleDir)) === 'versions'
+      ? path.dirname(options.bundleDir)
+      : null
+  const storageCleanup = createStorageCleanupService({
+    userDataPath: options.dataPath,
+    logsDir: () => logFolder(),
+    platform: process.platform,
+    currentVersion: options.version,
+    updaterCacheDir: null,
+    dmgFolder: null,
+    daemonTmpDir: os.tmpdir(),
+    daemonVersionsDir,
+    isUpdateBusy: () => {
+      const status = updater.getStatus()
+      return (
+        status.state.kind === 'downloading' ||
+        status.state.kind === 'ready' ||
+        status.state.kind === 'moving' ||
+        status.phase === 'accepted' ||
+        status.phase === 'downloading' ||
+        status.phase === 'ready' ||
+        status.phase === 'moving' ||
+        status.phase === 'awaiting_confirmation' ||
+        status.phase === 'waiting_for_idle' ||
+        status.phase === 'awaiting_host_confirmation' ||
+        status.phase === 'restarting'
+      )
+    },
+    rebuildSearchIndex: () => running.rebuildSearchIndex(),
+    log: createLogger('storage-cleanup'),
   })
   admin = await startDaemonAdmin({
     dataPath: options.dataPath,
@@ -775,8 +1117,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     marketKeys,
     sshVault,
     sshAudit,
+    themes,
+    sync: configSync,
     useOwnRelay: useOwn,
     updates: updater,
+    runningWork: () => collectBusyWork(2_000),
     report: async (request) =>
       bundleForDevice(
         await daemonReport(
@@ -807,6 +1152,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         if (folder) await clearDaemonVerboseRecords(folder)
       },
     },
+    storage: storageCleanup,
   })
   let verboseTimer: NodeJS.Timeout | null = null
   /** Applies the detailed records setting to the daemon and its agent host, until it ends. */
@@ -889,12 +1235,22 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       connectedDevices: hosts?.connectedDevices() ?? null,
       direct: hosts?.directStatus() ?? null,
       debug: debugPorts ? { inspectors: debugPorts.status().inspectors, file: debugFile() } : null,
-      ...(hosts ? { relay: hosts.relayReport(), remoteHosts: hosts.remoteHostsSummary() } : {}),
+      ...(hosts
+        ? {
+            relay: hosts.relayReport(),
+            webRemoteAdmin: settings.get().remote.webRemoteAdmin,
+            remoteHosts: hosts.remoteHostsSummary(),
+          }
+        : {}),
     }
   }
 
   function terminalReport(): TerminalReport {
     return { allowed: true }
+  }
+
+  function webAdminReport(): WebAdminReport {
+    return { enabled: settings.get().remote.webRemoteAdmin }
   }
 
   function directReport(): DirectReport {
@@ -914,15 +1270,17 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
 
   let stopped: Promise<void> | null = null
   return {
+    nativePlugins,
     stop: () => {
       stopped ??= (async () => {
         stopping = true
         log.info('Stopping')
         clockJump.stop()
         updater.stop()
+        configSync?.stop()
         relayToken?.stop()
         account?.stop()
-        await running.stop()
+        await Promise.all([nativePlugins.dispose(), running.stop()])
         await Promise.all([settings.flush(), marketKeys.flush(), sshAudit.flush()])
         // Held until now, so a daemon that starts meanwhile cannot run hosts beside these.
         await release(server, options.controlSocket)

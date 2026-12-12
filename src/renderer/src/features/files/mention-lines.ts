@@ -6,12 +6,12 @@ import { useMemo } from 'react'
 import { EditorView } from '@codemirror/view'
 import type { SelectedLineRange } from '@pierre/diffs'
 import type { Project, SessionSummary } from '@shared/agent-host'
+import { isWorktreeUnreadable } from '@shared/git'
 import type { SessionView } from '@shared/thread'
-import { usePendingSession } from '@renderer/app/actions'
+import { usePendingSession } from '@renderer/stores/pending-sessions'
 import { attachMention } from '@renderer/features/session/composer/attachments'
 import { isNewSessionDraft, newSessionDraftId } from '@renderer/features/session/composer/drafts'
 import { allPanes, findPane, focusedPane, type Layout } from '@renderer/features/split/layout'
-import { hostOfPath } from '@renderer/lib/host-paths'
 import { isAway, otherHosts, useHostsStore, useOtherHost } from '@renderer/stores/hosts'
 import {
   findProjectForSession,
@@ -21,8 +21,10 @@ import {
 import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
+  isNewSessionNoProjectPanel,
   isNewSessionPanel,
   isTaskPanel,
+  newSessionPanelHost,
   newSessionPanelPath,
   panelOf,
   panelSession,
@@ -49,7 +51,7 @@ export interface ComposerTargetSnapshot {
   layout: Layout
   selectedProjectPath: string | null
   projects: readonly Project[]
-  pendingPaneId: string | null
+  pendingByPane: Readonly<Record<string, string>>
   sessionsById: Record<string, SessionSummary>
   threadSession?: Pick<SessionView, 'status'> | null
   hostAway?: boolean
@@ -61,15 +63,15 @@ function findComposerPaneId(
   layout: Layout,
   selectedProjectPath: string | null,
   projects: readonly Project[],
-  pendingPaneId: string | null,
+  pendingByPane: Readonly<Record<string, string>>,
 ): string | null {
   if (!sessionsShown(main) || isTaskPanel(panel)) return null
   const focused = focusedPane(layout)
   const candidates = [focused, ...allPanes(layout).filter((p) => p.id !== focused.id)]
   if (isNewSessionPanel(panel)) {
     const pane = candidates.find((candidate) => {
-      if (candidate.view.kind !== 'new' || candidate.view.noProject) return false
-      if (pendingPaneId !== null && candidate.id === pendingPaneId) return false
+      if (candidate.view.kind !== 'new') return false
+      if (candidate.id in pendingByPane) return false
       return panelOf(candidate.view, selectedProjectPath, projects) === panel
     })
     return pane?.id ?? null
@@ -95,7 +97,7 @@ function isSessionComposerEditable(input: {
     const owner = findProjectForSession(projects, summary)
     if (owner && isProjectArchived(owner)) return false
   }
-  if (summary.worktree?.state === 'gone') return false
+  if (summary.worktree?.state === 'gone' && isWorktreeUnreadable(summary.worktree)) return false
   return threadStatus !== null && threadStatus !== 'starting'
 }
 
@@ -113,13 +115,29 @@ export function resolveComposerTarget(
     snapshot.layout,
     snapshot.selectedProjectPath,
     snapshot.projects,
-    snapshot.pendingPaneId,
+    snapshot.pendingByPane,
   )
   if (!paneId) return null
   if (isNewSessionPanel(panel)) {
+    const pane = findPane(snapshot.layout, paneId)
+    const parentId = pane?.view.kind === 'new' ? (pane.view.parentId ?? null) : null
+    const parentScratch = parentId ? !!snapshot.sessionsById[parentId]?.scratch : false
+    const noProject =
+      pane?.view.kind === 'new'
+        ? pane.view.noProject || parentScratch
+        : isNewSessionNoProjectPanel(panel)
+    const hostId = newSessionPanelHost(panel)
     return snapshot.hostAway
       ? null
-      : { draft: newSessionDraftId({ projectPath: newSessionPanelPath(panel) }), paneId }
+      : {
+          draft: newSessionDraftId({
+            projectPath: newSessionPanelPath(panel),
+            noProject,
+            hostId,
+            parentId,
+          }),
+          paneId,
+        }
   }
   const sessionId = panelSession(panel)
   if (!sessionId) return null
@@ -137,7 +155,7 @@ export function resolveComposerTarget(
 export function currentComposerTarget(panel: string): ComposerTarget | null {
   const view = useViewStore.getState()
   const projects = useProjectsStore.getState().projects
-  const pendingPaneId = usePendingSession.getState().pending?.paneId ?? null
+  const pendingByPane = usePendingSession.getState().byPane
   const sessionsById = useSessionsStore.getState().byId
   const isNew = isNewSessionPanel(panel)
   const sessionId = isNew || isTaskPanel(panel) ? null : panelSession(panel)
@@ -145,14 +163,7 @@ export function currentComposerTarget(panel: string): ComposerTarget | null {
   const threadSession = sessionId
     ? (useThreadsStore.getState().replicas[sessionId]?.state?.session ?? null)
     : null
-  const newPath = isNew ? newSessionPanelPath(panel) : null
-  const hostId = isNew
-    ? newPath !== null
-      ? hostOfPath(newPath)
-      : null
-    : summary
-      ? hostOfSession(summary)
-      : null
+  const hostId = isNew ? newSessionPanelHost(panel) : summary ? hostOfSession(summary) : null
   const otherHost =
     hostId === null
       ? null
@@ -162,7 +173,7 @@ export function currentComposerTarget(panel: string): ComposerTarget | null {
     layout: view.layout,
     selectedProjectPath: view.projectPath,
     projects,
-    pendingPaneId,
+    pendingByPane,
     sessionsById,
     threadSession,
     hostAway: !!(otherHost && isAway(otherHost.connection)),
@@ -175,9 +186,22 @@ export function useComposerTarget(panel: string): ComposerTarget | null {
   const isTask = isTaskPanel(panel)
   const sessionId = isNew || isTask ? null : panelSession(panel)
   const projects = useProjectsStore((s) => s.projects)
-  const pendingPaneId = usePendingSession((s) => s.pending?.paneId ?? null)
+  const pendingByPane = usePendingSession((s) => s.byPane)
   const paneId = useViewStore((s) =>
-    findComposerPaneId(panel, s.main, s.layout, s.projectPath, projects, pendingPaneId),
+    findComposerPaneId(panel, s.main, s.layout, s.projectPath, projects, pendingByPane),
+  )
+  const newPaneParentId = useViewStore((s) => {
+    if (!isNew || !paneId) return null
+    const view = findPane(s.layout, paneId)?.view
+    return view?.kind === 'new' ? (view.parentId ?? null) : null
+  })
+  const newPaneNoProject = useViewStore((s) => {
+    if (!isNew || !paneId) return false
+    const view = findPane(s.layout, paneId)?.view
+    return view?.kind === 'new' ? view.noProject : false
+  })
+  const parentScratch = useSessionsStore((s) =>
+    newPaneParentId ? !!s.byId[newPaneParentId]?.scratch : false,
   )
   const summary = useSessionsStore((s) => (sessionId ? s.byId[sessionId] : undefined))
   const archivedSession = useSessionsStore((s) =>
@@ -187,20 +211,25 @@ export function useComposerTarget(panel: string): ComposerTarget | null {
     sessionId ? (s.replicas[sessionId]?.state?.session?.status ?? null) : null,
   )
   const newPath = isNew ? newSessionPanelPath(panel) : null
-  const hostId = isNew
-    ? newPath !== null
-      ? hostOfPath(newPath)
-      : null
-    : summary
-      ? hostOfSession(summary)
-      : null
+  const hostId = isNew ? newSessionPanelHost(panel) : summary ? hostOfSession(summary) : null
   const otherHost = useOtherHost(hostId)
   const hostAway = !!(otherHost && isAway(otherHost.connection))
 
   return useMemo(() => {
     if (isTask || !paneId) return null
-    if (isNew)
-      return hostAway ? null : { draft: newSessionDraftId({ projectPath: newPath }), paneId }
+    if (isNew) {
+      return hostAway
+        ? null
+        : {
+            draft: newSessionDraftId({
+              projectPath: newPath,
+              noProject: newPaneNoProject || parentScratch,
+              hostId,
+              parentId: newPaneParentId,
+            }),
+            paneId,
+          }
+    }
     if (!sessionId) return null
     const editable = isSessionComposerEditable({
       summary,
@@ -215,6 +244,10 @@ export function useComposerTarget(panel: string): ComposerTarget | null {
     paneId,
     isNew,
     newPath,
+    newPaneNoProject,
+    parentScratch,
+    hostId,
+    newPaneParentId,
     hostAway,
     sessionId,
     summary,
@@ -349,8 +382,7 @@ export function mentionLines(
       if (pane.view.kind === 'session') {
         target = { draft: pane.view.sessionId, paneId: pane.id }
       } else if (pane.view.kind === 'new') {
-        const pendingPaneId = usePendingSession.getState().pending?.paneId ?? null
-        if (pendingPaneId !== pane.id) {
+        if (!(pane.id in usePendingSession.getState().byPane)) {
           target = {
             draft: pane.view.parentId
               ? newSessionDraftId({ parentId: pane.view.parentId })

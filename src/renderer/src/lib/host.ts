@@ -329,6 +329,8 @@ export function routeOf(method: string, params: unknown): string | null {
   }
   const source = fields.source as Record<string, unknown> | undefined
   if (typeof source?.projectPath === 'string') return pathHost(source.projectPath)
+  if (typeof source?.folderPath === 'string') return pathHost(source.folderPath)
+  if (typeof source?.filePath === 'string') return pathHost(source.filePath)
   return null
 }
 
@@ -356,7 +358,11 @@ export function hostAt<M extends HostMethod>(
 ): Promise<HostResult<M>> {
   if (hostId === null) {
     return window.kettu.agents.request(method, params).then((result) => {
-      if (method === 'bots.workspaceList' && typeof result === 'object' && result !== null) {
+      if (
+        (method === 'bots.workspaceList' || method === 'bots.spaceList') &&
+        typeof result === 'object' &&
+        result !== null
+      ) {
         const record = result as { botId?: unknown; displayPath?: unknown }
         if (typeof record.botId === 'string' && typeof record.displayPath === 'string') {
           learnBotWorkspaceHost(record.botId, record.displayPath, null)
@@ -399,6 +405,7 @@ export function toHost(method: string, params: unknown, depth: number): unknown 
       typeof value === 'string' &&
       (key === 'projectPath' ||
         (key === 'project' && method.startsWith('memory.')) ||
+        ((key === 'folderPath' || key === 'filePath') && method === 'attachments.add') ||
         ((key === 'path' || key === 'before') && isProjectCall(method)) ||
         (key === 'repositoryPath' &&
           (method === 'worktrees.addRepository' || method === 'projects.addRepository')))
@@ -573,9 +580,13 @@ function learnBots(hostId: string, value: unknown): void {
       workspace?: unknown
       targetHostId?: unknown
       projectPath?: unknown
+      escalatedSessionId?: unknown
     } | null
     if (typeof item?.id !== 'string' || typeof item.botId !== 'string') continue
     if (typeof item.prompt === 'string') learnBotRequestHost(item.id, hostId)
+    if (typeof item.escalatedSessionId === 'string') {
+      sessionHosts.set(item.escalatedSessionId, hostId)
+    }
     if (
       item.workspace === true &&
       item.targetHostId === null &&

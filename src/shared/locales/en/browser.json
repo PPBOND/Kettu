@@ -29,6 +29,13 @@
       "windowsLocked": "{{browser}} locks its sign-ins to itself on Windows, so no other app can read them.",
       "linuxKeyring": "{{browser}} keeps the key to its sign-ins in the system keyring, which Kettu can’t read."
     },
+    "externalGuide": {
+      "windowsTitle": "Use Desktop extension or Chrome direct on Windows",
+      "windowsBody": "Chrome and Edge block other apps from reading saved cookies on Windows. Switch to Desktop extension or Chrome direct to let agents reuse your existing signed-in browser directly—no import needed.",
+      "linuxTitle": "Or use Desktop extension / Chrome direct",
+      "linuxBody": "Skip copying cookies from the system keyring—let agents reuse your signed-in desktop browser directly.",
+      "action": "Open browser engine settings"
+    },
     "noBrowsers": "No browser with sign-ins was found on this computer.",
     "readFailed": "Couldn’t read your browsers: {{error}}",
     "nothingUnlocked": "Nothing is unlocked until you pick the sites.",
@@ -126,6 +133,15 @@
     "newTab": "New tab",
     "closeTab": "Close {{name}}"
   },
+  "annotate": {
+    "start": "Annotate",
+    "startHint": "Annotate page element",
+    "exit": "Exit annotation mode",
+    "done": "Done",
+    "activeHint": "Click an element on the page to reference it in the composer",
+    "disabledNoPage": "Annotate · Open a web page first",
+    "disabledAgent": "Annotate · Take over the page from {{agent}} first"
+  },
   "find": {
     "toggle": "Find in page",
     "label": "Find in page",
@@ -158,6 +174,7 @@
     "hint": "This page keeps its own size. Resizing the panel only scales it.",
     "menu": "Page size",
     "menuDetail": "{{label}} · {{detail}}",
+    "disabledAgent": "Page size · {{agent}} is controlling this page. Take over or wait for it to finish to resize.",
     "fit": "Fill pane",
     "fitScale": "100%",
     "desktop": "Desktop",
@@ -242,7 +259,10 @@
     "sharedTabsHint": "Hidden once revoked",
     "noTabsYet": "No Chrome tabs are linked to this session yet. Ask the agent to open a URL or share one of your open Chrome tabs.",
     "privateHidden_one": "1 other Chrome tab is hidden from agents",
-    "privateHidden_other": "{{count}} other Chrome tabs are hidden from agents"
+    "privateHidden_other": "{{count}} other Chrome tabs are hidden from agents",
+    "noticeShared": "Shared “{{title}}” with this session via Desktop extension",
+    "noticePendingShared": "Staged “{{title}}” — it will attach to your next chat automatically",
+    "noticeBotIsolated": "Isolated Bot sessions cannot use shared desktop browser tabs. Switch to a regular chat first."
   },
   "title": "Browser"
 }

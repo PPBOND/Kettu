@@ -10,13 +10,22 @@
 :root[data-conversation-width='wide'] .ks-session {
   --thread-column-preset: calc(72 * var(--prose-size) + 8px);
 }
-/* The thread sets its prose, tables and code on its own size; the column keeps the composer's. */
+/* 会话正文、表格与代码统一使用 --thread-prose-size；会话列宽沿用根级 --prose-size 基数。 */
 .ks-thread {
   --prose-size: var(--thread-prose-size);
   --text-prose: var(--thread-prose-size);
+  --ui-tcc-sticky-top: 0px;
+}
+/* Hide the 28 px top scroll fade while a sticky header is pinned at the viewport top edge. */
+.ks-thread[data-sticky-active]::before {
+  visibility: hidden;
 }
 .ks-thread__column {
   max-width: calc(var(--thread-column) + 64px);
+}
+/* Reserve at least the compact outline rail's clearance on the left edge even if rem scales down. */
+.ks-thread .ks-thread__column {
+  padding-left: max(2rem, 26px);
 }
 
 /* The handles on the column's side edges, in the room the column's padding leaves: a small pill
@@ -163,6 +172,79 @@
   line-height: inherit;
   color: inherit;
 }
+.ks-user-text--blocks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ks-user-text--blocks > .ks-user-code:not(:first-child) {
+  margin-top: 2px;
+}
+.ks-user-text--blocks > .ks-user-code:not(:last-child) {
+  margin-bottom: 2px;
+}
+/* A standalone blockquote inside a user message bubble: thin left rule and secondary ink with
+   compact spacing so selection quotes read as quiet context alongside the user's message. */
+.ks-user-quote {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+}
+.ks-user-quote__body {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px 0 1px 10px;
+  font-size: calc(var(--prose-size) - 1.5px);
+  line-height: 1.45;
+  color: var(--text-secondary);
+  user-select: text;
+  &::before {
+    content: '';
+    position: absolute;
+    top: 2px;
+    bottom: 2px;
+    left: 0;
+    width: 2px;
+    border-radius: 1px;
+    background: var(--border-strong);
+  }
+}
+.ks-user-quote__text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ks-user-quote__text[data-clamped] {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+.ks-user-quote__toggle {
+  margin-left: 10px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-tertiary);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  user-select: none;
+  transition: color var(--duration-fast) var(--ease-standard);
+  &:hover {
+    color: var(--text-primary);
+  }
+  &:focus-visible {
+    outline: 1.5px solid var(--focus-ring-color);
+    outline-offset: 2px;
+  }
+}
 /* An explicit fenced code block inside a user message bubble: a quiet inner surface with hover
    copy, resetting the bubble's anywhere-wrapping so code lines scroll cleanly. */
 .ks-user-code {
@@ -219,16 +301,13 @@
   overflow-wrap: normal;
   scrollbar-width: thin;
 }
-/* A message another session's agent sent: a quoted card on the agent's side, not the user's bubble.
-   Its time and Copy sit under it at the left. */
-.ks-user--agent {
-  align-items: flex-start;
-}
+/* A prompt sent by another session's agent, a Bot, or Kettu: a right-aligned quoted card sharing
+   the user bubble's 80% max width, with its sender header inside. */
 .ks-from {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  max-width: 88%;
+  max-width: 80%;
   min-width: 0;
   margin: 0;
   overflow-wrap: anywhere;
@@ -248,13 +327,7 @@
   font-weight: 500;
   line-height: 16px;
   color: var(--thread-muted);
-}
-.ks-user--agent .ks-user__meta {
-  margin: -4px 0 0;
-}
-.ks-user--agent .ks-user__foot {
-  flex-direction: row-reverse;
-  justify-content: flex-end;
+  --agent-dot-ring: var(--bg-subtle);
 }
 .ks-user__note {
   max-width: 80%;
@@ -329,18 +402,21 @@
 .ks-user__meta[data-open] .ui-mac__item .ui-mac__tip {
   opacity: 0;
 }
-/* A turn cancelled before any reply: Edit stays in view after its end, in the primary blue. */
+/* A turn cancelled before any reply: Edit stays in view after its end, lifting into primary on hover. */
 .ks-user__edit {
   height: 24px;
   margin-left: -4px;
   padding: 0 8px;
   border-radius: 7px;
   font-size: 12px;
-  color: var(--primary-foreground);
-  transition: background-color 140ms ease;
+  color: var(--link);
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
 }
 .ks-user__edit:hover {
   background: var(--primary-from);
+  color: var(--primary-foreground);
 }
 .ks-user__edit:focus-visible {
   outline: 2px solid var(--focus-ring-color);
@@ -453,7 +529,7 @@
 .ks-answer .markdown {
   color: var(--thread-prose);
 }
-/* The fox's caret after the last word while the message streams. */
+/* 流式输出末尾闪烁光标：按 10fps 步进呼吸，整除 60/100/120Hz 避免连续满帧提交，并在降动效下静止。 */
 .ks-answer
   .ui-ansc[data-phase='writing']
   .markdown-chunk:last-child
@@ -471,12 +547,38 @@
   border-radius: 1.5px;
   background: var(--thread-fox);
   vertical-align: 0.1em;
-  animation: ks-caret 1s ease-in-out infinite;
+  animation: ks-caret 1s steps(10, end) infinite;
 }
 @keyframes ks-caret {
   50% {
     opacity: 0.3;
   }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ks-answer
+    .ui-ansc[data-phase='writing']
+    .markdown-chunk:last-child
+    > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+  .ks-answer
+    .ui-ansc[data-phase='writing']
+    .markdown-chunk:last-child
+    > :is(ul, ol):last-child
+    > li:last-child::after {
+    animation: none;
+  }
+}
+:root[data-reduce-motion='always']
+  .ks-answer
+  .ui-ansc[data-phase='writing']
+  .markdown-chunk:last-child
+  > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+:root[data-reduce-motion='always']
+  .ks-answer
+  .ui-ansc[data-phase='writing']
+  .markdown-chunk:last-child
+  > :is(ul, ol):last-child
+  > li:last-child::after {
+  animation: none;
 }
 
 /* A reply's actions, timestamp and turn duration stay quiet at rest and fade in together on hover
@@ -770,16 +872,20 @@
 .ks-status__label {
   position: relative;
 }
-/* Composited transform-only sweep (matching ToolCallCard's Glint) so active turn status avoids
-   per-frame main-thread background-position repaints while preserving the label's textContent. */
+.ks-status__label--shimmer {
+  contain: paint style;
+  isolation: isolate;
+}
+/* 运行态底部状态扫光：隔离绘制边界并同步限帧至 20fps（32 步 / 1.6s），降低高刷屏 WindowServer 重合成频次。 */
 .ks-status__glint {
   position: absolute;
   inset: 0;
+  contain: paint;
   pointer-events: none;
   user-select: none;
   mask: linear-gradient(90deg, transparent 38%, black 50%, transparent 62%) center / 300% 100%
     no-repeat;
-  animation: ks-status-glint 1.6s linear infinite;
+  animation: ks-status-glint 1.6s steps(32, end) infinite;
 }
 .ks-status__glint::after {
   content: attr(data-text);
@@ -789,7 +895,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--thread-shimmer);
-  animation: ks-status-glint-back 1.6s linear infinite;
+  animation: ks-status-glint-back 1.6s steps(32, end) infinite;
 }
 @keyframes ks-status-glint {
   from {
@@ -859,11 +965,44 @@
 .ks-thread .ui-tcc-group__head:hover {
   color: var(--ui-tcc-ink);
 }
+/* 摘要文字跟随会话列宽在剩余空间内自然收缩截断，同时保留右侧失败数、耗时与缩略图完整显示。 */
 .ks-thread .ui-tcc-group__label {
-  max-width: 36em;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-/* Room left of the rail, so the fold's clip leaves the running dot's pulse whole. */
+/* Sticky header for expanded runs and tool groups: full-width opaque surface matching the thread
+   sheet so scrolling steps pass cleanly behind it, with a hairline divider once pinned. */
+.ks-thread .ui-tcc-group[data-open][data-sticky] > .ui-tcc-group__top {
+  position: sticky;
+  top: var(--ui-tcc-sticky-top, 0px);
+  z-index: 6;
+  justify-self: stretch;
+  max-width: none;
+  margin-inline: -10px;
+  padding: 0 10px 0 4px;
+  background: var(--bg-app);
+}
+.ks-thread .ui-tcc-group[data-open][data-sticky] > .ui-tcc-group__top[data-stuck] {
+  box-shadow: inset 0 calc(-1 * var(--hairline)) 0 var(--thread-line-strong);
+}
+.ks-thread
+  .ui-tcc-group[data-open][data-sticky]
+  > .ui-tcc-group__top[data-stuck]
+  > .ui-tcc-group__head {
+  flex: 1;
+  border-radius: 6px;
+}
+.ks-thread .ui-tcc-group[data-open][data-sticky] > .ui-tcc__body {
+  --ui-tcc-sticky-top: var(--ui-tcc-group-head-h, 32px);
+}
+/* Room left of the rail, so the fold's clip leaves the running dot's pulse whole, while clip
+   avoids creating a scroll container that would break nested card sticky headers. */
 .ks-thread .ui-tcc-group > .ui-tcc__body > .ui-tcc__clip {
+  overflow: clip;
   margin-left: -8px;
   padding-left: 8px;
 }
@@ -872,6 +1011,35 @@
   min-width: 0;
   gap: 0;
   padding: 2px 0 0;
+}
+/* Lightweight bottom Collapse bar for expanded groups, aligned on the timeline rail axis. */
+.ks-thread .ui-tcc-group__foot {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.ks-thread .ui-tcc-group__foot-btn {
+  gap: 8px;
+  min-height: 28px;
+  margin-left: -6px;
+  padding: 2px 10px 2px 6px;
+  border-radius: 8px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  font-weight: var(--font-weight-medium);
+  & .ui-tcc__chevron {
+    width: 16px;
+    height: 16px;
+    stroke-width: 1.1;
+  }
+  &:hover {
+    background: var(--ui-tcc-wash);
+    color: var(--text-primary);
+  }
+  &:focus-visible {
+    outline: 1.5px solid var(--focus-ring-color);
+    outline-offset: 1px;
+  }
 }
 
 /* A step: a row with no card. Its hover well, and its card once open, start at --ks-card-x. On its
@@ -913,12 +1081,62 @@
   padding: 0 10px;
   border-radius: 10px;
 }
-.ks-thread .ui-tcc__head:hover {
+.ks-thread .ui-tcc__top[data-has-actions] {
+  border-radius: 10px;
+  transition:
+    background-color 160ms ease,
+    margin-left 260ms var(--ease-out-quint) 40ms;
+}
+.ks-thread .ui-tcc[data-open] > .ui-tcc__top[data-has-actions] {
+  transition:
+    background-color 160ms ease,
+    margin-left 320ms var(--ease-out-quint);
+}
+.ks-thread .ui-tcc__top[data-has-actions] > .ui-tcc__head {
+  padding-right: 4px;
+}
+.ks-thread .ui-tcc__top[data-has-actions] > .ui-tcc__head-end {
+  gap: 8px;
+  min-height: 30px;
+  padding: 0 10px 0 4px;
+}
+.ks-thread .ui-tcc__top[data-has-actions] > .ui-tcc__actions {
+  padding: 0 2px;
+}
+.ks-thread .ui-tcc__top[data-has-actions] > .ui-tcc__actions:last-child {
+  padding-right: 10px;
+}
+.ks-thread .ui-tcc__head:hover,
+.ks-thread .ui-tcc__top[data-has-actions]:hover {
   background: var(--ui-tcc-wash);
 }
+.ks-thread .ui-tcc__top[data-has-actions] > .ui-tcc__head:hover,
+.ks-thread .ui-tcc[data-open] > .ui-tcc__top[data-has-actions]:hover,
 .ks-thread .ui-tcc[data-open] > .ui-tcc__top > .ui-tcc__head,
 .ks-thread .ui-tcc__head[data-bodyless]:hover {
   background: none;
+}
+/* Sticky header for longer expanded cards (such as long thoughts or large tool outputs): opaque
+   card ground so body content scrolls cleanly beneath, with a bottom hairline once pinned. */
+.ks-thread .ui-tcc[data-open][data-sticky] > .ui-tcc__top {
+  position: sticky;
+  top: var(--ui-tcc-sticky-top, 0px);
+  z-index: 4;
+  border-radius: 10px 10px 0 0;
+  background: var(--ui-tcc-card);
+}
+.ks-thread .ui-tcc[data-open][data-sticky] > .ui-tcc__top[data-has-actions]:hover {
+  background: var(--ui-tcc-card);
+}
+.ks-thread .ui-tcc[data-open][data-sticky] > .ui-tcc__top[data-stuck] {
+  border-radius: 0;
+  box-shadow: inset 0 calc(-1 * var(--hairline)) 0 var(--thread-line-strong);
+}
+.ks-thread .ui-tcc[data-open][data-sticky] > .ui-tcc__top[data-stuck] > .ui-tcc__head {
+  border-radius: 0;
+}
+.ks-thread .ui-tcc[data-open][data-sticky] > .ui-tcc__top[data-stuck] > .ui-tcc__head:hover {
+  background: var(--ui-tcc-wash-big);
 }
 .ks-thread .ui-tcc .ui-tcc__icon {
   width: 18px;
@@ -959,38 +1177,50 @@
   font-size: 11px;
   line-height: 18px;
 }
-/* A running step's words in ink, dimmed by a band that sweeps across each of them: the card's glint,
-   which moves by transforms alone, lays a copy of the words in the sheet's color over them, as
-   opaque as takes the ink to the faint color. */
+/* 运行中工具步骤扫光：收紧摘要框宽、隔离局部绘制边界，并与外层/内层同步限帧至 20fps（28 步 / 1.4s）。 */
 .ks-thread .ui-tcc[data-status='running'] :is(.ui-tcc__name, .ui-tcc__summary) {
   position: relative;
+  contain: paint style;
+  isolation: isolate;
   color: var(--ui-tcc-ink);
+}
+.ks-thread .ui-tcc[data-status='running'] .ui-tcc__summary {
+  max-width: fit-content;
 }
 .ks-thread .ui-tcc[data-status='running'] .ui-tcc__summary * {
   color: inherit;
 }
 .ks-thread .ui-tcc[data-status='running'] .ui-tcc__main .ui-tcc__glint {
+  contain: paint;
   mask: linear-gradient(90deg, transparent 40%, black 50%, transparent 60%) center / 250% 100%
     no-repeat;
   animation-name: ks-step-glint;
   animation-duration: 1.4s;
+  animation-timing-function: steps(28, end);
 }
 .ks-thread .ui-tcc[data-status='running'] .ui-tcc__main .ui-tcc__glint > span {
   color: color-mix(in srgb, var(--bg-app) 68%, transparent);
   animation-name: ks-step-glint-back;
   animation-duration: 1.4s;
+  animation-timing-function: steps(28, end);
 }
 
 /* The chevron at a row's end shows on hover, on focus and while the row is open. */
-.ks-thread .ui-tcc__head .ui-tcc__chevron {
+.ks-thread .ui-tcc__head .ui-tcc__chevron,
+.ks-thread .ui-tcc__head-end .ui-tcc__chevron {
   opacity: 0;
   transition:
     opacity var(--duration-fast) ease,
     transform 360ms var(--ui-tcc-ease),
     stroke 160ms ease;
 }
+.ks-thread .ui-tcc__top[data-has-actions]:is(:hover, :focus-within) .ui-tcc__chevron,
 .ks-thread .ui-tcc__head:is(:hover, :focus-visible) .ui-tcc__chevron,
-.ks-thread .ui-tcc[data-open] > .ui-tcc__top > .ui-tcc__head .ui-tcc__chevron {
+.ks-thread
+  .ui-tcc[data-open]
+  > .ui-tcc__top
+  > :is(.ui-tcc__head, .ui-tcc__head-end)
+  .ui-tcc__chevron {
   opacity: 1;
 }
 
@@ -1065,6 +1295,35 @@
   margin: 0 0 6px var(--ks-card-x);
   padding: 10px 14px 14px 10px;
   border-top: 0.5px solid var(--ui-tcc-line);
+}
+/* Lightweight bottom Collapse bar inside longer expanded ToolCallCards. */
+.ks-thread .ui-tcc[data-has-foot] > .ui-tcc__body .ui-tcc__sections {
+  margin-bottom: 0;
+}
+.ks-thread .ui-tcc > .ui-tcc__body .ui-tcc__foot {
+  margin: 0 0 6px var(--ks-card-x);
+  border-top: var(--hairline) solid var(--ui-tcc-line);
+  transition: margin-left 260ms var(--ease-out-quint) 40ms;
+}
+.ks-thread .ui-tcc[data-open] > .ui-tcc__body .ui-tcc__foot {
+  transition: margin-left 320ms var(--ease-out-quint);
+}
+.ks-thread .ui-tcc__foot-btn {
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 0 0 10px 10px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  font-weight: var(--font-weight-medium);
+  &:hover {
+    background: var(--ui-tcc-wash-big);
+    color: var(--text-primary);
+  }
+  &:focus-visible {
+    outline: 1.5px solid var(--focus-ring-color);
+    outline-offset: -1.5px;
+  }
 }
 .ks-thread .ui-tcc__section {
   grid-template-columns: minmax(0, 1fr);
@@ -1304,7 +1563,16 @@
 }
 .ks-thread .ui-tcc-group__list > .ui-tcc[data-status='running'] > .ui-tcc__top::before {
   z-index: 1;
-  animation: ks-step-pulse 1.6s var(--ease-out-quint) infinite;
+  contain: strict;
+  /* 时间轴脉冲限制在 20fps 步进，并由关键帧保持前快后慢衰减手感；折叠态自动暂停。 */
+  animation: ks-step-pulse 1.6s steps(32, end) infinite;
+}
+.ks-thread
+  .ui-tcc-group:not([data-open])
+  > .ui-tcc__body
+  .ui-tcc[data-status='running']
+  > .ui-tcc__top::before {
+  animation-play-state: paused;
 }
 
 /* A step that arrives while shown: the rail draws down to it, its dot pops and its row rises. */
@@ -1387,12 +1655,69 @@
     transform: translateY(4px);
   }
 }
-/* The message Search went to, marked for a moment; the item's top spacing stays unmarked. */
-.ks-thread__column > [data-message-id][data-found] {
+/* The message Search or the outline went to, marked for a moment; the item's top spacing stays
+   unmarked. User messages mark their bubble (or card / attachment tiles when there is no bubble)
+   instead of flooding the full-width row and its hidden hover actions. */
+.ks-thread__column
+  > [data-message-id][data-found]:where(
+    :not(
+      :has(> .ks-user :is(.ks-user__bubble, .ks-from, .ks-genui-action__row, .ks-user__attachments))
+    )
+  ) {
   border-radius: var(--radius-md);
   background-clip: content-box;
   background-color: var(--match);
   animation: ks-found 1.8s var(--ease-standard) both;
+}
+.ks-thread__column > [data-message-id][data-found] > .ks-user > :is(.ks-user__bubble, .ks-from),
+.ks-thread__column
+  > [data-message-id][data-found]
+  > .ks-user
+  > .ks-genui-action
+  > .ks-genui-action__row,
+.ks-thread__column
+  > [data-message-id][data-found]
+  > .ks-user:where(:not(:has(> :is(.ks-user__bubble, .ks-from, .ks-genui-action))))
+  .ks-user__attachments
+  [data-attachment-tile] {
+  --ks-found-bg: color-mix(in srgb, var(--attention-dot) 16%, var(--ks-found-base));
+  --ks-found-ring:
+    0 0 0 1px color-mix(in srgb, var(--attention-dot) var(--attention-ring-strength), transparent),
+    0 0 0 3px color-mix(in srgb, var(--attention-dot) 10%, transparent);
+  --ks-found-ring-end: 0 0 0 1px transparent, 0 0 0 3px transparent;
+  background-color: var(--ks-found-bg);
+  box-shadow: var(--ks-found-ring);
+  animation: ks-user-found 1.8s var(--ease-standard) both;
+}
+.ks-thread__column > [data-message-id][data-found] > .ks-user > .ks-user__bubble {
+  --ks-found-base: var(--thread-chip);
+}
+.ks-thread__column > [data-message-id][data-found] > .ks-user > .ks-from {
+  --ks-found-base: var(--bg-subtle);
+}
+.ks-thread__column
+  > [data-message-id][data-found]
+  > .ks-user
+  > .ks-genui-action
+  > .ks-genui-action__row {
+  --ks-found-base: var(--bg-code-block);
+}
+.ks-thread__column
+  > [data-message-id][data-found]
+  > .ks-user:where(:not(:has(> :is(.ks-user__bubble, .ks-from, .ks-genui-action))))
+  .ks-user__attachments
+  [data-attachment-tile='file'] {
+  --ks-found-base: var(--bg-subtle);
+}
+.ks-thread__column
+  > [data-message-id][data-found]
+  > .ks-user:where(:not(:has(> :is(.ks-user__bubble, .ks-from, .ks-genui-action))))
+  .ks-user__attachments
+  [data-attachment-tile='image'] {
+  --ks-found-base: transparent;
+  --ks-found-ring:
+    0 0 0 1.5px color-mix(in srgb, var(--attention-dot) 55%, transparent), 0 0 0 3px var(--match);
+  --ks-found-ring-end: 0 0 0 1.5px transparent, 0 0 0 3px transparent;
 }
 @keyframes ks-found {
   0%,
@@ -1403,8 +1728,48 @@
     background-color: transparent;
   }
 }
+@keyframes ks-user-found {
+  0%,
+  40% {
+    background-color: var(--ks-found-bg);
+    box-shadow: var(--ks-found-ring);
+  }
+  100% {
+    background-color: var(--ks-found-base);
+    box-shadow: var(--ks-found-ring-end);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
-  .ks-thread__column > [data-message-id][data-found] {
+  .ks-thread__column > [data-message-id][data-found],
+  .ks-thread__column > [data-message-id][data-found] > .ks-user > :is(.ks-user__bubble, .ks-from),
+  .ks-thread__column
+    > [data-message-id][data-found]
+    > .ks-user
+    > .ks-genui-action
+    > .ks-genui-action__row,
+  .ks-thread__column
+    > [data-message-id][data-found]
+    > .ks-user
+    .ks-user__attachments
+    [data-attachment-tile] {
+    animation: none;
+  }
+}
+:root[data-reduce-motion='always'] {
+  & .ks-thread__column > [data-message-id][data-found],
+  & .ks-thread__column > [data-message-id][data-found] > .ks-user > :is(.ks-user__bubble, .ks-from),
+  &
+    .ks-thread__column
+    > [data-message-id][data-found]
+    > .ks-user
+    > .ks-genui-action
+    > .ks-genui-action__row,
+  &
+    .ks-thread__column
+    > [data-message-id][data-found]
+    > .ks-user
+    .ks-user__attachments
+    [data-attachment-tile] {
     animation: none;
   }
 }
@@ -1502,12 +1867,21 @@
     transform: translateY(4px);
   }
 }
-/* Grows to 18 px across, clear of the row's hover well. */
+/* 扩张至 18px 直径并避让悬停背景槽；通过中间关键帧拟合 ease-out 衰减，适配 20fps 步进限帧。 */
 @keyframes ks-step-pulse {
-  from {
+  0% {
     opacity: 0.4;
+    transform: scale(1);
   }
-  to {
+  25% {
+    opacity: 0.16;
+    transform: scale(1.52);
+  }
+  55% {
+    opacity: 0.04;
+    transform: scale(1.74);
+  }
+  100% {
     opacity: 0;
     transform: scale(1.8);
   }
@@ -1528,134 +1902,46 @@
     transform: translateX(-75%);
   }
 }
-/* Auto-collapsed intermediate process bar for a finished turn, sitting above the final reply. */
-.ks-turn-collapse-wrap {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
+/* A finished turn folded into one run: the agent's words and the entries that keep their own look
+   stand on the run's rail where they came, the words with a hollow dot. */
+.ks-thread .ui-tcc-group__list > :is(.ks-fold-note, .ks-fold-row) {
+  position: relative;
   min-width: 0;
+  padding-left: var(--ks-gutter);
 }
-.ks-turn-collapse {
-  display: inline-flex;
-  align-items: center;
-  justify-self: start;
-  gap: 7px;
-  max-width: calc(100% + 6px);
-  min-width: 0;
-  margin-left: -6px;
-  padding: 5px 10px 5px 6px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 13px;
-  line-height: 1.35;
-  text-align: left;
-  cursor: pointer;
-  transition:
-    background-color var(--duration-fast) var(--ease-standard),
-    color var(--duration-fast) var(--ease-standard);
+.ks-thread .ui-tcc-group__list > .ks-fold-note {
+  padding-top: 5px;
+  padding-bottom: 9px;
 }
-.ks-turn-collapse:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+.ks-thread .ui-tcc-group__list > :is(.ks-fold-note, .ks-fold-row):not(:last-child)::before,
+.ks-thread .ui-tcc-group__list > :is(.ks-fold-note[data-kind='message'], .ks-fold-row)::after {
+  content: '';
+  position: absolute;
+  pointer-events: none;
 }
-.ks-turn-collapse:focus-visible {
-  outline: 1.5px solid var(--focus-ring-color);
-  outline-offset: 1px;
+.ks-thread .ui-tcc-group__list > :is(.ks-fold-note, .ks-fold-row):not(:last-child)::before {
+  z-index: 1;
+  top: 0;
+  bottom: -11px;
+  left: calc(var(--ks-rail-x) - 0.75px);
+  width: 1.5px;
+  border-radius: 1px;
+  background: var(--thread-rail);
 }
-.ks-turn-collapse__chevron {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-tertiary);
-  transition: transform var(--duration-fast) var(--ease-standard);
+.ks-thread .ui-tcc-group__list > :is(.ks-fold-note[data-kind='message'], .ks-fold-row)::after {
+  z-index: 2;
+  top: 11px;
+  left: calc(var(--ks-rail-x) - 4px);
+  box-sizing: border-box;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--thread-rail);
+  box-shadow: 0 0 0 2px var(--bg-app);
 }
-.ks-turn-collapse-wrap[data-open] > .ks-turn-collapse .ks-turn-collapse__chevron {
-  transform: rotate(90deg);
-}
-.ks-turn-collapse:hover .ks-turn-collapse__chevron {
-  color: var(--text-primary);
-}
-.ks-turn-collapse__icons {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  margin-right: 1px;
-}
-.ks-turn-collapse__dot {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 5px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-subtle);
-  color: var(--text-tertiary);
-  margin-left: -4px;
-}
-.ks-turn-collapse__dot:first-child {
-  margin-left: 0;
-}
-.ks-turn-collapse__label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.ks-turn-collapse__failed {
-  flex: none;
-  color: var(--danger);
-  font-size: 12px;
-  white-space: nowrap;
-}
-.ks-turn-collapse__time {
-  flex: none;
-  color: var(--text-tertiary);
-  font-variant-numeric: tabular-nums;
-  font-size: 12px;
-  white-space: nowrap;
-}
-.ks-turn-collapse__badge {
-  flex: none;
-  font-size: 11px;
-  line-height: 1.4;
-  color: var(--text-tertiary);
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: var(--bg-subtle);
-  white-space: nowrap;
-}
-.ks-turn-collapse__body {
-  display: grid;
-  grid-template-rows: 0fr;
-  transition: grid-template-rows 260ms var(--ease-out-quint);
-}
-.ks-turn-collapse-wrap[data-open] > .ks-turn-collapse__body {
-  grid-template-rows: 1fr;
-  transition: grid-template-rows 320ms var(--ease-out-quint);
-}
-.ks-turn-collapse__clip {
-  overflow: hidden;
-  min-height: 0;
-  margin-left: -8px;
-  padding-left: 8px;
-}
-.ks-turn-collapse__content {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-  margin: 4px 0 2px 6px;
-  padding: 2px 0 2px 14px;
-  border-left: 1px solid var(--border-subtle);
-}
-.ks-turn-collapse__content--steps {
-  gap: 0;
-}
-.ks-turn-collapse__content .ui-tcc {
-  --ks-card-x: 0px;
+.ks-thread .ui-tcc-group__list > .ks-fold-note[data-kind='message']::after {
+  border: 1.5px solid var(--thread-rail);
+  background: var(--bg-app);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1672,15 +1958,13 @@
   .ks-compaction-words > span {
     transition: none;
   }
-  .ks-turn-collapse,
-  .ks-turn-collapse__chevron,
-  .ks-turn-collapse__body,
-  .ks-turn-collapse-wrap[data-open] > .ks-turn-collapse__body,
   .ks-thread .ui-tcc::after,
   .ks-thread .ui-tcc > .ui-tcc__top,
   .ks-thread .ui-tcc > .ui-tcc__body .ui-tcc__sections,
+  .ks-thread .ui-tcc > .ui-tcc__body .ui-tcc__foot,
   .ks-thread .ui-tcc[data-open] > .ui-tcc__top,
   .ks-thread .ui-tcc[data-open] > .ui-tcc__body .ui-tcc__sections,
+  .ks-thread .ui-tcc[data-open] > .ui-tcc__body .ui-tcc__foot,
   .ks-thread :is(.ui-tcc, .ui-tcc-group) > .ui-tcc__body {
     transition: none;
   }
@@ -1688,6 +1972,9 @@
 :root[data-reduce-motion='always'] {
   & .ui-tcc__glint {
     display: none;
+  }
+  & .ui-tcc__spinner {
+    animation: none;
   }
   & .ks-thread .ui-tcc-group__list > .ui-tcc::before,
   & .ks-thread .ui-tcc-group__list > .ui-tcc > .ui-tcc__top,
@@ -1702,13 +1989,11 @@
   & .ks-compaction-words > span {
     transition: none;
   }
-  & .ks-turn-collapse,
-  & .ks-turn-collapse__chevron,
-  & .ks-turn-collapse__body,
-  & .ks-turn-collapse-wrap[data-open] > .ks-turn-collapse__body,
   & .ks-thread .ui-tcc::after,
   & .ks-thread .ui-tcc > .ui-tcc__top,
   & .ks-thread .ui-tcc > .ui-tcc__body .ui-tcc__sections,
+  & .ks-thread .ui-tcc > .ui-tcc__body .ui-tcc__foot,
+  & .ks-thread .ui-tcc[data-open] > .ui-tcc__body .ui-tcc__foot,
   & .ks-thread :is(.ui-tcc, .ui-tcc-group) > .ui-tcc__body {
     transition: none;
   }
@@ -1756,6 +2041,78 @@
 }
 .ks-permission .ui-prc__why {
   margin: 6px 14px 0 52px !important;
+}
+.ks-permission__why-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  white-space: normal;
+}
+.ks-permission__reason-text {
+  white-space: pre-line;
+}
+.ks-permission__review {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  white-space: normal;
+}
+.ks-permission__review-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 6px;
+}
+.ks-permission__review-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  min-height: 18px;
+  padding: 0 6px 0 5px;
+  border-radius: 4px;
+  background: var(--info-tint);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--info);
+}
+.ks-permission__review[data-tone='escalated-hard'] .ks-permission__review-badge {
+  background: var(--warning-tint);
+  color: var(--warning);
+}
+.ks-permission__review[data-tone='approved'] .ks-permission__review-badge {
+  background: var(--success-tint);
+  color: var(--success);
+}
+.ks-permission__review-mode {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  min-height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--thread-quiet);
+}
+.ks-permission__review-trigger {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--thread-prose);
+}
+.ks-permission__review-detail {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--thread-muted);
+  overflow-wrap: anywhere;
 }
 .ks-permission .ui-prc__preview {
   margin-top: 10px;
@@ -2586,6 +2943,68 @@
   font-size: 12.5px;
   color: var(--thread-muted);
 }
+.ks-suggest__revoke {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: var(--hairline) solid var(--border-subtle);
+  background: transparent;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard);
+}
+.ks-suggest__revoke:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-default);
+  color: var(--text-primary);
+}
+.ks-suggest__revoke:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.ks-suggest-invalid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  border-radius: 12px;
+  border: var(--hairline) solid var(--border-subtle);
+  background: var(--bg-sidebar);
+  padding: 12px 14px;
+  opacity: 0.72;
+}
+.ks-suggest-invalid__badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  border-radius: 999px;
+  border: var(--hairline) solid var(--border-subtle);
+  background: var(--bg-subtle);
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.ks-suggest-invalid__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+  border-top: var(--hairline) solid var(--border-subtle);
+  padding-top: 8px;
+}
 .ks-plan__preview {
   display: flex;
   flex-direction: column;
@@ -2946,6 +3365,12 @@
   font-weight: 500;
   color: var(--shell-ink);
 }
+.ks-header-group:is([data-header-tier='mid'], [data-header-tier='narrow'], [data-header-tier='xs'])
+  .ks-workspace-chip--single {
+  justify-content: center;
+  width: 28px;
+  padding: 0;
+}
 .ks-header-group[data-header-tier='mid'] .ks-worktree-chip .ks-chip__text {
   max-width: 78px;
 }
@@ -2976,6 +3401,11 @@
   min-width: 0;
   gap: 3px;
   padding: 0 5px;
+}
+/* 窄屏折叠为纯图标胶囊后锁定不收缩，防止 shrink-1000 压扁胶囊导致图标裁切或溢出。 */
+.ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs'])
+  .ks-crumb:has(.ks-crumb__label) {
+  flex-shrink: 0;
 }
 .ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs']) .ks-crumb__label,
 .ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs']) .ks-round-badge__full {
@@ -3241,6 +3671,431 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.ks-workspace-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.ks-workspace-section:first-child {
+  border-top: 0;
+}
+.ks-workspace-section--folders {
+  padding-bottom: 4px;
+}
+.ks-workspace-section--folders .ks-workspace-pop__list {
+  padding: 0;
+}
+.ks-workspace-section--folders .ks-workspace-pop__warn,
+.ks-workspace-section--folders .ks-workspace-pop__note {
+  margin: 0;
+}
+.ks-workspace-section__head {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px;
+}
+.ks-workspace-section__title {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.ks-workspace-section__count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+}
+.ks-workspace-section__add {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--control-on);
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+.ks-workspace-section__add:hover:not(:disabled) {
+  background: var(--control-on-tint);
+}
+.ks-workspace-section__add:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+.ks-workspace-section__add:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.ks-workspace-open-split {
+  display: flex;
+  align-items: stretch;
+  overflow: hidden;
+  border: var(--hairline) solid var(--border-default);
+  border-radius: 8px;
+  background: var(--bg-surface);
+}
+.ks-workspace-open-split__main {
+  display: flex;
+  flex: 1;
+  gap: 7px;
+  align-items: center;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+.ks-workspace-open-split__main:hover {
+  background: var(--bg-hover);
+}
+.ks-workspace-open-split__main:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+.ks-workspace-open-split__toggle {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-left: var(--hairline) solid var(--border-default);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.ks-workspace-open-split__toggle:hover,
+.ks-workspace-open-split__toggle[aria-expanded='true'] {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.ks-workspace-open-split__toggle:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+.ks-workspace-open-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 228px;
+  overflow-y: auto;
+  padding: 4px;
+  border: var(--hairline) solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+}
+.ks-workspace-open-list__group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.ks-workspace-open-list__label {
+  padding: 4px 7px 2px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+}
+.ks-workspace-open-list__state {
+  padding: 6px 8px;
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+.ks-workspace-open-list__footer {
+  padding-top: 4px;
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.ks-workspace-open-item {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+.ks-workspace-open-item:hover {
+  background: var(--bg-hover);
+}
+.ks-workspace-open-item:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+.ks-workspace-open-item__check {
+  flex: none;
+  color: var(--control-on);
+}
+.ks-workspace-scripts-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  align-items: flex-start;
+  padding: 9px 10px;
+  border: var(--hairline) dashed var(--border-default);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+}
+.ks-workspace-scripts-empty__text {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-tertiary);
+}
+.ks-workspace-scripts-empty__btn {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  border: var(--hairline) solid var(--border-default);
+  border-radius: 6px;
+  background: var(--bg-surface);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+.ks-workspace-scripts-empty__btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.ks-workspace-scripts-empty__btn:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+.ks-workspace-scripts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.ks-workspace-script-row {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  min-width: 0;
+  border-radius: 7px;
+  transition: background-color 120ms ease;
+}
+.ks-workspace-script-row:hover,
+.ks-workspace-script-row:focus-within {
+  background: var(--bg-hover);
+}
+.ks-workspace-script-row__run {
+  display: flex;
+  flex: 1;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  font: inherit;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+.ks-workspace-script-row__run:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+.ks-workspace-script-row__run:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.ks-workspace-script-row__icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+.ks-workspace-script-row:hover .ks-workspace-script-row__icon {
+  background: var(--control-on-tint);
+  color: var(--control-on);
+}
+.ks-workspace-script-row__name {
+  display: block;
+  overflow: hidden;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--text-primary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-workspace-script-row__cmd {
+  display: block;
+  overflow: hidden;
+  margin-top: 1px;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-workspace-script-row__actions {
+  display: inline-flex;
+  flex: none;
+  gap: 1px;
+  align-items: center;
+  padding-right: 4px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.ks-workspace-script-row:hover .ks-workspace-script-row__actions,
+.ks-workspace-script-row:focus-within .ks-workspace-script-row__actions {
+  opacity: 1;
+}
+.ks-workspace-script-act {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.ks-workspace-script-act:hover:not(:disabled) {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+.ks-workspace-script-act--danger:hover:not(:disabled) {
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+.ks-workspace-script-act:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+.ks-workspace-script-act:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+.ks-workspace-form {
+  display: flex;
+  flex-direction: column;
+}
+.ks-workspace-form__body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+}
+.ks-workspace-form__field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.ks-workspace-form__label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.ks-workspace-icon-grid {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 4px;
+}
+.ks-workspace-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  height: 28px;
+  padding: 0;
+  border: var(--hairline) solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+.ks-workspace-icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.ks-workspace-icon-btn--active {
+  border-color: var(--control-on);
+  background: var(--control-on-tint);
+  color: var(--control-on);
+}
+.ks-workspace-icon-btn:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+.ks-workspace-form__hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-tertiary);
+}
+.ks-workspace-form__error {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--danger);
+}
+.ks-workspace-form__foot {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 8px 12px 10px;
+  border-top: var(--hairline) solid var(--border-subtle);
+}
 .ks-plan-chip {
   flex: none;
 }
@@ -3477,7 +4332,9 @@
   }
 }
 /* App Shell's buttons inherit their color, which outranks a color utility. */
+/* 顶栏左侧导航胶囊统一左对齐，避免收缩时继承按钮居中对齐导致左侧图标被裁切。 */
 .ks-crumb {
+  justify-content: flex-start;
   color: var(--shell-muted);
 }
 .ks-title,
@@ -3695,6 +4552,7 @@
   place-items: center;
   width: 16px;
   color: var(--shell-muted);
+  --agent-dot-ring: var(--shell-card);
 }
 .ks-family__main {
   display: flex;
@@ -3944,6 +4802,28 @@
 .ks-family__show-more:focus-visible {
   outline: 1.5px solid var(--focus);
   outline-offset: -1px;
+}
+.ks-family__foot {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 12px 10px;
+  border-top: var(--hairline) solid var(--border-subtle);
+  background: var(--bg-subtle);
+}
+.ks-family__foot-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--shell-muted);
+}
+.ks-family__foot-note > svg {
+  flex: none;
+  margin-top: 1px;
 }
 
 /* Native session branch navigator (Pi). */
@@ -4202,7 +5082,8 @@
 }
 .ks-jump[data-mark='waiting'] circle[data-cell='4'] {
   opacity: 1;
-  animation: ks-jump-beat 1.4s ease-in-out infinite;
+  /* 等待态中心点心跳按 20fps 步进限帧，避免在 100/120Hz 高刷屏上持续满帧重绘。 */
+  animation: ks-jump-beat 1.4s steps(28, end) infinite;
 }
 .ks-jump[data-mark='failed'] circle {
   fill: var(--danger);
@@ -4260,6 +5141,9 @@
   width: 36px;
   height: 0;
 }
+.ks-outline[data-compact] {
+  width: 22px;
+}
 .ks-outline__row {
   position: absolute;
   top: -5px;
@@ -4272,7 +5156,11 @@
   cursor: pointer;
   transition: transform 260ms var(--ease-out-quint);
 }
+.ks-outline[data-compact] > .ks-outline__row {
+  padding-left: 5px;
+}
 .ks-outline__dash {
+  flex-shrink: 0;
   width: 20px;
   height: 2px;
   border-radius: 1px;
@@ -4310,6 +5198,13 @@
   width: 26px;
   border-radius: var(--radius-sm);
   pointer-events: none;
+}
+.ks-outline[data-compact] > .ks-outline__keys {
+  left: 3px;
+  width: 17px;
+}
+.ks-outline[data-compact] > .ks-outline__keys:focus-visible {
+  outline-offset: 1px;
 }
 /* The ring is drawn around the packed rail, so the pointer spreading it hides the ring. */
 .ks-outline[data-open] > .ks-outline__keys {
@@ -4390,14 +5285,16 @@
   color: var(--thread-faint);
 }
 
-/* Quote, reply to, or ask in side chat about a selected passage: one ink capsule above it. */
+/* 对话划词悬浮操作条（引用 / 回复 / 侧聊）：复用独立浮层语义 token，暗色下呈深灰浮层与柔和微亮描边。 */
 .ks-reply-pills {
   display: flex;
   align-items: center;
   padding: 2px;
   border-radius: 999px;
-  background: var(--thread-ink);
-  box-shadow: var(--thread-pill-shadow);
+  background: var(--tooltip-bg);
+  box-shadow:
+    inset 0 0 0 1px var(--tooltip-border),
+    var(--thread-pill-shadow);
 }
 .ks-reply-pop {
   padding: 0;
@@ -4412,11 +5309,11 @@
   background: none;
   font-size: 12px;
   font-weight: 500;
-  color: var(--bg-app);
+  color: var(--tooltip-fg);
 }
 .ks-reply-pill:hover {
-  background: color-mix(in srgb, var(--bg-app) 16%, transparent);
-  color: var(--bg-app);
+  background: color-mix(in srgb, var(--tooltip-fg) 16%, transparent);
+  color: var(--tooltip-fg);
 }
 .ks-reply-pill + .ks-reply-pill {
   position: relative;
@@ -4429,7 +5326,7 @@
   top: 6px;
   bottom: 6px;
   width: 1px;
-  background: color-mix(in srgb, var(--bg-app) 28%, transparent);
+  background: color-mix(in srgb, var(--tooltip-fg) 28%, transparent);
 }
 
 /* A comment's number, at the end of its passage in the thread and on its row in the composer:
@@ -5113,6 +6010,7 @@
   border-radius: 10px;
   font-weight: 400;
   text-align: left;
+  --agent-dot-ring: var(--thread-card);
 }
 .ks-subagent__head:hover {
   background: var(--thread-hover);
@@ -5159,6 +6057,7 @@
   border-radius: 16px;
   background: var(--thread-card);
   box-shadow: var(--thread-card-shadow);
+  --agent-dot-ring: var(--thread-card);
   font-size: 13px;
   color: var(--thread-text);
 }
@@ -5182,6 +6081,79 @@
   border-radius: 10px;
   font-size: 13px;
   line-height: 20px;
+}
+
+/* Thread-end plan limit reached notice card, aligned with mobile LimitReachedNotice. */
+.ks-limit-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-top: 14px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  box-shadow:
+    inset 0 0 0 1px var(--border-subtle),
+    var(--elevation-card);
+}
+.ks-limit-notice__ring {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  margin-top: 1px;
+  border: 3.5px solid var(--limit-bad);
+  border-radius: 999px;
+}
+.ks-limit-notice__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.ks-limit-notice__head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+.ks-limit-notice__title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--thread-ink);
+}
+.ks-limit-notice__reset {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--plan-bad-chip);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  color: var(--plan-bad-chip-text);
+}
+.ks-limit-notice__account {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--thread-muted);
+}
+.ks-limit-notice__note {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--thread-text);
+}
+.ks-limit-notice__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 10px;
 }
 
 /* A publish to the Kettu Marketplace on Approval Card: the listing's line, who sees it, a table of
@@ -5583,4 +6555,61 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.ks-project-config-banner__card {
+  background: var(--warning-tint);
+  box-shadow: inset 0 0 0 var(--hairline) var(--tone-amber-edge);
+  color: var(--warning);
+}
+.ks-project-config-banner__action {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
+  box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--warning) 28%, transparent);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--warning);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--duration-fast) var(--ease-standard);
+}
+.ks-project-config-banner__action:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--warning) 22%, transparent);
+}
+.ks-project-config-banner__action:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.ks-project-config-banner__action:focus-visible,
+.ks-project-config-banner__close:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: 1px;
+}
+.ks-project-config-banner__close {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  color: var(--warning);
+  opacity: 0.72;
+  cursor: pointer;
+  transition:
+    background var(--duration-fast) var(--ease-standard),
+    opacity var(--duration-fast) var(--ease-standard);
+}
+.ks-project-config-banner__close:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
+  opacity: 1;
+}
+.ks-project-config-banner__close:disabled {
+  opacity: 0.4;
+  cursor: default;
 }

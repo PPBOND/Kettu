@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@renderer/components/ui/button'
+import { isShellResizing, observeShellResize } from '@renderer/features/shell/shell-resize'
 import { cn } from '@renderer/lib/utils'
 
 interface Measured {
@@ -14,12 +15,30 @@ let sharedObserver: ResizeObserver | null = null
 // Heights measured out of view, committed on the next frame.
 const later = new Map<Measured, number>()
 let laterFrame = 0
+// Clamps resized while the shell is actively dragged are measured once when the drag finishes.
+const deferredDuringResize = new Set<Measured>()
+let stopShellResizeWatch: (() => void) | null = null
 
 function commitLater(): void {
   laterFrame = 0
   const heights = [...later]
   later.clear()
   for (const [m, height] of heights) m.setHeight(height)
+}
+
+function flushMeasured(changed: Iterable<Measured>): void {
+  const now: [Measured, number][] = []
+  for (const m of changed) {
+    if (!m.el.isConnected) continue
+    const box = m.el.getBoundingClientRect()
+    if (box.bottom > 0 && box.top < window.innerHeight) now.push([m, m.el.scrollHeight])
+    else later.set(m, m.el.scrollHeight)
+  }
+  if (later.size > 0 && laterFrame === 0) laterFrame = requestAnimationFrame(commitLater)
+  if (now.length === 0) return
+  flushSync(() => {
+    for (const [m, height] of now) m.setHeight(height)
+  })
 }
 
 /**
@@ -38,17 +57,21 @@ function observer(): ResizeObserver {
       const measured = measuredBy.get(entry.target)
       if (measured) changed.add(measured)
     }
-    const now: [Measured, number][] = []
-    for (const m of changed) {
-      const box = m.el.getBoundingClientRect()
-      if (box.bottom > 0 && box.top < window.innerHeight) now.push([m, m.el.scrollHeight])
-      else later.set(m, m.el.scrollHeight)
+    if (changed.size === 0) return
+    if (isShellResizing()) {
+      for (const m of changed) deferredDuringResize.add(m)
+      stopShellResizeWatch ??= observeShellResize(null, (resizing) => {
+        if (resizing) return
+        stopShellResizeWatch?.()
+        stopShellResizeWatch = null
+        if (deferredDuringResize.size === 0) return
+        const batch = [...deferredDuringResize]
+        deferredDuringResize.clear()
+        flushMeasured(batch)
+      })
+      return
     }
-    if (later.size > 0 && laterFrame === 0) laterFrame = requestAnimationFrame(commitLater)
-    if (now.length === 0) return
-    flushSync(() => {
-      for (const [m, height] of now) m.setHeight(height)
-    })
+    flushMeasured(changed)
   })
   return sharedObserver
 }
@@ -67,6 +90,7 @@ export function Clamp({
   children,
   className,
   buttonClassName,
+  footerExtra,
 }: {
   maxHeight: number
   /** The button's label while clamped; defaults to "Show more". */
@@ -82,6 +106,8 @@ export function Clamp({
   children: ReactNode
   className?: string
   buttonClassName?: string
+  /** 置于「显示更多 / 收起」同一行的附加注脚（如思考译文来源） */
+  footerExtra?: ReactNode
 }) {
   const { t } = useTranslation('session')
   const ref = useRef<HTMLDivElement>(null)
@@ -129,6 +155,18 @@ export function Clamp({
 
   const tall = height > maxHeight + 24
   const clamped = tall && !open
+  const hasFooterExtra = footerExtra != null && footerExtra !== false
+  const toggleButton = tall ? (
+    <Button
+      variant="quiet"
+      size="xs"
+      aria-expanded={open}
+      className={cn('self-start', buttonClassName)}
+      onClick={() => setOpen((o) => !o)}
+    >
+      {open ? (less ?? t('clamp.less')) : (more ?? t('clamp.more'))}
+    </Button>
+  ) : null
   return (
     <>
       <div
@@ -142,16 +180,18 @@ export function Clamp({
       >
         {children}
       </div>
-      {tall && (
-        <Button
-          variant="quiet"
-          size="xs"
-          aria-expanded={open}
-          className={cn('self-start', buttonClassName)}
-          onClick={() => setOpen((o) => !o)}
-        >
-          {open ? (less ?? t('clamp.less')) : (more ?? t('clamp.more'))}
-        </Button>
+      {hasFooterExtra ? (
+        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+          {toggleButton}
+          {toggleButton && (
+            <span className="text-caption text-tertiary/50 select-none" aria-hidden="true">
+              ·
+            </span>
+          )}
+          {footerExtra}
+        </div>
+      ) : (
+        toggleButton
       )}
     </>
   )

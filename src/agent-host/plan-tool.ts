@@ -52,7 +52,11 @@ export const PLAN_TOOLS: Tool[] = [
   {
     name: PLAN_TOOL,
     title: 'Set plan',
-    description: `Shows a brief progress plan in the session's top bar. ${PLAN_GUIDANCE}`,
+    // 规则只放在 PLAN_PROMPT：每个列出本工具的会话都会在指令中收到它，描述里再写一遍只会让
+    // 预先加载工具的 agent 每次请求多付一份 token；子 agent 看不到主会话指令，故保留其禁用规则。
+    description:
+      "Shows a brief progress plan in the session's top bar, following the plan rules in your " +
+      'instructions. Subagents must not call this tool.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -92,8 +96,8 @@ export const PLAN_TOOLS: Tool[] = [
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-    // Claude Code defers MCP tools behind a search; this one must be listed from the start.
-    _meta: { 'anthropic/alwaysLoad': true },
+    // Claude Code and agy 1.5.26+ defer MCP tools; this one must be listed from the start.
+    _meta: { 'anthropic/alwaysLoad': true, 'antigravity/alwaysLoad': true },
   },
 ]
 

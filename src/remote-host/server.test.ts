@@ -24,6 +24,7 @@ import { BACKGROUND_PACE_MS, PROTOCOL_VERSION } from '@shared/remote/protocol'
 import type { MediaReadResult } from '@shared/remote/streams'
 import { encodeRelayBytes, importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
 import { startTestHost, type TestHost } from '../agent-host/testing/harness'
+import { tempFolder } from '../agent-host/testing/temp'
 import { ActivityLog } from './activity'
 import { DeviceStore } from './devices'
 import { DiscoveryRequests } from './discovery'
@@ -38,9 +39,14 @@ import { memoryPorts, memoryTransports } from './testing/memory'
 const base64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString('base64')
 
 let agent: TestHost | null = null
+let agentStarting: Promise<TestHost> | null = null
 const cleanups: (() => Promise<void>)[] = []
 
 afterEach(async () => {
+  if (agentStarting) {
+    await agentStarting.catch(() => {})
+    agentStarting = null
+  }
   await agent?.stop()
   agent = null
   for (const cleanup of cleanups.splice(0)) await cleanup()
@@ -65,14 +71,27 @@ async function setup(
     clientId?: string | null
     /** The host's OS hostname, separate from its display name. */
     systemName?: string
+    /** Eagerly start a full in-process AgentHost for tests that touch `t.agent` directly. */
+    withAgent?: boolean
   } = {},
 ) {
   const signedIn = { account: options.account ?? null, clientId: options.clientId ?? null }
-  agent = await startTestHost()
+  const dir = await tempFolder('kettu-remote-')
+  const ensureAgent = (): Promise<TestHost> => {
+    if (agent) return Promise.resolve(agent)
+    if (!agentStarting) {
+      agentStarting = startTestHost({ userDataPath: dir }).then((started) => {
+        agent = started
+        return started
+      })
+    }
+    return agentStarting
+  }
+  if (options.withAgent) await ensureAgent()
   const logs: string[] = []
   const log = (level: string, message: string) => logs.push(`${level}: ${message}`)
-  const devices = await DeviceStore.load(agent.dir, log, options.now)
-  const activity = await ActivityLog.load(agent.dir, log, options.now)
+  const devices = await DeviceStore.load(dir, log, options.now)
+  const activity = await ActivityLog.load(dir, log, options.now)
   const hostKey = await generateKeyPair()
   const phoneKey = await generateKeyPair()
   const phone = (await devices.add({
@@ -95,9 +114,11 @@ async function setup(
   discovery.setEnabled(true)
   // What reached the agent host, and whether its port was closed.
   const forwarded: unknown[] = []
-  const agentPorts: { closed: boolean }[] = []
+  const agentPorts: {
+    closed: boolean
+    device: Parameters<RemoteServerOptions['openAgentPort']>[0]
+  }[] = []
   let changes = 0
-  const host = agent.host
   const relayKey = await importRelayKey(await newRelaySeed())
   const relayId = await relayHostId(relayKey.publicKey)
   const joined: { id: string; via: string }[] = []
@@ -129,22 +150,54 @@ async function setup(
       version: '0.0.0-test',
       ...(options.systemName ? { systemName: options.systemName } : {}),
     },
-    uploads: path.join(agent.dir, 'remote', 'uploads'),
+    uploads: path.join(dir, 'remote', 'uploads'),
     openAgentPort: async (device) => {
       if (options.agentDown) return null
       const [remoteEnd, agentEnd] = memoryPorts()
-      const record = { closed: false }
+      const record = { closed: false, device }
       agentPorts.push(record)
       agentEnd.onClose(() => (record.closed = true))
-      const recording: PortChannel = {
-        ...agentEnd,
-        onMessage: (listener) =>
-          agentEnd.onMessage((data) => {
-            forwarded.push(data)
-            listener(data)
-          }),
+      if (agent) {
+        const recording: PortChannel = {
+          ...agentEnd,
+          onMessage: (listener) =>
+            agentEnd.onMessage((data) => {
+              forwarded.push(data)
+              listener(data)
+            }),
+        }
+        agent.host.connect(recording as Parameters<typeof agent.host.connect>[0], device)
+        return remoteEnd
       }
-      host.connect(recording as Parameters<typeof host.connect>[0], device)
+      // Boot AgentHost lazily on the first forwarded RPC so handshake/pairing/admin tests do not
+      // pay full SQLite + host startup overhead when they never send agent RPCs.
+      let hostListener: ((data: unknown) => void) | null = null
+      let connecting: Promise<void> | null = null
+      const pending: unknown[] = []
+      agentEnd.onMessage((data) => {
+        forwarded.push(data)
+        if (hostListener) {
+          hostListener(data)
+          return
+        }
+        pending.push(data)
+        if (!connecting) {
+          connecting = ensureAgent().then((started) => {
+            if (record.closed) return
+            const lazyPort: PortChannel = {
+              ...agentEnd,
+              onMessage: (listener) => {
+                hostListener = listener
+                for (const item of pending.splice(0)) listener(item)
+                return () => {
+                  if (hostListener === listener) hostListener = null
+                }
+              },
+            }
+            started.host.connect(lazyPort as Parameters<typeof started.host.connect>[0], device)
+          })
+        }
+      })
       return remoteEnd
     },
     changed: () => changes++,
@@ -207,7 +260,10 @@ async function setup(
     return heard.get(codeId)!.at(-1)!
   }
   return {
-    agent,
+    get agent(): TestHost {
+      if (!agent) throw new Error('Test accessed t.agent without setup({ withAgent: true })')
+      return agent
+    },
     server,
     notifications,
     hostKey,
@@ -237,7 +293,7 @@ async function setup(
 
 describe('a paired device', () => {
   it('provides model options to a list-hidden device before it sends a Bot message', async () => {
-    const t = await setup()
+    const t = await setup({ withAgent: true })
     const full = await t.connect()
     await full.first
     await full.port.request('sessions.create', {
@@ -271,7 +327,7 @@ describe('a paired device', () => {
   })
 
   it('hides existing project lists after reconnect without blocking normal host actions', async () => {
-    const t = await setup()
+    const t = await setup({ withAgent: true })
     const before = await t.connect()
     await before.first
     const privateSession = await before.port.request('sessions.create', {
@@ -361,7 +417,7 @@ describe('a paired device', () => {
   })
 
   it('keeps the full and isolated devices connected with separate project visibility and Bot chats', async () => {
-    const t = await setup({ admin: async () => ({ result: null }) })
+    const t = await setup({ withAgent: true, admin: async () => ({ result: null }) })
     const full = await t.connect()
     await full.first
     const privateSession = await full.port.request('sessions.create', {
@@ -540,7 +596,7 @@ describe('a paired device', () => {
   })
 
   it('is welcomed and runs a session with the fake agent, its events coming back', async () => {
-    const t = await setup()
+    const t = await setup({ withAgent: true })
     const device = await t.connect()
     expect(await device.first).toEqual({
       type: 'welcome',
@@ -550,9 +606,13 @@ describe('a paired device', () => {
         'bytes',
         'load',
         'tool-output-append',
+        'structured-diff',
         'session-list-delta',
         'session-scope',
         'response-stream',
+        'data-lane',
+        'file-transfer',
+        'host-fs',
       ],
       role: 'owner',
       device: { id: t.phone.id, name: 'Phone' },
@@ -583,7 +643,7 @@ describe('a paired device', () => {
   })
 
   it('is refused what needs main before the request reaches the agent host', async () => {
-    const t = await setup()
+    const t = await setup({ withAgent: true })
     const device = await t.connect()
     await device.first
     await expect(
@@ -596,10 +656,6 @@ describe('a paired device', () => {
     await expect(
       device.port.request('attachments.add', { source: { grantId: 'grant' }, thumb: null }),
     ).rejects.toMatchObject({ code: 'forbidden' })
-    // The page would be served on the host's own loopback address, for its own browser.
-    await expect(
-      device.port.request('files.preview', { sessionId: 'none', path: 'index.html' }),
-    ).rejects.toMatchObject({ code: 'forbidden' })
     await expect(
       device.port.request('files.upload', {
         projectPath: t.agent.project,
@@ -607,19 +663,62 @@ describe('a paired device', () => {
         source: { grantId: 'grant' },
       }),
     ).rejects.toMatchObject({ code: 'forbidden' })
+    // `files.preview` is now allowed for paired devices so desktop clients can auto-forward it.
+    await expect(
+      device.port.request('files.preview', { sessionId: 'none', path: 'index.html' }),
+    ).rejects.toMatchObject({ code: 'not_found' })
     expect(await device.port.request('projects.list', undefined)).toEqual([])
     const methods = t.forwarded.map((message) => (message as { method: string }).method)
-    expect(methods).toEqual(['projects.list'])
+    expect(methods).toEqual(['files.preview', 'projects.list'])
     expect(t.logs).toEqual([
       `warn: Device ${t.phone.id} asked for media.open, which devices may not call`,
       `warn: Device ${t.phone.id} asked for attachments.add, which devices may not call`,
-      `warn: Device ${t.phone.id} asked for files.preview, which devices may not call`,
       `warn: Device ${t.phone.id} asked for files.upload, which devices may not call`,
     ])
   })
 
+  it('allows paired devices to attach an outside host folder without modifying projects', async () => {
+    const t = await setup({ withAgent: true })
+    const device = await t.connect()
+    await device.first
+    const outside = await tempFolder('kettu-remote-attach-folder-')
+    const attached = await device.port.request('attachments.add', {
+      source: { folderPath: outside },
+      thumb: null,
+    })
+    expect(attached).toMatchObject({
+      type: 'folder',
+      name: path.basename(outside),
+      size: null,
+    })
+    expect(attached.uri).toMatch(/^file:\/\/.*\/$/)
+    expect(await device.port.request('projects.list', undefined)).toEqual([])
+    await device.port.request('attachments.remove', { id: attached.id })
+  })
+
+  it('allows paired devices to attach an outside host file without modifying projects', async () => {
+    const t = await setup({ withAgent: true })
+    const device = await t.connect()
+    await device.first
+    const outside = await tempFolder('kettu-remote-attach-file-')
+    const file = path.join(outside, 'reference.md')
+    await writeFile(file, '# Outside reference\n', 'utf8')
+    const attached = await device.port.request('attachments.add', {
+      source: { filePath: file },
+      thumb: null,
+    })
+    expect(attached).toMatchObject({
+      type: 'file',
+      name: 'reference.md',
+      mimeType: 'text/markdown',
+    })
+    expect(attached.uri).toMatch(/^file:\/\/.*\/reference\.md$/)
+    expect(await device.port.request('projects.list', undefined)).toEqual([])
+    await device.port.request('attachments.remove', { id: attached.id })
+  })
+
   it('allows paired devices to change project worktree setup commands by default', async () => {
-    const t = await setup()
+    const t = await setup({ withAgent: true })
     const device = await t.connect()
     await device.first
     const settings = { branchTemplate: 'kettu/{slug}', copy: [], setup: 'make', waitForSetup: true }
@@ -632,7 +731,7 @@ describe('a paired device', () => {
   })
 
   it("opens an artifact's frame, whose token alone names its files to the direct port", async () => {
-    const t = await setup()
+    const t = await setup({ withAgent: true })
     const device = await t.connect()
     await device.first
     await writeFile(path.join(t.agent.project, 'logo.png'), Buffer.from([0x89, 0x50]))
@@ -696,7 +795,7 @@ describe('a paired device', () => {
   })
 
   it('adds a project by the folder it names', async () => {
-    const t = await setup()
+    const t = await setup({ withAgent: true })
     const device = await t.connect()
     await device.first
     expect(await device.port.request('projects.add', { path: t.agent.project })).toMatchObject({
@@ -708,7 +807,7 @@ describe('a paired device', () => {
   })
 
   it('has its sessions closed at once when it is removed, and hears why when it comes back', async () => {
-    const t = await setup()
+    const t = await setup({ withAgent: true })
     const device = await t.connect()
     await device.first
     await device.port.request('agents.list', undefined)
@@ -761,9 +860,13 @@ describe("a device's notifications", () => {
         'bytes',
         'load',
         'tool-output-append',
+        'structured-diff',
         'session-list-delta',
         'session-scope',
         'response-stream',
+        'data-lane',
+        'file-transfer',
+        'host-fs',
         'push',
         'web-push',
         'standby',
@@ -800,9 +903,13 @@ describe("a device's notifications", () => {
         'bytes',
         'load',
         'tool-output-append',
+        'structured-diff',
         'session-list-delta',
         'session-scope',
         'response-stream',
+        'data-lane',
+        'file-transfer',
+        'host-fs',
         'standby',
       ],
     })
@@ -816,9 +923,13 @@ describe("a device's notifications", () => {
         'bytes',
         'load',
         'tool-output-append',
+        'structured-diff',
         'session-list-delta',
         'session-scope',
         'response-stream',
+        'data-lane',
+        'file-transfer',
+        'host-fs',
         'standby',
       ],
     })
@@ -828,7 +939,7 @@ describe("a device's notifications", () => {
   })
 
   it('answered from a notification after another answer, hear that it was answered', async () => {
-    const t = await setup({ push: true })
+    const t = await setup({ push: true, withAgent: true })
     const device = await t.connect(undefined, { protocol: { min: 1, max: PROTOCOL_VERSION } })
     await device.first
     const session = await device.port.request('sessions.create', {
@@ -856,7 +967,7 @@ describe("a device's notifications", () => {
   })
 
   it('know which sessions a device shows in front while it is in the foreground', async () => {
-    const t = await setup({ push: true })
+    const t = await setup({ push: true, withAgent: true })
     const device = await t.connect(undefined, { protocol: { min: 1, max: PROTOCOL_VERSION } })
     await device.first
     const session = await device.port.request('sessions.create', {
@@ -1220,7 +1331,7 @@ describe('hello and welcome', () => {
 
 describe('pairing', () => {
   it('adds a device whose secret checks out once the asker agrees, and runs its session', async () => {
-    const t = await setup()
+    const t = await setup({ withAgent: true })
     const secret = t.openCode()
     const padKey = await generateKeyPair()
     const pad = await t.pairWith(secret, padKey)
@@ -1682,6 +1793,33 @@ describe('pairing with a device of the account', () => {
     expect(messages).toEqual([{ type: 'closing', reason: 'rejected' }])
     expect(t.devices.list()).toHaveLength(1)
   })
+
+  it('lets the same approver correct the device name before confirmation while still rejecting other approvers', async () => {
+    const t = await setup()
+    const laptopKey = await generateKeyPair()
+    const exchange = await deviceDiscovery(await t.discover(laptopKey))
+    if (!('code' in exchange)) throw new Error('The host refused the exchange')
+    const messages = heard(exchange.channel)
+    await exchange.channel.send(LAPTOP_HELLO)
+    await expect.poll(() => t.discoveryEvents.length).toBe(1)
+
+    expect(t.discovery.answer(1, true, 'Mistyped laptop')).toBe(true)
+    // Another device or a rejection after owner approval still does not override the first answer.
+    expect(t.discovery.answer(1, true, 'Other device name', 'Phone')).toBe(false)
+    expect(t.discovery.answer(1, false, '')).toBe(false)
+    // Re-running `kettu requests add <name>` from the host updates the pending name.
+    expect(t.discovery.answer(1, true, 'Corrected laptop')).toBe(true)
+
+    await exchange.channel.send({ type: 'pair-confirm' })
+    const id = await deviceId(laptopKey.publicKey)
+    await expect
+      .poll(() => messages[0])
+      .toMatchObject({
+        type: 'welcome',
+        device: { id, name: 'Corrected laptop' },
+      })
+    expect(t.devices.get(id)?.name).toBe('Corrected laptop')
+  })
 })
 
 describe('a device name', () => {
@@ -1709,6 +1847,37 @@ describe('a device name', () => {
     ])
     // A rename does not reach the agent host.
     expect(t.forwarded).toEqual([])
+  })
+
+  it('updates open and resumed sessions when an already-paired device is re-added under a new name', async () => {
+    const t = await setup()
+    const device = await t.connect(undefined, { protocol: { min: 1, max: PROTOCOL_VERSION } })
+    const { resume: token } = (await device.first) as { resume: string }
+
+    const readded = await t.server.addDevice(
+      {
+        publicKey: t.phone.publicKey,
+        name: 'Corrected phone',
+        kind: t.phone.kind,
+        platform: t.phone.platform,
+        model: t.phone.model,
+      },
+      'account',
+    )
+    expect(readded?.name).toBe('Corrected phone')
+    await expect.poll(() => device.notices).toEqual([{ type: 'renamed', name: 'Corrected phone' }])
+
+    // Dropping and resuming the session must carry the updated name, never the stale pre-readd name.
+    device.close()
+    const resumed = await t.connect(undefined, {
+      protocol: { min: 1, max: PROTOCOL_VERSION },
+      resume: { token, received: device.received() },
+    })
+    expect(await resumed.first).toMatchObject({
+      type: 'welcome',
+      resumed: { request: 0 },
+      device: { id: t.phone.id, name: 'Corrected phone' },
+    })
   })
 
   it('stays when the new one is empty once cleaned up', async () => {
@@ -1828,7 +1997,7 @@ describe('reset', () => {
   })
 
   it('forgets the removed devices too, so each is dropped as a stranger after', async () => {
-    const t = await setup()
+    const t = await setup({ withAgent: true })
     const tabletKey = await generateKeyPair()
     const tablet = (await t.devices.add({
       publicKey: base64(tabletKey.publicKey),
@@ -1854,7 +2023,7 @@ describe('reset', () => {
 
 describe("a device's activity", () => {
   it('names a session by the title it had at the time', async () => {
-    const t = await setup()
+    const t = await setup({ withAgent: true })
     const device = await t.connect()
     await device.first
     const session = await device.port.request('sessions.create', {
@@ -2071,7 +2240,7 @@ describe("a desktop app's browser", () => {
   }
 
   it('opens a dev server here through a forward the agent host granted', async () => {
-    const t = await setup()
+    const t = await setup({ withAgent: true })
     const app = await t.connect(undefined, {
       client: { kind: 'desktop', version: '1.0.0', platform: 'macOS 26.1' },
       features: ['browser'],
@@ -2132,7 +2301,7 @@ describe("a desktop app's browser", () => {
   })
 
   it('grants explicit companion forward_ports while still refusing undeclared ports', async () => {
-    const t = await setup()
+    const t = await setup({ withAgent: true })
     const app = await t.connect(undefined, {
       client: { kind: 'desktop', version: '1.0.0', platform: 'macOS 26.1' },
       features: ['browser'],
@@ -2205,7 +2374,7 @@ describe("a desktop app's browser", () => {
   })
 
   it('is not one a phone’s port serves', async () => {
-    const t = await setup()
+    const t = await setup({ withAgent: true })
     const phone = await t.connect()
     await phone.first
     const created = await phone.port.request('sessions.create', {
@@ -2239,7 +2408,7 @@ describe("a desktop app's browser", () => {
   })
 
   it('lists and streams session browser tabs to paired devices with strict isolation and cleanup', async () => {
-    const t = await setup()
+    const t = await setup({ withAgent: true })
     const phone = await t.connect()
     await phone.first
     const app = await t.connect(undefined, {
@@ -2438,5 +2607,77 @@ describe('a device of another account', () => {
     if (!('code' in next)) throw new Error('The host refused the exchange')
     await next.channel.send({ ...LAPTOP_HELLO, account: 'account-a' })
     await expect.poll(() => t.discoveryEvents.length).toBe(1)
+  })
+})
+
+describe('control lane file.read and file.archive', () => {
+  it('streams arbitrary files with byte ranges and directories as live ZIP archives', async () => {
+    const t = await setup()
+    const device = await t.connect()
+    const welcome = (await device.first) as { features?: string[] }
+    expect(welcome.features).toEqual(expect.arrayContaining(['file-transfer', 'host-fs']))
+
+    const testDir = await tempFolder('kettu-file-read-')
+    const samplePath = path.join(testDir, 'sample.bin')
+    const sampleBytes = Buffer.from('0123456789abcdefghijklmnopqrstuvwxyz')
+    await writeFile(samplePath, sampleBytes)
+
+    const slice = (await (device.port.request as (m: string, p: unknown) => Promise<unknown>)(
+      'file.read',
+      { path: samplePath, offset: 10, length: 10 },
+    )) as {
+      kind: 'granted'
+      name: string
+      size: number
+      offset: number
+      length: number
+      bytes: { $stream: number; size?: number }
+    }
+    expect(slice.kind).toBe('granted')
+    expect(slice.name).toBe('sample.bin')
+    expect(slice.size).toBe(sampleBytes.length)
+    expect(slice.offset).toBe(10)
+    expect(slice.length).toBe(10)
+    const sliceBytes = await device.download(slice.bytes.$stream)
+    expect(Buffer.from(sliceBytes).toString('utf8')).toBe('abcdefghij')
+
+    // Directory returns is_directory for file.read
+    const dirRes = await (device.port.request as (m: string, p: unknown) => Promise<unknown>)(
+      'file.read',
+      { path: testDir },
+    )
+    expect(dirRes).toEqual({ kind: 'is_directory' })
+
+    // Live ZIP archive over control lane
+    const archive = (await (device.port.request as (m: string, p: unknown) => Promise<unknown>)(
+      'file.archive',
+      { paths: [samplePath], archiveName: 'bundle' },
+    )) as {
+      kind: 'granted'
+      archiveName: string
+      entryCount: number
+      bytes: { $stream: number; size?: number }
+    }
+    expect(archive.kind).toBe('granted')
+    expect(archive.archiveName).toBe('bundle.zip')
+    expect(archive.entryCount).toBe(1)
+    const zipBuf = Buffer.from(await device.download(archive.bytes.$stream))
+    expect(zipBuf.subarray(0, 4)).toEqual(Buffer.from([0x50, 0x4b, 0x03, 0x04]))
+    expect(zipBuf.includes(sampleBytes)).toBe(true)
+  })
+})
+
+describe('structured-diff hello negotiation', () => {
+  it('forwards structuredDiff to openAgentPort only when hello advertises structured-diff', async () => {
+    const t = await setup()
+    const legacy = await t.connect(undefined, { features: ['image-refs'] })
+    await legacy.first
+    expect(t.agentPorts[0]!.device.structuredDiff).toBeUndefined()
+    await legacy.close()
+
+    const modern = await t.connect(undefined, { features: ['image-refs', 'structured-diff'] })
+    await modern.first
+    expect(t.agentPorts[1]!.device.structuredDiff).toBe(true)
+    await modern.close()
   })
 })

@@ -6,6 +6,7 @@ import { INDEX_FILE, SearchIndex } from '../search/index'
 import { Indexer, type IndexerOptions } from '../search/indexer'
 import { IndexReads } from '../search/reads'
 import { ThreadDb, ThreadDbError } from './db'
+import { DiffCompactor, type DiffCompactorOptions } from './diff-compactor'
 import type { ThreadReply, ThreadRequest, ThreadWorkerData } from './protocol'
 import { prepareTransferable } from './transfer'
 
@@ -18,6 +19,7 @@ export function startThreadService(
   reply: (message: ThreadReply, transfer?: readonly ArrayBuffer[]) => void,
   now?: () => number,
   indexing?: IndexerOptions,
+  compaction?: DiffCompactorOptions,
 ): (request: ThreadRequest) => void {
   const log = (level: 'info' | 'warn' | 'error', message: string): void =>
     reply({ type: 'log', level, message })
@@ -34,6 +36,7 @@ export function startThreadService(
   const indexFile = path.join(path.dirname(file), INDEX_FILE)
   let indexer: Indexer | null = null
   let reads: IndexReads | null = null
+  let diffCompactor: DiffCompactor | null = null
   if (db) {
     try {
       if (!reader) {
@@ -45,6 +48,10 @@ export function startThreadService(
       reads = new IndexReads(indexFile, db, log, indexer)
     } catch (error) {
       log('error', `Search is unavailable, its index did not open: ${(error as Error).message}`)
+    }
+    if (!reader) {
+      diffCompactor = new DiffCompactor(db, log, compaction)
+      diffCompactor.start()
     }
   }
   let recoveries = db?.recoveries ?? 0
@@ -59,8 +66,37 @@ export function startThreadService(
       })
       return
     }
+    if (request.op === 'rebuildSearchIndex') {
+      if (!indexer) {
+        reply({
+          type: 'error',
+          id: request.id,
+          message: 'The search index is not open',
+          code: 'unavailable',
+          text: { key: 'threadDb.searchNotOpen' },
+        })
+        return
+      }
+      void indexer.rebuild().then(
+        () => {
+          reply({ type: 'result', id: request.id, value: null })
+        },
+        (error: unknown) => {
+          const known = error instanceof ThreadDbError ? error : null
+          reply({
+            type: 'error',
+            id: request.id,
+            message: (error as Error).message,
+            code: known?.code ?? null,
+            ...(known?.data ? { data: known.data } : {}),
+            ...(known?.text ? { text: known.text } : {}),
+          })
+        },
+      )
+      return
+    }
     try {
-      const answered = run(db, request, indexer, reads)
+      const answered = run(db, request, indexer, reads, diffCompactor)
       reply(
         {
           type: 'result',
@@ -84,6 +120,7 @@ export function startThreadService(
     if (db.recoveries !== recoveries) {
       recoveries = db.recoveries
       indexer?.recovered()
+      diffCompactor?.recovered()
       reply({ type: 'recovered' })
     }
   }
@@ -97,23 +134,16 @@ interface RunResult {
 
 function run(
   db: ThreadDb,
-  request: ThreadRequest,
+  request: Exclude<ThreadRequest, { op: 'rebuildSearchIndex' }>,
   indexer: Indexer | null,
   reads: IndexReads | null,
+  diffCompactor: DiffCompactor | null,
 ): RunResult {
   switch (request.op) {
-    case 'load': {
-      // 大线程条目以原始 JSON UTF-8 + Transferable 零拷贝回传，避免 worker 解析与 Structured Clone 双重编解码。
-      const loaded = db.loadEncoded(request.sessionId)
-      if (!loaded) return { value: null }
-      if (loaded.kind === 'parsed') return { value: loaded.thread }
-      const { view, transfer } = prepareTransferable(loaded.payload.entriesJson)
-      return {
-        value: transfer ? { ...loaded.payload, entriesJson: view } : loaded.payload,
-        encoding: 'thread-load',
-        ...(transfer ? { transfer: [transfer] } : {}),
-      }
-    }
+    case 'load':
+      return encodedResult(db.loadEncoded(request.sessionId))
+    case 'window':
+      return encodedResult(db.windowEncoded(request.sessionId, request.linkless))
     case 'blob': {
       // 大于阈值的二进制附件使用 Transferable 零拷贝回传宿主线程。
       const blob = db.blob(request.sessionId, request.hash)
@@ -125,15 +155,40 @@ function run(
       }
     }
     default:
-      return { value: runPlain(db, request, indexer, reads) }
+      return { value: runPlain(db, request, indexer, reads, diffCompactor) }
+  }
+}
+
+// 大线程条目以分片原始 JSON UTF-8 + Transferable 零拷贝回传，避免 worker 解析、巨型单块拼接与 Structured Clone 双重编解码。
+function encodedResult(loaded: ReturnType<ThreadDb['loadEncoded']>): RunResult {
+  if (!loaded) return { value: null }
+  if (loaded.kind === 'parsed') return { value: loaded.thread }
+  const transfers: ArrayBuffer[] = []
+  const seen = new Set<ArrayBuffer>()
+  const entryChunks = loaded.payload.entryChunks.map((chunk) => {
+    const { view, transfer } = prepareTransferable(chunk)
+    if (transfer && !seen.has(transfer)) {
+      seen.add(transfer)
+      transfers.push(transfer)
+    }
+    return view
+  })
+  return {
+    value: { ...loaded.payload, entryChunks },
+    encoding: 'thread-load',
+    ...(transfers.length > 0 ? { transfer: transfers } : {}),
   }
 }
 
 function runPlain(
   db: ThreadDb,
-  request: Exclude<ThreadRequest, { op: 'load' } | { op: 'blob' }>,
+  request: Exclude<
+    ThreadRequest,
+    { op: 'load' } | { op: 'window' } | { op: 'blob' } | { op: 'rebuildSearchIndex' }
+  >,
   indexer: Indexer | null,
   reads: IndexReads | null,
+  diffCompactor: DiffCompactor | null,
 ): unknown {
   switch (request.op) {
     case 'page':
@@ -148,6 +203,16 @@ function runPlain(
       return db.tail(request.sessionId, request.from, request.images, request.digest)
     case 'entry':
       return db.entry(request.sessionId, request.entryId, request.images)
+    case 'head':
+      return db.head(request.sessionId)
+    case 'latestTurnReply':
+      return db.latestTurnReply(request.sessionId)
+    case 'titleEntries':
+      return db.titleEntries(request.sessionId)
+    case 'byKind':
+      return db.byKind(request.sessionId, request.kind)
+    case 'history':
+      return db.history(request.sessionId, request.before, request.limit, request.cutAt)
     case 'write': {
       const before = indexer?.markBefore(request.sessionId) ?? null
       db.write(request.sessionId, request.change)
@@ -201,7 +266,11 @@ function runPlain(
       return artifact(db, request.call)
     case 'runtime':
       return db.runtime(request.call)
+    case 'closeSearchReader':
+      reads?.close()
+      return null
     case 'close':
+      diffCompactor?.stop()
       indexer?.stop()
       reads?.close()
       db.close()

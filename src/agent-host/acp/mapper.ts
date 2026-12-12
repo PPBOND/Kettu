@@ -4,24 +4,29 @@
 
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { AgentAccount } from '@shared/agent-host'
-import type {
-  ConfigOption,
-  ContentRef,
-  EntryChanges,
-  Patch,
-  PendingPermission,
-  PermissionKind,
-  PlanItem,
-  SlashCommand,
-  ThreadEntry,
-  TokenTotals,
-  ToolContent,
-  ToolEntry,
-  ToolKind,
-  UserContent,
+import { compactDiffItem } from '@shared/diff-hunks'
+import { WORKFLOW_CARD_TOOLS, workflowToolOfCall } from '@shared/mcp-call'
+import {
+  isToolContent,
+  type ConfigOption,
+  type ContentRef,
+  type DiffContent,
+  type EntryChanges,
+  type Patch,
+  type PendingPermission,
+  type PermissionKind,
+  type PlanItem,
+  type SlashCommand,
+  type ThreadEntry,
+  type TokenTotals,
+  type ToolContent,
+  type ToolEntry,
+  type ToolKind,
+  type UserContent,
 } from '@shared/thread'
 import type { ModelTokens } from '../connection'
 import { currentLocale, t } from '../i18n'
+import { parseAutoReview } from './agy-auto-review'
 import {
   appendContent,
   attachmentCount,
@@ -37,6 +42,7 @@ import {
   closeThoughts,
   commandDescription,
   firstUserMessage,
+  isPreambleSummaryTitle,
   lastEntry,
   mergeConfig,
   messageEntryId,
@@ -53,6 +59,7 @@ import {
   type MapperOutput,
   type SubagentState,
 } from '../session-updates'
+import { workflowToolStructured } from '../workflow/tools'
 
 /** Every `sessionUpdate` the SDK's unstable v1 schema accepts; others never reach the SDK. */
 export const KNOWN_UPDATES: ReadonlySet<string> = new Set([
@@ -237,13 +244,42 @@ export function toolContent(item: acp.ToolCallContent): ToolContent {
       return item.content.type === 'text'
         ? { type: 'markdown', markdown: toLf(item.content.text) }
         : { type: 'ref', ref: contentRef(item.content) }
-    case 'diff':
-      return {
-        type: 'diff',
-        path: item.path,
-        oldText: item.oldText == null ? null : toLf(item.oldText),
-        newText: toLf(item.newText),
+    case 'diff': {
+      const raw = item as acp.ToolCallContent & Partial<DiffContent>
+      const oldText = raw.oldText == null ? null : toLf(raw.oldText)
+      const newText = toLf(raw.newText)
+      const plain: DiffContent = { type: 'diff', path: raw.path, oldText, newText }
+      const hasStructured =
+        raw.oldStart !== undefined ||
+        raw.newStart !== undefined ||
+        raw.atStart !== undefined ||
+        raw.atEnd !== undefined ||
+        raw.hunks !== undefined ||
+        raw.oldLineCount !== undefined ||
+        raw.newLineCount !== undefined
+      if (!hasStructured) return plain
+      const hunks = Array.isArray(raw.hunks)
+        ? raw.hunks.map((hunk) =>
+            typeof hunk === 'object' &&
+            hunk !== null &&
+            typeof hunk.oldText === 'string' &&
+            typeof hunk.newText === 'string'
+              ? { ...hunk, oldText: toLf(hunk.oldText), newText: toLf(hunk.newText) }
+              : hunk,
+          )
+        : raw.hunks
+      const candidate: Record<string, unknown> = {
+        ...plain,
+        ...(raw.oldStart !== undefined ? { oldStart: raw.oldStart } : {}),
+        ...(raw.newStart !== undefined ? { newStart: raw.newStart } : {}),
+        ...(raw.atStart !== undefined ? { atStart: raw.atStart } : {}),
+        ...(raw.atEnd !== undefined ? { atEnd: raw.atEnd } : {}),
+        ...(hunks !== undefined ? { hunks } : {}),
+        ...(raw.oldLineCount !== undefined ? { oldLineCount: raw.oldLineCount } : {}),
+        ...(raw.newLineCount !== undefined ? { newLineCount: raw.newLineCount } : {}),
       }
+      return isToolContent(candidate) ? candidate : plain
+    }
     case 'terminal':
       // Cannot occur while the terminal capability is off; shown rather than dropped.
       return {
@@ -475,6 +511,44 @@ function startsBackgroundWork(update: acp.ToolCallUpdate): boolean {
   return meta?.claudeCode?.toolName === 'Monitor'
 }
 
+/** 当 ACP 工具完成帧在 `rawOutput` 中携带工作流结构化结果时，提取为 `ToolEntry.structured`。 */
+function acpWorkflowStructured(
+  title: string | undefined,
+  rawOutput: unknown,
+  rawInput?: unknown,
+): Record<string, unknown> | undefined {
+  if (!title || rawOutput == null) return undefined
+  const cardTool = workflowToolOfCall(title, rawInput)
+  if (!cardTool) return undefined
+  const toolName = WORKFLOW_CARD_TOOLS[cardTool]
+  let raw: Record<string, unknown> | null = null
+  if (typeof rawOutput === 'object' && rawOutput !== null && !Array.isArray(rawOutput)) {
+    raw = rawOutput as Record<string, unknown>
+  } else if (typeof rawOutput === 'string') {
+    const trimmed = rawOutput.trim()
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed) as unknown
+        if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+          raw = parsed as Record<string, unknown>
+        }
+      } catch {
+        // 忽略非 JSON 文本输出。
+      }
+    }
+  }
+  if (raw && 'structuredContent' in raw && raw.structuredContent !== undefined) {
+    return workflowToolStructured(toolName, raw.structuredContent)
+  }
+  if (
+    raw &&
+    ('suggestion' in raw || 'saved' in raw || 'accepted' in raw || 'checks' in raw || 'code' in raw)
+  ) {
+    return workflowToolStructured(toolName, raw)
+  }
+  return undefined
+}
+
 /**
  * Applies a `tool_call` or `tool_call_update`: only the fields present change, and both
  * add the entry when it is new, since agents may announce a call twice or update it first.
@@ -491,13 +565,38 @@ function mapToolCall(
   if (update.title != null) changes.title = update.title
   if (update.kind != null) changes.toolKind = toolKind(update.kind)
   if (update.status != null) changes.status = update.status
-  if (update.content != null) changes.content = update.content.map(toolContent)
+  if (update.content != null) {
+    const effectiveToolKind =
+      changes.toolKind ?? (existing?.kind === 'tool' ? existing.toolKind : undefined)
+    changes.content = update.content.map((item) => {
+      const mapped = toolContent(item)
+      return mapped.type === 'diff'
+        ? compactDiffItem(mapped, { toolKind: effectiveToolKind })
+        : mapped
+    })
+  }
   if (update.locations != null) changes.locations = toolLocations(update.locations)
   const raw = rawInputText(update.rawInput)
   if (raw !== undefined) changes.rawInput = raw
   const description = commandDescription(update.rawInput)
   if (description !== undefined) changes.description = description
+  const autoReview = parseAutoReview(update._meta)
+  if (autoReview) changes.autoReview = autoReview
   if (question !== undefined) changes.question = question
+  const effectiveTitle = changes.title ?? (existing?.kind === 'tool' ? existing.title : undefined)
+  const effectiveStatus =
+    changes.status ?? (existing?.kind === 'tool' ? existing.status : undefined)
+  const effectiveRawInput =
+    update.rawInput ??
+    changes.rawInput ??
+    (existing?.kind === 'tool' ? existing.rawInput : undefined)
+  if (
+    (effectiveStatus === 'completed' || effectiveStatus === 'failed') &&
+    update.rawOutput != null
+  ) {
+    const own = acpWorkflowStructured(effectiveTitle, update.rawOutput, effectiveRawInput)
+    if (own) changes.structured = own
+  }
   if (!ctx.replaying && startsBackgroundWork(update)) out.effects.push({ kind: 'background' })
 
   if (existing?.kind === 'tool') {
@@ -519,7 +618,9 @@ function mapToolCall(
     permissionResult: null,
     ...(raw !== undefined ? { rawInput: raw } : {}),
     ...(description !== undefined ? { description } : {}),
+    ...(autoReview ? { autoReview } : {}),
     ...(question !== undefined ? { question } : {}),
+    ...(changes.structured ? { structured: changes.structured } : {}),
   }
   addEntry(ctx, out, entry)
   toolEffects(out, update.toolCallId, id, null, entry)
@@ -550,10 +651,15 @@ const CONFIG_CATEGORIES: ReadonlySet<string> = new Set([
 ])
 
 function mapConfigOption(option: acp.SessionConfigOption): ConfigOption | null {
-  const category =
+  // ACP 上下文窗口选项（如 CodeBuddy 2.188+ 的 `context_window`）归入 `model_config`，
+  // 使其在模型选择器、新建会话面板与偏好记忆中与模型强联动。
+  const category: ConfigOption['category'] =
     option.category && CONFIG_CATEGORIES.has(option.category)
       ? (option.category as ConfigOption['category'])
-      : 'other'
+      : option.category === 'context_window' ||
+          (option.id === 'context_window' && option.type === 'select')
+        ? 'model_config'
+        : 'other'
   const base = {
     id: option.id,
     name: option.name,
@@ -645,6 +751,26 @@ function parseTime(value: string | null | undefined, fallback: number): number {
 }
 
 /**
+ * 规范化 ACP `usage_update.cost` 字段：
+ * - `undefined` 沿用已有费用，避免上下文帧与结算帧互相覆盖；
+ * - `null` 显式清空费用；
+ * - 对象仅在 `amount` 为有限数值且 `currency` 去除首尾空白后非空时生效，否则忽略脏数据并保留原值。
+ */
+export function normalizeUsageCost(
+  incoming: { amount: number; currency: string } | null | undefined,
+  previous: { amount: number; currency: string } | null | undefined,
+): { amount: number; currency: string } | null {
+  if (incoming === undefined) return previous ?? null
+  if (incoming === null) return null
+  if (typeof incoming.amount !== 'number' || !Number.isFinite(incoming.amount)) {
+    return previous ?? null
+  }
+  const currency = typeof incoming.currency === 'string' ? incoming.currency.trim() : ''
+  if (currency.length === 0) return previous ?? null
+  return { amount: incoming.amount, currency }
+}
+
+/**
  * Whether a `usage_update` reports a request of the session's own thread: each request reports
  * the context it read, so one that repeats the last count asked the model nothing. claude-agent-acp
  * repeats it with each turn's result, which comes after the stopped work on a cancel and after the
@@ -704,14 +830,26 @@ export function mapReportedAuthStatus(params: unknown): {
   const selected = active ?? accounts[0]
   const record =
     typeof selected === 'object' && selected !== null ? (selected as Record<string, unknown>) : null
+  const pickString = (key: string): string | null => {
+    const raw = record?.[key]
+    return typeof raw === 'string' && raw.trim() ? raw.trim() : null
+  }
+  const email = pickString('email')
+  // 兼容部分 ACP 适配器仅返回 name / login / username / email 而不填 label 的情况。
+  const label =
+    pickString('label') ??
+    pickString('name') ??
+    pickString('login') ??
+    pickString('username') ??
+    email
   return {
     state: value.state,
     account:
-      value.state === 'authenticated' && record && typeof record.label === 'string'
+      value.state === 'authenticated' && label
         ? {
             kind: 'account',
-            label: record.label,
-            email: typeof record.email === 'string' ? record.email : null,
+            label,
+            email,
           }
         : null,
   }
@@ -1013,11 +1151,14 @@ export function mapSessionUpdate(
       // An agent that titles a session from its prompt may quote what Kettu sent ahead of it.
       const title =
         typeof update.title === 'string' ? titleWithoutAhead(update.title) : update.title
-      // A repeat of the first message is no title: the cut first line stays until the agent's own.
+      // A repeat of the first message or an LLM summary of Kettu's injected preamble is no title.
+      const firstMessage = firstUserMessage(ctx.thread)
       if (
         title !== undefined &&
         title !== '' &&
-        (title === null || !repeatsFirstMessage(title, firstUserMessage(ctx.thread)))
+        (title === null ||
+          (!repeatsFirstMessage(title, firstMessage) &&
+            !isPreambleSummaryTitle(title, firstMessage)))
       ) {
         changes.title = title
         out.effects.push({ kind: 'title', title })
@@ -1028,23 +1169,36 @@ export function mapSessionUpdate(
     case 'usage_update': {
       const previous = ctx.thread.session.usage
       const rateLimit = update._meta?.['_claude/rateLimit']
-      const request = isRequest(ctx, update.used, rateLimit !== undefined)
+      // 部分智能体（如 CodeBuddy 2.189+ 积分结算帧）会发送只含 `cost`、省略 `used`/`size` 的
+      // `usage_update`，反之常规上下文帧会省略 `cost`；合并保留已有字段避免互相抹零。
+      const hasUsed =
+        update._meta?.['sh.kettu/omittedUsed'] !== true &&
+        typeof update.used === 'number' &&
+        Number.isFinite(update.used)
+      const hasSize =
+        update._meta?.['sh.kettu/omittedSize'] !== true &&
+        typeof update.size === 'number' &&
+        Number.isFinite(update.size)
+      const nextUsed = hasUsed ? update.used : (previous?.used ?? 0)
+      const nextSize = hasSize ? update.size : (previous?.size ?? 0)
+      const request = hasUsed
+        ? isRequest(ctx, nextUsed, rateLimit !== undefined)
+        : rateLimit !== undefined && !ctx.replaying
       // Preserve pending post-compaction state until a real model call reports non-zero usage.
-      const keepPending = Boolean(previous?.pending && update.used === 0 && !request)
+      const keepPending = Boolean(previous?.pending && nextUsed === 0 && !request)
       const cache = keepPending
         ? undefined
         : request
           ? { lastRequestAt: ctx.now, ttl: previous?.cache?.ttl ?? null }
           : previous?.cache
+      const cost = normalizeUsageCost(update.cost, previous?.cost)
       out.patches.push({
         op: 'session.update',
         changes: {
           usage: {
-            used: keepPending ? 0 : update.used,
-            size: update.size,
-            cost: update.cost
-              ? { amount: update.cost.amount, currency: update.cost.currency }
-              : null,
+            used: keepPending ? 0 : nextUsed,
+            size: nextSize,
+            cost,
             tokens: previous?.tokens ?? null,
             ...(cache ? { cache } : {}),
             ...(keepPending ? { pending: true } : {}),

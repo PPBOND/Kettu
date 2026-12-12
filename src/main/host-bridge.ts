@@ -12,7 +12,9 @@ import type {
   RemoteHistoryTurn,
   RemoteSessionInspect,
   RemoteToolDelivery,
+  RemoteToolMarkReadResult,
   RemoteToolStopResult,
+  RemoteToolUnarchiveResult,
 } from '@shared/host-dispatch'
 import { isPortError } from '@shared/port-rpc'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
@@ -315,15 +317,18 @@ export async function handleHostBridgeCall(params: {
           )) as SessionSummary
           return { ok: true, data: created }
         } catch (error) {
-          // 兼容尚未支持 from / remoteStartedBy 字段的旧版目标主机。
+          // 兼容尚未支持 from / remoteStartedBy / permissionMode 字段的旧版目标主机。
           if (
             isPortError(error) &&
             error.code === 'invalid_params' &&
-            (call.params.from !== undefined || call.params.remoteStartedBy !== undefined)
+            (call.params.from !== undefined ||
+              call.params.remoteStartedBy !== undefined ||
+              call.params.permissionMode !== undefined)
           ) {
             const legacyParams = { ...call.params }
             delete legacyParams.from
             delete legacyParams.remoteStartedBy
+            delete legacyParams.permissionMode
             const created = (await callHost(
               call.hostId,
               'sessions.create',
@@ -409,6 +414,88 @@ export async function handleHostBridgeCall(params: {
         }
         return { ok: true, data: null }
       }
+      case 'unarchive_session': {
+        let target: SessionSummary | undefined
+        let lookupParent: (parentId: string) => Promise<SessionSummary | undefined>
+        try {
+          const inspected = (await callHost(call.hostId, 'sessions.toolInspect', {
+            sessionId: call.sessionId,
+          })) as RemoteSessionInspect
+          target = inspected.summary
+          lookupParent = async (parentId) => {
+            try {
+              const parent = (await callHost(call.hostId, 'sessions.toolInspect', {
+                sessionId: parentId,
+              })) as RemoteSessionInspect
+              return parent.summary
+            } catch (err) {
+              if (isPortError(err) && err.code === 'not_found') return undefined
+              throw err
+            }
+          }
+        } catch (error) {
+          const isSessionNotFound =
+            isPortError(error) &&
+            error.code === 'not_found' &&
+            !/unknown method|method not found|not implemented|no handler/i.test(error.message)
+          if (isSessionNotFound || !isUnsupportedMethodError(error)) throw error
+          const list = (await callHost(call.hostId, 'sessions.list', {})) as SessionSummary[]
+          const byId = new Map((Array.isArray(list) ? list : []).map((item) => [item.id, item]))
+          target = byId.get(call.sessionId)
+          if (!target) {
+            await callHost(call.hostId, 'sessions.unarchive', { sessionId: call.sessionId })
+            return {
+              ok: true,
+              data: { unarchived: true } satisfies RemoteToolUnarchiveResult,
+            }
+          }
+          lookupParent = async (parentId) => byId.get(parentId)
+        }
+        if (target.origin === 'subagent') {
+          return { ok: false, code: 'not_found', message: `Session ${call.sessionId} not found.` }
+        }
+        if (target.origin === 'bot_main') {
+          return {
+            ok: false,
+            code: 'failed',
+            message: 'You cannot unarchive a Bot main conversation.',
+          }
+        }
+        let effectivelyArchived = target.archivedAt !== null && target.archivedAt !== undefined
+        if (!effectivelyArchived) {
+          let cursor: SessionSummary | undefined = target
+          const seen = new Set<string>([target.id])
+          while (cursor?.parentId && !seen.has(cursor.parentId)) {
+            seen.add(cursor.parentId)
+            const parent = await lookupParent(cursor.parentId)
+            if (!parent) break
+            cursor = parent
+            if (cursor.archivedAt !== null && cursor.archivedAt !== undefined) {
+              effectivelyArchived = true
+              if (cursor.origin === 'bot_main') {
+                return {
+                  ok: false,
+                  code: 'failed',
+                  message: 'You cannot unarchive a Bot main conversation.',
+                }
+              }
+            }
+          }
+        }
+        if (!effectivelyArchived) {
+          return {
+            ok: true,
+            data: { unarchived: false } satisfies RemoteToolUnarchiveResult,
+          }
+        }
+        await callHost(call.hostId, 'sessions.unarchive', {
+          sessionId: call.sessionId,
+        })
+        return {
+          ok: true,
+          data: { unarchived: true } satisfies RemoteToolUnarchiveResult,
+        }
+      }
       case 'rename_session': {
         try {
           await callHost(call.hostId, 'sessions.toolRename', {
@@ -424,10 +511,78 @@ export async function handleHostBridgeCall(params: {
         }
         return { ok: true, data: null }
       }
+      case 'mark_session_read': {
+        try {
+          const outcome = (await callHost(call.hostId, 'sessions.toolMarkRead', {
+            sessionId: call.sessionId,
+          })) as RemoteToolMarkReadResult
+          return { ok: true, data: outcome }
+        } catch (error) {
+          if (!isUnsupportedMethodError(error)) throw error
+          // 旧版目标机缺失 sessions.toolMarkRead 时，先查询摘要确认状态安全后再调用 sessions.markUnread。
+          const list = (await callHost(call.hostId, 'sessions.list', {})) as SessionSummary[]
+          const summary = (Array.isArray(list) ? list : []).find(
+            (item) => item.id === call.sessionId && item.origin !== 'subagent',
+          )
+          if (!summary) {
+            return { ok: false, code: 'not_found', message: `Session ${call.sessionId} not found.` }
+          }
+          if (summary.origin === 'bot_main') {
+            return {
+              ok: false,
+              code: 'failed',
+              message: 'You cannot mark a Bot main conversation as read.',
+            }
+          }
+          if (
+            summary.permissionCount > 0 ||
+            summary.status === 'awaiting_permission' ||
+            summary.attention === 'permission'
+          ) {
+            return {
+              ok: false,
+              code: 'conflict',
+              message: `"${summary.title ?? call.sessionId}" is waiting for user input or permission and cannot be marked as read.`,
+            }
+          }
+          if (summary.attention === 'error' || summary.status === 'failed') {
+            return {
+              ok: false,
+              code: 'failed',
+              message: `"${summary.title ?? call.sessionId}" has an error requiring user attention and cannot be marked as read.`,
+            }
+          }
+          if (summary.attention !== 'unread') {
+            return {
+              ok: true,
+              data: {
+                cleared: false,
+                attention: 'none',
+                when: 'now',
+              } satisfies RemoteToolMarkReadResult,
+            }
+          }
+          await callHost(call.hostId, 'sessions.markUnread', {
+            sessionId: call.sessionId,
+            unread: false,
+          })
+          return {
+            ok: true,
+            data: {
+              cleared: true,
+              attention: 'none',
+              when: 'now',
+            } satisfies RemoteToolMarkReadResult,
+          }
+        }
+      }
     }
   } catch (error) {
     if (isPortError(error) && error.code === 'not_found') {
       return { ok: false, code: 'not_found', message: error.message }
+    }
+    if (isPortError(error) && (error.code === 'conflict' || error.code === 'busy')) {
+      return { ok: false, code: 'conflict', message: error.message }
     }
     const message = error instanceof Error ? error.message : String(error)
     return { ok: false, code: isOfflineError(error) ? 'offline' : 'failed', message }

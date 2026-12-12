@@ -20,6 +20,8 @@ import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { defaultComponents, Streamdown, type Components, type ExtraProps } from 'streamdown'
 import { githubIssueUrl } from '@shared/git'
+import { parseInlineCodeWebUrl } from '@shared/inline-code-url'
+import type { IconGapProps } from '@shared/markdown-icon-link-gap'
 import { Kbd } from '@renderer/components/ui/kbd'
 import { AgentFileLink, FileLink } from '@renderer/features/files/file-link'
 import {
@@ -44,7 +46,7 @@ import {
 import { HAN } from '@renderer/lib/han'
 import { cn } from '@renderer/lib/utils'
 import { Blockquote } from './alert'
-import { splitIntoChunks } from './chunks'
+import { parseMarkdownBlocks, splitIntoChunks } from './chunks'
 import { codeThemeInput, useCodeThemes, type CodeThemes } from './code-themes'
 import { localImageTarget, parseImageDimension, pictureRun, spacedImages } from './local-images'
 import { ArtifactLink } from './artifact-link'
@@ -53,10 +55,10 @@ import { bareReferenceNumber } from './github-refs'
 import { preprocessMarkdown } from './preprocess'
 import { useSmoothStream } from './smooth-stream'
 import { rehypePlugins } from './rehype'
-import { cjkPlugin, remarkPlugins } from './remark'
+import { cjkPlugin, remarkDocumentPlugins, remarkPlugins } from './remark'
 import { BlockCode } from './code-frame'
 import { MarkdownTable } from './markdown-table'
-import { LiveContext } from './live'
+import { InsideLink, LiveContext } from './live'
 import type { MarkdownProps } from './index'
 
 // KaTeX, its styles and fonts load with the first formula, not with every reply.
@@ -102,36 +104,105 @@ function isWebLink(href: string): boolean {
   return protocol === 'http:' || protocol === 'https:'
 }
 
+function hasCodeElement(node: ExtraProps['node']): boolean {
+  if (!node?.children) return false
+  for (const child of node.children) {
+    if (child.type === 'element' && (child.tagName === 'code' || hasCodeElement(child))) {
+      return true
+    }
+  }
+  return false
+}
+
+function iconGapProps(props: IconGapProps): IconGapProps {
+  return {
+    'data-icon-gap-start': props['data-icon-gap-start'] === '' ? '' : undefined,
+    'data-icon-gap-end': props['data-icon-gap-end'] === '' ? '' : undefined,
+  }
+}
+
 /** A `#12` in a reply: an issue or pull request of the project's own GitHub repository. */
-function BareReference({ number, children }: { number: number; children: ReactNode }) {
+function BareReference({
+  number,
+  children,
+  'data-icon-gap-start': iconGapStart,
+  'data-icon-gap-end': iconGapEnd,
+}: { number: number; children: ReactNode } & IconGapProps) {
   const repo = useProjectRepository()
   if (!repo) return children
   return (
-    <ConfirmedLink url={githubIssueUrl(repo.owner, repo.repo, number)}>{children}</ConfirmedLink>
+    <ConfirmedLink
+      url={githubIssueUrl(repo.owner, repo.repo, number)}
+      data-icon-gap-start={iconGapStart}
+      data-icon-gap-end={iconGapEnd}
+    >
+      {children}
+    </ConfirmedLink>
   )
 }
 
 /** A link: a project file, or a web link with its site's icon. */
-export function Link(props: ComponentProps<'a'> & ExtraProps) {
+export function Link(props: ComponentProps<'a'> & ExtraProps & IconGapProps) {
   const raw = typeof props.href === 'string' ? props.href : ''
+  const gap = iconGapProps(props)
   const local = localTarget(raw)
   const href = local ?? raw
   const file = useFileRef(href, true)
   const own = useAgentFileRef(local)
-  if (file) return <FileLink file={file} />
-  if (own) return <AgentFileLink file={own} />
+  if (file) return <FileLink file={file} {...gap} />
+  if (own) return <AgentFileLink file={own} {...gap} />
   // Any other local path has nowhere to go, and main opens nothing but web links.
-  if (local !== null) return <span title={local}>{props.children}</span>
+  if (local !== null) {
+    return (
+      <span title={local}>
+        <InsideLink value>{props.children}</InsideLink>
+      </span>
+    )
+  }
   const unopened = unopenedTarget(raw)
   const artifact = unopened !== null ? parseArtifactLink(unopened) : null
-  if (artifact) return <ArtifactLink location={artifact}>{props.children}</ArtifactLink>
-  if (unopened !== null) return <span title={unopened}>{props.children}</span>
+  if (artifact) {
+    return (
+      <ArtifactLink location={artifact} {...gap}>
+        {props.children}
+      </ArtifactLink>
+    )
+  }
+  if (unopened !== null) {
+    return (
+      <span title={unopened}>
+        <InsideLink value>{props.children}</InsideLink>
+      </span>
+    )
+  }
   // A link still streaming in, drawn as a link that opens nothing.
-  if (raw === INCOMPLETE_LINK) return <span className="thread-link">{props.children}</span>
+  if (raw === INCOMPLETE_LINK) {
+    return (
+      <span className="thread-link">
+        <InsideLink value>{props.children}</InsideLink>
+      </span>
+    )
+  }
   const bare = bareReferenceNumber(raw)
-  if (bare !== null) return <BareReference number={bare}>{props.children}</BareReference>
-  if (!isWebLink(raw)) return <span title={raw}>{props.children}</span>
-  return <ConfirmedLink url={raw}>{props.children}</ConfirmedLink>
+  if (bare !== null) {
+    return (
+      <BareReference number={bare} {...gap}>
+        {props.children}
+      </BareReference>
+    )
+  }
+  if (!isWebLink(raw)) {
+    return (
+      <span title={raw}>
+        <InsideLink value>{props.children}</InsideLink>
+      </span>
+    )
+  }
+  return (
+    <ConfirmedLink url={raw} preserveText={hasCodeElement(props.node)} {...gap}>
+      {props.children}
+    </ConfirmedLink>
+  )
 }
 
 /**
@@ -179,10 +250,12 @@ function MarkdownImage(props: ComponentProps<'img'> & ExtraProps) {
   return <span title={src}>{props.alt}</span>
 }
 
-/** Inline code, which is a file chip when it is a path in the project, or a formula. */
+/** Inline code: a formula, a project file chip, a full-span web URL, or plain code (plain inside links). */
 function InlineCode({ className, children }: ComponentProps<'code'> & ExtraProps) {
   const math = !!className?.includes('language-math')
-  const file = useFileRef(typeof children === 'string' && !math ? children : null)
+  const insideLink = useContext(InsideLink)
+  const raw = typeof children === 'string' && !math && !insideLink ? children : null
+  const file = useFileRef(raw)
   if (math) {
     const tex = textOf(children)
     return (
@@ -192,6 +265,14 @@ function InlineCode({ className, children }: ComponentProps<'code'> & ExtraProps
     )
   }
   if (file) return <FileLink file={file} />
+  const webUrl = raw !== null ? parseInlineCodeWebUrl(raw) : null
+  if (webUrl !== null) {
+    return (
+      <ConfirmedLink url={webUrl} preserveText>
+        {raw!.trim()}
+      </ConfirmedLink>
+    )
+  }
   return (
     <code className={className} data-streamdown="inline-code">
       {children}
@@ -208,7 +289,7 @@ function MediaUnder({ node }: ExtraProps) {
   const projectPath = useContext(ProjectPathContext)
   const sessionId = useContext(SessionIdContext)
   const enabled = !!projectPath && !!sessionId && !!named
-  const paths = namedMedia(node)
+  const paths = namedMedia(node, projectPath)
   const key = paths.join('\0')
   const ref = useRef<HTMLDivElement>(null)
   const [claim, setClaim] = useState<MediaClaim<Element> | null>(null)
@@ -238,7 +319,7 @@ function Paragraph(props: ComponentProps<'p'> & ExtraProps) {
   const projectPath = useContext(ProjectPathContext)
   const sessionId = useContext(SessionIdContext)
   // Outside a session the pictures cannot be read, so they stay their alt text.
-  const pictures = projectPath && sessionId ? pictureRun(props.node) : null
+  const pictures = projectPath && sessionId ? pictureRun(props.node, projectPath) : null
   if (pictures) {
     return (
       <div data-media-block="">
@@ -359,6 +440,7 @@ function MarkdownImpl({
   className,
   components: customComponents,
   remarkPlugins: customRemarkPlugins,
+  hardBreaks = true,
 }: MarkdownProps) {
   // 高低 TPS 自适应平滑器：将突发大块熨平为 ~40Hz 均匀水流，消除整段跳行与高速特效脱节。
   const { text: smoothText, draining } = useSmoothStream(markdown, streaming)
@@ -366,8 +448,12 @@ function MarkdownImpl({
   // Finishing re-renders every code block and table to enable their controls; deferring it lets
   // React split that work across frames instead of blocking one.
   const live = useDeferredValue(activeStreaming)
+  const projectPath = useContext(ProjectPathContext)
   const chunks = useChunks(usePreprocessedMarkdown(smoothText, live))
-  const [named] = useState(() => new NamedMedia())
+  const [named] = useState(() => new NamedMedia(undefined, projectPath))
+  useLayoutEffect(() => {
+    named.setWorkspaceRoot(projectPath)
+  }, [named, projectPath])
   return (
     <div className={cn('markdown', className)}>
       <NamedMediaContext value={named}>
@@ -379,6 +465,7 @@ function MarkdownImpl({
             live={live}
             components={customComponents}
             remarkPlugins={customRemarkPlugins}
+            hardBreaks={hardBreaks}
           />
         ))}
       </NamedMediaContext>
@@ -391,7 +478,8 @@ const Chunk = memo(function Chunk({
   live,
   components: customComponents,
   remarkPlugins: customRemarkPlugins,
-}: Pick<MarkdownProps, 'components' | 'remarkPlugins'> & {
+  hardBreaks = true,
+}: Pick<MarkdownProps, 'components' | 'remarkPlugins' | 'hardBreaks'> & {
   markdown: string
   live: boolean
 }) {
@@ -399,9 +487,11 @@ const Chunk = memo(function Chunk({
     () => (customComponents ? { ...components, ...customComponents } : components),
     [customComponents],
   )
+  const baseRemarkPlugins = hardBreaks ? remarkPlugins : remarkDocumentPlugins
   const mergedRemarkPlugins = useMemo(
-    () => (customRemarkPlugins ? [...remarkPlugins, ...customRemarkPlugins] : remarkPlugins),
-    [customRemarkPlugins],
+    () =>
+      customRemarkPlugins ? [...baseRemarkPlugins, ...customRemarkPlugins] : baseRemarkPlugins,
+    [baseRemarkPlugins, customRemarkPlugins],
   )
   const source = useMemo(() => spacedImages(markdown), [markdown])
   const themes = useCodeThemes()
@@ -413,6 +503,7 @@ const Chunk = memo(function Chunk({
         className="markdown-chunk"
         mode="streaming"
         parseIncompleteMarkdown={live}
+        parseMarkdownIntoBlocksFn={parseMarkdownBlocks}
         isAnimating={live}
         skipHtml
         plugins={plugins}

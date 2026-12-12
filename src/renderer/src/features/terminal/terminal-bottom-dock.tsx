@@ -30,9 +30,11 @@ import { Trans, useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { isBotWorkSession } from '@shared/bots'
 import type { SurfaceControl } from '@shared/control'
+import { terminalTabTooltip } from '@shared/terminal-tab-tooltip'
 import type { AgentId } from '@shared/thread'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { tabSensors } from '@renderer/components/tab-sensors'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { AlertDialog } from '@renderer/components/ui/alert-dialog'
 import {
   ContextMenu,
@@ -59,6 +61,7 @@ import { SHEET } from '@renderer/features/shell/sheet'
 import { host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { formatShortcut } from '@renderer/lib/platform'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -84,7 +87,12 @@ import {
   useTerminalsStore,
   type TerminalState,
 } from '@renderer/stores/terminals'
-import { closeBottomTerminal, newSessionPanelPath, panelSession } from '@renderer/stores/view'
+import {
+  closeBottomTerminal,
+  newSessionPanelPath,
+  panelBrowserSession,
+  panelSession,
+} from '@renderer/stores/view'
 import { TabMark } from '@renderer/features/shell/tab-mark'
 import { useTabRowFit } from '@renderer/features/shell/tab-row-fit'
 import { requestCloseAllTerminals } from './close-all-terminals-model'
@@ -127,10 +135,12 @@ export function TerminalBottomDock({
   panel,
   projectPath,
   containerRef,
+  allowMoveToSide = true,
 }: {
   panel: string
   projectPath: string
   containerRef: RefObject<HTMLDivElement | null>
+  allowMoveToSide?: boolean
 }) {
   const { t } = useTranslation('terminal')
   const preferredHeight = useBottomTerminalHeight((s) => s.height)
@@ -147,9 +157,16 @@ export function TerminalBottomDock({
       setAvailableHeight(Math.max(0, container.clientHeight - gap))
     }
     measure()
-    const observer = new ResizeObserver(measure)
+    const resizeDefer = createShellResizeDeferrer(container, measure)
+    const observer = new ResizeObserver(() => {
+      if (resizeDefer.defer()) return
+      measure()
+    })
     observer.observe(container)
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
   }, [containerRef])
 
   const bounds = bottomHeightBounds(availableHeight)
@@ -221,8 +238,13 @@ export function TerminalBottomDock({
         className={cn('kp-pane kp-bottom-dock', SHEET)}
         style={{ height }}
       >
-        <LinkSessionContext value={panelSession(panel)}>
-          <TerminalBottomHeader panel={panel} projectPath={projectPath} dockRef={dockRef} />
+        <LinkSessionContext value={panelBrowserSession(panel)}>
+          <TerminalBottomHeader
+            panel={panel}
+            projectPath={projectPath}
+            dockRef={dockRef}
+            allowMoveToSide={allowMoveToSide}
+          />
           <TerminalPanel projectPath={projectPath} panel={panel} />
         </LinkSessionContext>
       </div>
@@ -271,13 +293,14 @@ function useTerminalTabItems(panel: string, projectPath: string): TerminalTabIte
       return {
         id: terminal.id,
         name,
-        title: [
-          terminal.name ? automatic : name,
-          control ? note(control, owner ?? agent(sessionAgent)) : (owner ?? shared),
-          dot?.label,
-        ]
-          .filter(Boolean)
-          .join(' · '),
+        title: terminalTabTooltip({
+          name: terminal.name,
+          automatic,
+          controlNote: control ? note(control, owner ?? agent(sessionAgent)) : null,
+          owner,
+          shared,
+          dotLabel: dot?.label,
+        }),
         selected,
         control,
         dot,
@@ -294,12 +317,15 @@ function TerminalBottomHeader({
   panel,
   projectPath,
   dockRef,
+  allowMoveToSide,
 }: {
   panel: string
   projectPath: string
   dockRef: RefObject<HTMLDivElement | null>
+  allowMoveToSide: boolean
 }) {
   const { t } = useTranslation(['terminal', 'shell', 'browser', 'common'])
+  const toggleTerminalShortcut = useFormattedShortcut('toggleTerminal')
   const sessionId = panelSession(panel)
   const readOnly = useSessionsStore((s) =>
     isBotWorkSession(sessionId ? s.byId[sessionId] : undefined),
@@ -426,6 +452,7 @@ function TerminalBottomHeader({
                 index={index}
                 split={split}
                 readOnly={readOnly}
+                allowMoveToSide={allowMoveToSide}
                 onSelect={() => showTerminal(panel, item.id)}
                 onClose={() => requestClose(item)}
                 onCloseOthers={
@@ -481,16 +508,18 @@ function TerminalBottomHeader({
             <PaneIcon icon={Layout2ColumnIcon} size={15} />
           </PanelButton>
         )}
-        <PanelButton
-          label={t('terminal:panel.moveToSide')}
-          size="icon-xs"
-          onClick={() => moveTerminalPlacement('side', panel)}
-        >
-          <PaneIcon icon={LayoutRightIcon} size={15} />
-        </PanelButton>
+        {allowMoveToSide && (
+          <PanelButton
+            label={t('terminal:panel.moveToSide')}
+            size="icon-xs"
+            onClick={() => moveTerminalPlacement('side', panel)}
+          >
+            <PaneIcon icon={LayoutRightIcon} size={15} />
+          </PanelButton>
+        )}
         <PanelButton
           label={t('terminal:panel.hide')}
-          shortcut={formatShortcut('Ctrl+`')}
+          shortcut={toggleTerminalShortcut}
           size="icon-xs"
           onClick={() => closeBottomTerminal(panel)}
         >
@@ -518,6 +547,7 @@ function BottomTerminalTab({
   index,
   split,
   readOnly,
+  allowMoveToSide,
   onSelect,
   onClose,
   onCloseOthers,
@@ -530,6 +560,7 @@ function BottomTerminalTab({
   index: number
   split: boolean
   readOnly: boolean
+  allowMoveToSide: boolean
   onSelect: () => void
   onClose: () => void
   onCloseOthers: (() => void) | null
@@ -669,10 +700,12 @@ function BottomTerminalTab({
             </ContextMenuItem>
           </>
         )}
-        <ContextMenuItem onClick={() => moveTerminalPlacement('side', panel)}>
-          <PaneIcon icon={LayoutRightIcon} size={16} />
-          {t('terminal:panel.moveToSide')}
-        </ContextMenuItem>
+        {allowMoveToSide && (
+          <ContextMenuItem onClick={() => moveTerminalPlacement('side', panel)}>
+            <PaneIcon icon={LayoutRightIcon} size={16} />
+            {t('terminal:panel.moveToSide')}
+          </ContextMenuItem>
+        )}
         {!readOnly && (
           <>
             <ContextMenuItem

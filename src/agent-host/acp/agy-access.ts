@@ -8,6 +8,7 @@ import { isConfigValue, type ConfigOption, type PendingConfig } from '@shared/th
 import { t } from '../i18n'
 import { compareVersions } from '../versions'
 import { MODE_OPTION } from './agy-plan'
+import { isValidAgyModelId } from './agy-model'
 
 export const FULL_ACCESS = ANTIGRAVITY_FULL_ACCESS
 export const FULL_ACCESS_VERSION = '1.5.9'
@@ -151,6 +152,7 @@ export function lacks(config: readonly ConfigOption[], option: ConfigOption): bo
  * we should still attempt to restore the previously selected value.
  */
 export function needsRestore(config: readonly ConfigOption[], option: ConfigOption): boolean {
+  if (option.category === 'model' && !isValidAgyModelId(option.value)) return false
   const now = config.find((candidate) => candidate.id === option.id)
   if (!now) return true
   return now.value !== option.value && isConfigValue(now, option.value)
@@ -178,4 +180,18 @@ export function mergePreservedConfig(
     if (!seen.has(option.id)) merged.push(option)
   }
   return merged
+}
+
+/** 标记 Antigravity 权限重启与回滚均失败、底层会话进程已在路由器中失联的错误数据键。 */
+export const AGY_PROCESS_LOST_KEY = 'agyProcessLost'
+
+/** 判断错误是否表明 Antigravity 会话重启回滚失败且底层会话子进程已退出。 */
+export function isAgyProcessLostError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null || !('data' in error)) return false
+  const data = (error as { data?: unknown }).data
+  return (
+    typeof data === 'object' &&
+    data !== null &&
+    (data as Record<string, unknown>)[AGY_PROCESS_LOST_KEY] === true
+  )
 }

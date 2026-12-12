@@ -5,7 +5,7 @@
 //    bot_change confirmation card in every permission mode (including Full access), at most 1 at a time.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
-import type { AgentStatus } from '@shared/agent-host'
+import type { AgentStatus, Project } from '@shared/agent-host'
 import { isAgentId, type AgentId } from '@shared/agents'
 import {
   BOT_AVATAR_PALETTES,
@@ -20,6 +20,7 @@ import {
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
   BOT_SSH_GRANT_LEVELS,
+  botProjectBasename,
   deriveLegacyTargetsFromAuthorizedHosts,
   isBotAvatarPalette,
   botAvatarPreset,
@@ -27,7 +28,9 @@ import {
   isBotGrant,
   isBotGrantLevel,
   isBotHandle,
+  isBotPlaceGrant,
   normalizeBotLimits,
+  normalizeBotProjectPath,
   slugifyBotHandle,
   type BotAvatar,
   type BotCardFields,
@@ -51,6 +54,7 @@ import {
 } from '@shared/bots'
 import {
   authorizedHostsFromGrants,
+  grantLevelForTarget,
   grantLevelRank,
   highestGrantLevel,
   normalizeBotGrants,
@@ -65,6 +69,7 @@ import { parseDeliveryReport, REPORT_DELIVERY, type BotDeliveryReport } from './
 
 export const LIST_BOTS = 'list_bots'
 export const REQUEST_BOT_TARGET_ACCESS = 'request_bot_target_access'
+export const REGISTER_PROJECT = 'register_project'
 export const READ_BOT_WORK = 'read_bot_work'
 export const ANSWER_WORK_REQUEST = 'answer_work_request'
 export const ESCALATE_WORK_REQUEST = 'escalate_work_request'
@@ -76,6 +81,7 @@ export const DELETE_BOT = 'delete_bot'
 export const BOT_TOOL_NAMES = [
   LIST_BOTS,
   REQUEST_BOT_TARGET_ACCESS,
+  REGISTER_PROJECT,
   READ_BOT_WORK,
   ANSWER_WORK_REQUEST,
   ESCALATE_WORK_REQUEST,
@@ -89,6 +95,7 @@ export const BOT_TOOL_NAMES = [
 /** Tools that always show a mandatory confirmation card regardless of permission mode. */
 export const BOT_ASKING_TOOLS = [
   REQUEST_BOT_TARGET_ACCESS,
+  REGISTER_PROJECT,
   CREATE_BOT,
   UPDATE_BOT,
   DELETE_BOT,
@@ -116,6 +123,7 @@ const BOT_MAIN_BOT_TOOLS: ReadonlySet<string> = new Set([
   ANSWER_WORK_REQUEST,
   ESCALATE_WORK_REQUEST,
   REQUEST_BOT_TARGET_ACCESS,
+  REGISTER_PROJECT,
   CREATE_BOT,
   UPDATE_BOT,
   DELETE_BOT,
@@ -127,6 +135,7 @@ const BOT_WORK_BOT_TOOLS: ReadonlySet<string> = new Set([
   READ_BOT_WORK,
   HANDOFF_TO_BOT,
   REQUEST_BOT_TARGET_ACCESS,
+  REGISTER_PROJECT,
   REPORT_DELIVERY,
 ])
 
@@ -268,25 +277,25 @@ const BOT_FIELDS_SCHEMA: Record<string, object> = {
       'servers, skills, network and the browser are not grants.',
   },
   maxConcurrent: {
-    type: 'integer',
+    type: ['integer', 'null'],
     minimum: BOT_MAX_CONCURRENT_MIN,
     maximum: BOT_MAX_CONCURRENT_MAX,
     description:
-      'Max concurrent work sessions for this Bot (flat top-level integer 1-20; do not nest under limits).',
+      'Optional concurrent work session guardrail for this Bot (flat top-level integer 1-20, or null for unlimited; omit unless the user explicitly asks for a cap; do not nest under limits).',
   },
   maxDaily: {
-    type: 'integer',
+    type: ['integer', 'null'],
     minimum: BOT_MAX_DAILY_MIN,
     maximum: BOT_MAX_DAILY_MAX,
     description:
-      'Max daily dispatches for this Bot (flat top-level integer 1-500; do not nest under limits).',
+      'Optional daily unattended dispatch guardrail for this Bot (flat top-level integer 1-500, or null for unlimited; omit unless the user explicitly asks for a cap; do not nest under limits).',
   },
   timeLimitMinutes: {
-    type: 'integer',
-    enum: [...TIME_LIMITS],
+    type: ['integer', 'null'],
+    enum: [...TIME_LIMITS, null],
     description:
-      `Per-session time limit in minutes (flat top-level integer: ${TIME_LIMITS.join(', ')}; ` +
-      'do not nest under limits).',
+      `Optional per-session time limit in minutes for triggered work (flat top-level integer: ${TIME_LIMITS.join(', ')}, or null for unlimited; ` +
+      'omit unless the user explicitly asks for a timeout; do not nest under limits).',
   },
   roleMarkdown: {
     type: 'string',
@@ -347,6 +356,47 @@ export const BOT_TOOLS: Tool[] = [
         },
       },
       required: ['hostId', 'reason'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  },
+  {
+    name: REGISTER_PROJECT,
+    title: 'Register a local folder as a project',
+    description:
+      'Proposes adding an existing unregistered local folder (such as a newly cloned or created ' +
+      'repository) to Kettu sidebar projects and granting this Bot project-level access (or ' +
+      'inheriting its existing computer-level grant). ALWAYS waits for an explicit interactive ' +
+      'confirmation card from the user even in Full access mode — never auto-registers. Rejects ' +
+      'system roots, home/secret directories, Kettu internal directories, and path traversal.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        botId: {
+          type: 'string',
+          description: 'Bot id (optional when called from a Bot session).',
+        },
+        path: {
+          type: 'string',
+          minLength: 1,
+          description: 'Absolute local directory path (or ~/... path) to register as a project.',
+        },
+        level: {
+          type: 'string',
+          enum: [...BOT_GRANT_LEVELS],
+          description:
+            'Optional Bot grant level to request if this Bot does not already hold a covering ' +
+            'computer-level grant (read, write, commands, or full).',
+        },
+        reason: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 500,
+          description:
+            'Concise explanation shown to the user for why this folder should be added as a project.',
+        },
+      },
+      required: ['path', 'reason'],
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
@@ -519,8 +569,8 @@ export const BOT_TOOLS: Tool[] = [
       'for one, for a recurring role (run one-off work in a work session instead). Works only ' +
       "in a turn started by the user's own message in a Bot's main chat or a top-level user " +
       'session; routines, webhooks, external messages, handed-off work and work sessions cannot ' +
-      'call it. New Bots start with every entry off. Pass what it may touch as grants, and limits ' +
-      'as flat top-level arguments: maxConcurrent, maxDaily and timeLimitMinutes (not nested ' +
+      'call it. New Bots start with every entry off and all limits unlimited by default. Pass what it may touch as grants, and optional guardrails ' +
+      'only when the user asks, as flat top-level arguments: maxConcurrent, maxDaily and timeLimitMinutes (null for unlimited; not nested ' +
       `objects). Unknown keys and invalid field types are refused. ${WAITS}`,
     inputSchema: {
       type: 'object',
@@ -649,6 +699,7 @@ export type BotTargetAccessAsk = Pick<
   | 'requestedProjectPath'
   | 'requestedProjectName'
   | 'requestedFolder'
+  | 'registerProjectOnly'
   | 'availableProjects'
   | 'existingProjects'
   | 'reason'
@@ -661,13 +712,14 @@ export type BotTargetAccessAnswer =
       projectMode: BotHostProjectMode
       projectPaths: string[]
       level?: BotGrantLevel
+      promotedProject?: true
     }
   | { decision: 'decline' | 'expired' | 'ended' }
 
 export interface BotToolsDeps {
   list(): Promise<BotList>
   get(botId: string): Promise<BotView>
-  findByHandle(handle: string): BotView | null
+  findByHandle(handle: string): BotView | null | Promise<BotView | null>
   create(draft: BotDraft): Promise<BotView>
   update(botId: string, changes: BotChanges): Promise<BotView>
   /** Throws what `create` would refuse, so no card asks for a change that cannot be made. */
@@ -689,7 +741,19 @@ export interface BotToolsDeps {
         kind: 'already_authorized'
         host: BotHostTarget
         projects: { path: string; name: string }[]
+        /** 当前已生效的最高授权等级；若低于本次请求等级则仍需发起升级授权卡片。 */
+        level?: BotGrantLevel
       }
+    | { kind: 'ask'; card: BotTargetAccessAsk }
+  >
+  inspectRegisterProject?(params: {
+    botId: string
+    path: string
+    reason: string
+    level?: BotGrantLevel
+  }): Promise<
+    | { kind: 'denied'; reason: string }
+    | { kind: 'already_registered'; project: Project }
     | { kind: 'ask'; card: BotTargetAccessAsk }
   >
   applyTargetAccessGrant?(params: {
@@ -702,11 +766,13 @@ export interface BotToolsDeps {
     level?: BotGrantLevel
     oneDispatch?: boolean
     folder?: { path: string; name: string }
+    registerProject?: boolean
   }): Promise<{
     host: BotHostTarget
     projectMode: BotHostProjectMode
     unlockedProjects: { path: string; name: string }[]
     level: BotGrantLevel
+    promotedProject?: boolean
   }>
   /** How long a grant card waits: a day for work from outside, otherwise ten minutes. */
   accessWaitMs?(sessionId: string): number
@@ -1012,7 +1078,7 @@ function parseGrantsArg(value: unknown): BotGrant[] {
     throw new Refusal(`grants must be an array of at most ${BOT_MAX_GRANTS} grant objects.`)
   }
   for (const item of value) {
-    if (!isBotGrant(item)) {
+    if (!isBotGrant(item) || item.kind === 'mcp_tool') {
       throw new Refusal(
         'Each grant must be { kind: "project" | "folder", hostId, path, level }, ' +
           '{ kind: "computer", hostId, level } with level read, write, commands or full, or ' +
@@ -1034,33 +1100,35 @@ function parseLimitsOverrideArgs(o: Record<string, unknown>): Partial<BotLimits>
   const out: Partial<BotLimits> = {}
   if (o.maxConcurrent !== undefined) {
     if (
-      typeof o.maxConcurrent !== 'number' ||
-      !Number.isInteger(o.maxConcurrent) ||
-      o.maxConcurrent < BOT_MAX_CONCURRENT_MIN ||
-      o.maxConcurrent > BOT_MAX_CONCURRENT_MAX
+      o.maxConcurrent !== null &&
+      (typeof o.maxConcurrent !== 'number' ||
+        !Number.isInteger(o.maxConcurrent) ||
+        o.maxConcurrent < BOT_MAX_CONCURRENT_MIN ||
+        o.maxConcurrent > BOT_MAX_CONCURRENT_MAX)
     ) {
       throw new Refusal(
-        `maxConcurrent must be an integer from ${BOT_MAX_CONCURRENT_MIN} to ${BOT_MAX_CONCURRENT_MAX}.`,
+        `maxConcurrent must be null or an integer from ${BOT_MAX_CONCURRENT_MIN} to ${BOT_MAX_CONCURRENT_MAX}.`,
       )
     }
     out.maxConcurrent = o.maxConcurrent
   }
   if (o.maxDaily !== undefined) {
     if (
-      typeof o.maxDaily !== 'number' ||
-      !Number.isInteger(o.maxDaily) ||
-      o.maxDaily < BOT_MAX_DAILY_MIN ||
-      o.maxDaily > BOT_MAX_DAILY_MAX
+      o.maxDaily !== null &&
+      (typeof o.maxDaily !== 'number' ||
+        !Number.isInteger(o.maxDaily) ||
+        o.maxDaily < BOT_MAX_DAILY_MIN ||
+        o.maxDaily > BOT_MAX_DAILY_MAX)
     ) {
       throw new Refusal(
-        `maxDaily must be an integer from ${BOT_MAX_DAILY_MIN} to ${BOT_MAX_DAILY_MAX}.`,
+        `maxDaily must be null or an integer from ${BOT_MAX_DAILY_MIN} to ${BOT_MAX_DAILY_MAX}.`,
       )
     }
     out.maxDaily = o.maxDaily
   }
   if (o.timeLimitMinutes !== undefined) {
-    if (!isTimeLimit(o.timeLimitMinutes)) {
-      throw new Refusal(`timeLimitMinutes must be one of: ${TIME_LIMITS.join(', ')}.`)
+    if (o.timeLimitMinutes !== null && !isTimeLimit(o.timeLimitMinutes)) {
+      throw new Refusal(`timeLimitMinutes must be null or one of: ${TIME_LIMITS.join(', ')}.`)
     }
     out.timeLimitMinutes = o.timeLimitMinutes
   }
@@ -1107,6 +1175,8 @@ export class BotTools {
           return await this.listBots(caller)
         case REQUEST_BOT_TARGET_ACCESS:
           return await this.requestTargetAccess(caller, o)
+        case REGISTER_PROJECT:
+          return await this.registerProject(caller, o)
         case READ_BOT_WORK:
           return await this.readWork(caller, o)
         case ANSWER_WORK_REQUEST:
@@ -1135,7 +1205,7 @@ export class BotTools {
   private async resolveBot(ref: unknown, caller?: Caller): Promise<BotView> {
     if (typeof ref !== 'string' || !ref.trim()) throw new Refusal('Missing bot id or @handle.')
     const clean = ref.trim().replace(/^@/, '')
-    const found = this.deps.findByHandle(clean) ?? (await this.deps.get(clean))
+    const found = (await this.deps.findByHandle(clean)) ?? (await this.deps.get(clean))
     // A private Bot reads as missing to everyone it does not let in.
     if (caller && this.deps.canSeeBot && !this.deps.canSeeBot(caller.sessionId, found.id)) {
       throw new Refusal(`Bot ${clean} not found`)
@@ -1220,9 +1290,168 @@ export class BotTools {
       }
     }
     if (data.outcome === 'already_authorized') {
-      return { kind: 'granted', level: params.level, once: false }
+      return {
+        kind: 'granted',
+        level: isBotGrantLevel(data.level) ? data.level : params.level,
+        once: false,
+      }
     }
     return { kind: 'not_granted', message: text, waiting: data.outcome === 'waiting' }
+  }
+
+  /** 按路径或名称在目标主机的注册项目列表中查找请求的项目。 */
+  private matchHostProject(
+    host: BotHostTarget,
+    cleanReq: string,
+  ): { path: string; name: string } | null {
+    const wantKey = normalizeBotProjectPath(cleanReq, host.platform)
+    return (
+      host.projects.find((proj) => normalizeBotProjectPath(proj.path, host.platform) === wantKey) ??
+      host.projects.find(
+        (proj) =>
+          proj.name.toLowerCase() === cleanReq.toLowerCase() ||
+          botProjectBasename(proj.path, host.platform).toLowerCase() === cleanReq.toLowerCase(),
+      ) ??
+      null
+    )
+  }
+
+  /** 在 Bot 永久授权列表中查找覆盖指定普通文件夹路径或名称的授权项。 */
+  private matchBotFolderGrant(
+    grants: readonly BotGrant[],
+    host: BotHostTarget,
+    cleanReq: string,
+  ): { path: string; name: string } | null {
+    const wantKey = normalizeBotProjectPath(cleanReq, host.platform)
+    const folders: { path: string; name: string }[] = []
+    for (const grant of grants) {
+      if (grant.kind !== 'folder' || grant.hostId !== host.hostId) continue
+      folders.push({
+        path: grant.path,
+        name: grant.name || botProjectBasename(grant.path, host.platform),
+      })
+    }
+    return (
+      folders.find((item) => normalizeBotProjectPath(item.path, host.platform) === wantKey) ??
+      folders.find(
+        (item) =>
+          item.name.toLowerCase() === cleanReq.toLowerCase() ||
+          botProjectBasename(item.path, host.platform).toLowerCase() === cleanReq.toLowerCase(),
+      ) ??
+      null
+    )
+  }
+
+  /** 估算 Bot 永久授权对目标主机/项目/文件夹当前已授予的最高等级；无匹配永久授权时返回 null。 */
+  private existingPermanentGrantLevel(params: {
+    grants: readonly BotGrant[]
+    host: BotHostTarget
+    projectPath: string | null
+    folder?: { path: string; name: string }
+  }): BotGrantLevel | null {
+    const { grants, host } = params
+    if (params.folder) {
+      return grantLevelForTarget(
+        grants,
+        [],
+        { hostId: host.hostId, path: params.folder.path, source: 'extra_folder' },
+        host.platform,
+      )
+    }
+    const cleanReq = params.projectPath?.trim() || null
+    if (cleanReq) {
+      const matchedProject = this.matchHostProject(host, cleanReq)
+      if (matchedProject) {
+        return grantLevelForTarget(
+          grants,
+          [],
+          { hostId: host.hostId, path: matchedProject.path, source: 'project' },
+          host.platform,
+        )
+      }
+      const matchedFolder = this.matchBotFolderGrant(grants, host, cleanReq)
+      if (matchedFolder) {
+        return grantLevelForTarget(
+          grants,
+          [],
+          { hostId: host.hostId, path: matchedFolder.path, source: 'extra_folder' },
+          host.platform,
+        )
+      }
+    }
+    let highest: BotGrantLevel | null = null
+    for (const grant of grants) {
+      if (!isBotPlaceGrant(grant) || grant.hostId !== host.hostId) continue
+      if (grant.kind !== 'computer' && grant.kind !== 'project') continue
+      if (highest === null || grantLevelRank(grant.level) > grantLevelRank(highest)) {
+        highest = grant.level
+      }
+    }
+    return highest
+  }
+
+  /** 当已有授权等级低于本次请求等级时，构造 bot_target_access 升级授权卡片。 */
+  private buildUpgradeTargetCard(params: {
+    bot: BotView
+    host: BotHostTarget
+    projectPath: string | null
+    folder?: { path: string; name: string }
+    reason: string
+    level: BotGrantLevel
+  }): BotTargetAccessAsk {
+    const { bot, host } = params
+    const cleanReq = params.projectPath?.trim() || null
+    const matchedProject = !params.folder && cleanReq ? this.matchHostProject(host, cleanReq) : null
+    const targetFolder =
+      params.folder ??
+      (!matchedProject && cleanReq ? this.matchBotFolderGrant(bot.grants, host, cleanReq) : null)
+    if (targetFolder) {
+      return {
+        botId: bot.id,
+        botName: bot.name,
+        botHandle: bot.handle,
+        hostId: host.hostId,
+        hostName: host.name,
+        platform: host.platform,
+        online: host.online,
+        alreadyAuthorizedHost: true,
+        requestedProjectPath: targetFolder.path,
+        requestedProjectName: targetFolder.name,
+        requestedFolder: true,
+        availableProjects: [],
+        existingProjects: [],
+        reason: params.reason,
+        level: params.level,
+      }
+    }
+    // 仅将当前已达到请求等级的项目标记为已授权，低等级项目保持可选以便用户勾选升级
+    const existingProjects = host.projects
+      .filter((proj) => {
+        const held = grantLevelForTarget(
+          bot.grants,
+          [],
+          { hostId: host.hostId, path: proj.path, source: 'project' },
+          host.platform,
+        )
+        return held !== null && grantLevelRank(held) >= grantLevelRank(params.level)
+      })
+      .map((proj) => proj.path)
+    return {
+      botId: bot.id,
+      botName: bot.name,
+      botHandle: bot.handle,
+      hostId: host.hostId,
+      hostName: host.name,
+      platform: host.platform,
+      online: host.online,
+      alreadyAuthorizedHost: true,
+      requestedProjectPath: matchedProject?.path ?? null,
+      requestedProjectName: matchedProject?.name ?? null,
+      availableProjects: host.projects.map((p) => ({ path: p.path, name: p.name })),
+      existingProjects,
+      reason: params.reason,
+      level: params.level,
+    }
   }
 
   private async requestTargetAccess(
@@ -1269,27 +1498,69 @@ export class BotTools {
     if (inspected.kind === 'denied') {
       throw new Refusal(inspected.reason)
     }
+
+    let card: BotTargetAccessAsk
     if (inspected.kind === 'already_authorized') {
-      const list = inspected.projects.map((p) => `${p.name} (${p.path})`).join(', ') || '(none)'
-      return okResult(
-        `Computer "${inspected.host.name}" is already authorized for this Bot. Authorized projects: ${list}`,
-        {
-          outcome: 'already_authorized',
-          hostId: inspected.host.hostId,
-          hostName: inspected.host.name,
-          unlockedProjects: inspected.projects,
-        },
-      )
+      // 核对已有授权等级是否满足本次请求等级；若等级不足（如 read -> full），继续发起授权升级卡片
+      let currentLevel: BotGrantLevel | null = inspected.level ?? null
+      let loadedBot: BotView | null = null
+      if (currentLevel === null) {
+        loadedBot = await this.deps.get(botId).catch(() => null)
+        if (loadedBot) {
+          currentLevel = this.existingPermanentGrantLevel({
+            grants: loadedBot.grants,
+            host: inspected.host,
+            projectPath,
+            folder,
+          })
+        }
+      }
+      if (currentLevel !== null && grantLevelRank(currentLevel) < grantLevelRank(level)) {
+        const bot = loadedBot ?? (await this.deps.get(botId))
+        card = this.buildUpgradeTargetCard({
+          bot,
+          host: inspected.host,
+          projectPath,
+          folder,
+          reason,
+          level,
+        })
+      } else {
+        const grantedLevel = currentLevel ?? level
+        const list = inspected.projects.map((p) => `${p.name} (${p.path})`).join(', ') || '(none)'
+        return okResult(
+          `Computer "${inspected.host.name}" is already authorized for this Bot at level ${grantedLevel}. Authorized projects: ${list}`,
+          {
+            outcome: 'already_authorized',
+            hostId: inspected.host.hostId,
+            hostName: inspected.host.name,
+            unlockedProjects: inspected.projects,
+            level: grantedLevel,
+          },
+        )
+      }
+    } else {
+      card = inspected.card
     }
 
-    const key = `target_access:${botId}:${hostId ?? 'local'}:${folder ? 'folder:' : ''}${projectPath ?? ''}:${level}`
+    const cardFolder =
+      folder ??
+      (card.requestedFolder && card.requestedProjectPath
+        ? {
+            path: card.requestedProjectPath,
+            name: card.requestedProjectName ?? card.requestedProjectPath,
+          }
+        : undefined)
+
+    const key = `target_access:${botId}:${hostId ?? 'local'}:${cardFolder ? 'folder:' : ''}${projectPath ?? ''}:${level}`
     const waitMs = this.deps.accessWaitMs?.(caller.sessionId) ?? BOT_CHANGE_WAIT_MS
-    return this.runTargetAccessCard(caller, key, inspected.card, waitMs, {
+    return this.runTargetAccessCard(caller, key, card, waitMs, {
       onApproved: async (grant, { late }) => {
         // The user may only lower the level the card asked for.
         const allowed =
           grant.level && grantLevelRank(grant.level) < grantLevelRank(level) ? grant.level : level
         const oneDispatch = forDispatch && !late
+        const registerProject = grant.promotedProject === true
         const applied = await this.deps.applyTargetAccessGrant!({
           botId,
           sessionId: caller.sessionId,
@@ -1299,15 +1570,19 @@ export class BotTools {
           projectPaths: grant.projectPaths,
           level: allowed,
           ...(oneDispatch ? { oneDispatch: true } : {}),
-          ...(folder ? { folder } : {}),
+          ...(cardFolder ? { folder: cardFolder } : {}),
+          ...(registerProject ? { registerProject: true } : {}),
         })
-        const scopeDesc = folder
-          ? `folder ${folder.path}`
-          : applied.projectMode === 'all_projects'
-            ? 'entire computer (all registered projects)'
-            : `${applied.unlockedProjects.length} selected project(s)`
-        const durationDesc =
-          grant.decision === 'allow_permanent'
+        const scopeDesc = applied.promotedProject
+          ? `registered project ${applied.unlockedProjects[0]?.path ?? cardFolder?.path ?? ''}`
+          : cardFolder
+            ? `folder ${cardFolder.path}`
+            : applied.projectMode === 'all_projects'
+              ? 'entire computer (all registered projects)'
+              : `${applied.unlockedProjects.length} selected project(s)`
+        const durationDesc = applied.promotedProject
+          ? 'added as a sidebar project and authorized on'
+          : grant.decision === 'allow_permanent'
             ? 'added to the grants of'
             : oneDispatch
               ? 'allowed just this once for this work'
@@ -1323,17 +1598,114 @@ export class BotTools {
             projectMode: applied.projectMode,
             unlockedProjects: applied.unlockedProjects,
             level: applied.level,
+            ...(applied.promotedProject ? { promotedProject: true } : {}),
           },
         )
       },
       onRejected: (decision) => {
         const msg =
           decision === 'decline'
-            ? `The user declined access to "${inspected.card.hostName}". Do not attempt to access this target.`
+            ? `The user declined access to "${card.hostName}". Do not attempt to access this target.`
             : decision === 'expired'
-              ? `No answer arrived in time for "${inspected.card.hostName}"; access was not granted.`
-              : `The session ended before the user answered for "${inspected.card.hostName}"; access was not granted.`
+              ? `No answer arrived in time for "${card.hostName}"; access was not granted.`
+              : `The session ended before the user answered for "${card.hostName}"; access was not granted.`
         return okResult(msg, { outcome: decision, authorized: false })
+      },
+    })
+  }
+
+  /**
+   * Proposes registering an existing local folder as a sidebar project via a mandatory user
+   * confirmation card. Never auto-approves or silently registers projects even in Full access mode.
+   */
+  private async registerProject(
+    caller: Caller,
+    o: Record<string, unknown>,
+  ): Promise<CallToolResult> {
+    const botId = this.resolveCallerBotId(caller, o.botId)
+    if (typeof o.path !== 'string' || !o.path.trim()) {
+      throw new Refusal('path must be a non-empty local directory path.')
+    }
+    const targetPath = o.path.trim()
+    if (typeof o.reason !== 'string' || !o.reason.trim()) {
+      throw new Refusal('reason is required when requesting to register a project.')
+    }
+    const reason = o.reason.trim().slice(0, 500)
+    const level = o.level === undefined ? undefined : parseLevelArg(o.level)
+    if (
+      !this.deps.inspectRegisterProject ||
+      !this.deps.applyTargetAccessGrant ||
+      !this.deps.askTargetAccess
+    ) {
+      throw new Refusal('Interactive project registration is unavailable in this session.')
+    }
+
+    const inspected = await this.deps.inspectRegisterProject({
+      botId,
+      path: targetPath,
+      reason,
+      ...(level ? { level } : {}),
+    })
+    if (inspected.kind === 'denied') {
+      throw new Refusal(inspected.reason)
+    }
+    if (inspected.kind === 'already_registered') {
+      return okResult(
+        `Folder "${inspected.project.name}" (${inspected.project.path}) is already registered as a sidebar project.`,
+        {
+          outcome: 'already_registered',
+          project: inspected.project,
+        },
+      )
+    }
+
+    const { card } = inspected
+    const cardFolder = {
+      path: card.requestedProjectPath ?? targetPath,
+      name: card.requestedProjectName ?? targetPath,
+    }
+    const askedLevel = card.level ?? level ?? 'read'
+    const key = `register_project:${botId}:${cardFolder.path}:${askedLevel}`
+    const waitMs = this.deps.accessWaitMs?.(caller.sessionId) ?? BOT_CHANGE_WAIT_MS
+    return this.runTargetAccessCard(caller, key, card, waitMs, {
+      onApproved: async (grant) => {
+        const allowed =
+          grant.level && grantLevelRank(grant.level) < grantLevelRank(askedLevel)
+            ? grant.level
+            : askedLevel
+        const applied = await this.deps.applyTargetAccessGrant!({
+          botId,
+          sessionId: caller.sessionId,
+          hostId: null,
+          decision: 'allow_permanent',
+          projectMode: 'selected_projects',
+          projectPaths: [cardFolder.path],
+          level: allowed,
+          folder: cardFolder,
+          registerProject: true,
+        })
+        const registered = applied.unlockedProjects[0] ?? cardFolder
+        return okResult(
+          `User confirmed adding "${registered.name}" (${registered.path}) as a sidebar project and authorized this Bot at level ${applied.level}.`,
+          {
+            outcome: 'allow_permanent',
+            promotedProject: true,
+            hostId: null,
+            hostName: applied.host.name,
+            projectMode: applied.projectMode,
+            unlockedProjects: applied.unlockedProjects,
+            level: applied.level,
+          },
+        )
+      },
+      onRejected: (decision) => {
+        const msg =
+          decision === 'decline'
+            ? `The user declined adding "${cardFolder.path}" as a project. Do not register or access this folder.`
+            : decision === 'expired'
+              ? `No answer arrived in time for adding "${cardFolder.path}" as a project; nothing was registered.`
+              : `The session ended before the user answered for "${cardFolder.path}"; nothing was registered.`
+        return okResult(msg, { outcome: decision, authorized: false, promotedProject: false })
       },
     })
   }
@@ -1713,7 +2085,10 @@ export class BotTools {
       if (stableJson(avatar) !== stableJson(existing.avatar)) changes.avatar = avatar
     }
     if (o.grants !== undefined) {
-      const grants = parseGrantsArg(o.grants)
+      const parsed = parseGrantsArg(o.grants)
+      // Preserve user-approved MCP tool grants when the Bot proposes place/SSH grant changes.
+      const existingMcp = existing.grants.filter((g) => g.kind === 'mcp_tool')
+      const grants = normalizeBotGrants([...parsed, ...existingMcp])
       if (stableJson(grants) !== stableJson(normalizeBotGrants(existing.grants))) {
         changes.grants = grants
       }
@@ -1735,7 +2110,11 @@ export class BotTools {
     }
     if (o.roleMarkdown !== undefined) {
       const roleMarkdown = parseRoleMarkdownArg(o.roleMarkdown)
-      if (roleMarkdown !== existing.roleMarkdown) changes.roleMarkdown = roleMarkdown
+      if (roleMarkdown !== existing.roleMarkdown) {
+        changes.roleMarkdown = roleMarkdown
+        // 携带提议时的磁盘快照哈希，避免审批等待期间外部编辑 ROLE.md 被静默覆盖。
+        if (existing.roleHash) changes.expectedRoleHash = existing.roleHash
+      }
     }
     if (Object.keys(changes).length === 0) {
       throw new Refusal(
@@ -1744,7 +2123,8 @@ export class BotTools {
       )
     }
     if (this.deps.checkUpdate) await this.deps.checkUpdate(existing.id, changes)
-    const onlyRoleEdit = Object.keys(changes).length === 1 && changes.roleMarkdown !== undefined
+    const changedFields = Object.keys(changes).filter((k) => k !== 'expectedRoleHash')
+    const onlyRoleEdit = changedFields.length === 1 && changes.roleMarkdown !== undefined
     const nextFields: BotCardFields = {
       ...before,
       ...(changes.name !== undefined ? { name: changes.name } : {}),
@@ -1908,6 +2288,7 @@ export class BotTools {
           projectMode: BotHostProjectMode
           projectPaths: string[]
           level?: BotGrantLevel
+          promotedProject?: true
         },
         context: { late: boolean },
       ): Promise<CallToolResult>

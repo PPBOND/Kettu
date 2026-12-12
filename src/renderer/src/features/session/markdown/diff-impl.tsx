@@ -1,5 +1,7 @@
 import { memo, useEffect, useMemo, useState } from 'react'
-import { MultiFileDiff, WorkerPoolContext } from '@pierre/diffs/react'
+import { FileDiff, MultiFileDiff, WorkerPoolContext } from '@pierre/diffs/react'
+import { customCodeLanguageFromFilePath } from '@shared/code-language'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { DIFF_COMMENT_CSS } from '@renderer/features/files/diff-comment'
 import { useDark } from '@renderer/hooks/use-dark'
 import { cn } from '@renderer/lib/utils'
@@ -7,6 +9,7 @@ import { useDiffStyle, type DiffStyle } from '@renderer/stores/diff-style'
 import { useCodeThemes } from './code-themes'
 import { getDiffsPool } from './diff-pool'
 import type { DiffProps } from './index'
+import { parseStructuredFileDiff } from './structured-diff'
 
 // Side by side needs room for two columns of code, so a diff narrower than this, as in a thread
 // column of the default width, stays unified whatever was chosen.
@@ -17,9 +20,17 @@ function useWideEnough(box: HTMLElement | null, watch: boolean): boolean {
   const [wide, setWide] = useState(false)
   useEffect(() => {
     if (!box || !watch) return
-    const observer = new ResizeObserver(() => setWide(box.clientWidth >= SPLIT_MIN_WIDTH))
+    const sync = () => setWide(box.clientWidth >= SPLIT_MIN_WIDTH)
+    const resizeDefer = createShellResizeDeferrer(box, sync)
+    const observer = new ResizeObserver(() => {
+      if (resizeDefer.defer()) return
+      sync()
+    })
     observer.observe(box)
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
   }, [box, watch])
   return watch && wide
 }
@@ -28,6 +39,13 @@ function DiffImpl({
   path,
   oldText,
   newText,
+  oldStart,
+  newStart,
+  atStart,
+  atEnd,
+  hunks,
+  oldLineCount,
+  newLineCount,
   overflow = 'wrap',
   layout = 'auto',
   expandUnchanged,
@@ -43,13 +61,31 @@ function DiffImpl({
   const enableGutterUtility = Boolean(comments?.renderGutterUtility)
   const wideEnough = useWideEnough(box, layout !== 'unified' && chosen === 'split')
   const diffStyle: DiffStyle = wideEnough ? 'split' : 'unified'
-  const files = useMemo(
-    () => ({
-      oldFile: oldText === null ? null : { name: path, contents: oldText },
-      newFile: { name: path, contents: newText },
-    }),
-    [path, oldText, newText],
+  // 结构化 Diff 走 <FileDiff> 局部渲染路径，保留真实行号与静态未改动行分隔条；解析异常时安全回退 <MultiFileDiff>。
+  const structuredFileDiff = useMemo(
+    () =>
+      parseStructuredFileDiff({
+        path,
+        oldText,
+        newText,
+        oldStart,
+        newStart,
+        atStart,
+        atEnd,
+        hunks,
+        oldLineCount,
+        newLineCount,
+      }),
+    [path, oldText, newText, oldStart, newStart, atStart, atEnd, hunks, oldLineCount, newLineCount],
   )
+  const files = useMemo(() => {
+    const lang = customCodeLanguageFromFilePath(path)
+    return {
+      oldFile:
+        oldText === null ? null : { name: path, contents: oldText, ...(lang ? { lang } : {}) },
+      newFile: { name: path, contents: newText, ...(lang ? { lang } : {}) },
+    }
+  }, [path, oldText, newText])
   const options = useMemo(
     () => ({
       theme,
@@ -72,17 +108,29 @@ function DiffImpl({
   return (
     <WorkerPoolContext.Provider value={pool}>
       <div ref={setBox}>
-        <MultiFileDiff
-          {...(files.oldFile
-            ? { oldFile: files.oldFile, newFile: files.newFile }
-            : { oldFile: null, newFile: files.newFile })}
-          options={options}
-          selectedLines={selected}
-          lineAnnotations={comments?.lineAnnotations}
-          renderAnnotation={comments?.renderAnnotation}
-          renderGutterUtility={comments?.renderGutterUtility}
-          className={cn('diff', className)}
-        />
+        {structuredFileDiff ? (
+          <FileDiff
+            fileDiff={structuredFileDiff}
+            options={options}
+            selectedLines={selected}
+            lineAnnotations={comments?.lineAnnotations}
+            renderAnnotation={comments?.renderAnnotation}
+            renderGutterUtility={comments?.renderGutterUtility}
+            className={cn('diff', className)}
+          />
+        ) : (
+          <MultiFileDiff
+            {...(files.oldFile
+              ? { oldFile: files.oldFile, newFile: files.newFile }
+              : { oldFile: null, newFile: files.newFile })}
+            options={options}
+            selectedLines={selected}
+            lineAnnotations={comments?.lineAnnotations}
+            renderAnnotation={comments?.renderAnnotation}
+            renderGutterUtility={comments?.renderGutterUtility}
+            className={cn('diff', className)}
+          />
+        )}
       </div>
     </WorkerPoolContext.Provider>
   )

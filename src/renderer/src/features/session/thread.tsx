@@ -1,4 +1,5 @@
 import {
+  Fragment,
   memo,
   startTransition,
   useCallback,
@@ -26,11 +27,16 @@ import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { BotLastSyncLine } from '@renderer/features/bots/bot-last-sync-line'
 import { GroupChatIntro } from '@renderer/features/bots/group-chat-intro'
+import { findSwarmReceiptAnchor } from '@renderer/features/swarm/swarm-model'
+import { SwarmReceiptCard } from '@renderer/features/swarm/swarm-receipt-card'
 import { cn } from '@renderer/lib/utils'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { REVEAL_TTL_MS, useRevealStore } from '@renderer/stores/reveal'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { loadOlder, loadThrough, useThreadsStore } from '@renderer/stores/threads'
+import { useViewStore } from '@renderer/stores/view'
+import { allPanes } from '@renderer/features/split/layout'
 import { Entry } from './entries/entry'
 import { ReplyFooter } from './entries/message-actions'
 import { RunGroup } from './entries/run-group'
@@ -39,6 +45,7 @@ import { TurnStepsGroup } from './entries/turn-steps-group'
 import { resetTurnStepsExpanded } from './entries/turn-steps-model'
 import { FindInSession } from './find/find-in-session'
 import { JumpToLatest } from './jump-to-latest'
+import { LimitReachedNotice } from './limit-reached-notice'
 import { MessageOutline } from './outline/message-outline'
 import { RevealTarget } from './outline/reveal-target'
 import { hoverReply } from './reply-hover'
@@ -74,10 +81,9 @@ import {
   advanceGapForViewport,
   computeIdleWindow,
   computeInitialShownFrom,
-  DESKTOP_WINDOW_CONFIG,
   expandWindowForScroll,
   findVisibleIndexRange,
-  WEB_WINDOW_CONFIG,
+  windowConfigForPanes,
 } from './thread-window'
 
 // 长会话仅按视口附近按需渲染，并在滚动停止后将远离视口的项回收为精确高度占位符。
@@ -154,11 +160,7 @@ function sameItem(a: Item, b: Item): boolean {
     }
     case 'turn_steps': {
       const o = b as Extract<Item, { type: 'turn_steps' }>
-      return (
-        a.endId === o.endId &&
-        sameStringArray(a.ids, o.ids) &&
-        sameTurnStepChildren(a.items, o.items)
-      )
+      return sameStringArray(a.ids, o.ids) && sameTurnStepChildren(a.items, o.items)
     }
     case 'group': {
       const o = b as Extract<Item, { type: 'group' }>
@@ -250,9 +252,10 @@ const ThreadItem = memo(function ThreadItem({
         // content-visibility's paint containment clips at the item's edge, but fold
         // lines and tool rows reach 6 px past the column and their focus ring 4 px more.
         '[overflow-clip-margin:10px]',
-        // An open Popover marks its enclosing item with `data-popover-open` so menus escape
-        // paint containment without per-item `:has(.ui-as-popover)` subtree invalidation.
+        // An open Popover or sticky expanded block marks its enclosing item so paint containment
+        // lifts without per-item `:has(...)` subtree invalidation.
         'data-[popover-open]:[content-visibility:visible]',
+        'data-[sticky-open]:[content-visibility:visible]',
         spacingClass,
         // A reply's action tooltips float outside its row, which paint containment
         // would clip; they show only while it is pointed at or focused.
@@ -291,7 +294,6 @@ const ThreadItem = memo(function ThreadItem({
           itemKey={item.key}
           entryIds={item.ids}
           childrenItems={item.items}
-          endId={item.endId}
           projectPath={projectPath}
           agentName={agentName}
         />
@@ -538,7 +540,7 @@ function OlderLoading({ sessionId }: { sessionId: string }) {
       aria-hidden
       className="ks-older-loading pointer-events-none absolute inset-x-0 top-3 z-10 flex animate-in justify-center animation-duration-(--duration-base) animation-delay-(--duration-base) fade-in [animation-fill-mode:both]"
     >
-      <Spinner className="size-4 text-muted-foreground" />
+      <Spinner className="ks-older-loading__spinner size-4 text-muted-foreground" />
     </div>
   )
 }
@@ -571,9 +573,12 @@ const isSent = (item: Item): boolean =>
 
 const isText = (item: Item): boolean => item.type === 'entry' && item.char === 'a'
 
-/** A folded line of work: a run, a group of lookups or an answered request. */
+/** A folded line of work: a run, a finished turn's folded work, a group of lookups or an answered request. */
 const isRow = (item: Item): boolean =>
-  item.type === 'run' || item.type === 'group' || (item.type === 'entry' && item.char === 'r')
+  item.type === 'run' ||
+  item.type === 'turn_steps' ||
+  item.type === 'group' ||
+  (item.type === 'entry' && item.char === 'r')
 
 /**
  * The thread's rhythm, as affectUI's chat screen sets it: 22 px between a message you sent and
@@ -597,6 +602,7 @@ export const Thread = memo(function Thread({
   agentName,
   working,
   commenting,
+  locked = false,
 }: {
   sessionId: string
   projectPath: string
@@ -605,6 +611,8 @@ export const Thread = memo(function Thread({
   working: boolean
   /** The session has a composer, which takes comments on passages. */
   commenting: boolean
+  /** The enclosing page locks messaging (such as a paused Bot). */
+  locked?: boolean
 }) {
   const { t } = useTranslation('session')
   const autoCollapseAfterTurn = useSettingsStore(
@@ -792,7 +800,9 @@ export const Thread = memo(function Thread({
   const viewport = useRef<HTMLDivElement | null>(null)
   const content = useRef<HTMLDivElement | null>(null)
   const selected = useSelectedText(viewport)
-  const windowConfig = isWebClient() ? WEB_WINDOW_CONFIG : DESKTOP_WINDOW_CONFIG
+  // 仅订阅分屏总数（标量），分屏拖拽或焦点切换不会触发重渲染；多屏时自动收紧离屏挂载阈值。
+  const paneCount = useViewStore((s) => allPanes(s.layout).length)
+  const windowConfig = windowConfigForPanes(paneCount, isWebClient())
   const keyToIndex = useMemo(() => {
     const map = new Map<string, number>()
     for (let i = shownFrom; i < items.length; i++) map.set(items[i]!.key, i)
@@ -1157,6 +1167,16 @@ export const Thread = memo(function Thread({
 
   // Read, not watched: an estimate matters only until its item first lays out.
   const byId = useThreadsStore.getState().replicas[sessionId]?.state?.byId
+  const swarmSnapshot = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.swarm ?? null)
+  const isSubagent = useSessionsStore((s) => s.byId[sessionId]?.origin === 'subagent')
+  const showSwarmReceipt = !isSubagent && swarmSnapshot !== null
+  const swarmReceiptItemIndex = useMemo(() => {
+    if (!showSwarmReceipt || !byId) return -1
+    const anchorEntryId = findSwarmReceiptAnchor(order, byId)
+    if (!anchorEntryId) return -1
+    return findItemForEntry(items, anchorEntryId)
+  }, [showSwarmReceipt, byId, order, items])
+  const swarmReceiptInline = showSwarmReceipt && swarmReceiptItemIndex >= shownFrom
   const renderedCount = items.length - shownFrom
   const canVirtualize = windowState !== null && renderedCount > windowConfig.windowThreshold
   const tailCutoff = items.length - windowConfig.pinTail
@@ -1212,22 +1232,34 @@ export const Thread = memo(function Thread({
                   index === items.length - 1 || (statusLast && index === items.length - 2)
                 const isLatestRun = statusLast && index === items.length - 2
                 return (
-                  <ThreadItem
-                    key={item.key}
-                    item={item}
-                    sessionId={sessionId}
-                    projectPath={projectPath}
-                    agentName={agentName}
-                    spacingClass={spacingClass}
-                    replyKey={replies[index] ?? null}
-                    estimate={estimate}
-                    gapPlaceholder={gapPlaceholder}
-                    virtualizedHeight={virtualizedHeight}
-                    isTail={isTail}
-                    isLatestRun={isLatestRun}
-                  />
+                  <Fragment key={item.key}>
+                    <ThreadItem
+                      item={item}
+                      sessionId={sessionId}
+                      projectPath={projectPath}
+                      agentName={agentName}
+                      spacingClass={spacingClass}
+                      replyKey={replies[index] ?? null}
+                      estimate={estimate}
+                      gapPlaceholder={gapPlaceholder}
+                      virtualizedHeight={virtualizedHeight}
+                      isTail={isTail}
+                      isLatestRun={isLatestRun}
+                    />
+                    {swarmReceiptInline && index === swarmReceiptItemIndex && swarmSnapshot && (
+                      <div className="pt-3.5">
+                        <SwarmReceiptCard sessionId={sessionId} snapshot={swarmSnapshot} />
+                      </div>
+                    )}
+                  </Fragment>
                 )
               })}
+              {showSwarmReceipt && !swarmReceiptInline && swarmSnapshot && (
+                <div className="pt-3.5">
+                  <SwarmReceiptCard sessionId={sessionId} snapshot={swarmSnapshot} />
+                </div>
+              )}
+              <LimitReachedNotice sessionId={sessionId} agentName={agentName} locked={locked} />
               <BotLastSyncLine sessionId={sessionId} />
               <ReplyMarks
                 sessionId={sessionId}

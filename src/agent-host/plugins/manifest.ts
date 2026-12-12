@@ -53,6 +53,11 @@ import {
   type PluginBotChannelConnectionDecl,
   type PluginBotChannelDecl,
 } from '@shared/plugin-bot-channels'
+import {
+  PLUGIN_SYNC_BACKEND_ID,
+  PLUGIN_SYNC_LIMITS,
+  type PluginSyncBackendDecl,
+} from '@shared/plugin-sync'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 
@@ -77,6 +82,7 @@ const TOP_LEVEL = new Set([
 const KETTU_FIELDS = new Set([
   'format',
   'kettu',
+  'category',
   'title',
   'description',
   'settings',
@@ -91,6 +97,7 @@ const KETTU_FIELDS = new Set([
   'links',
   'channels',
   'botChannels',
+  'syncBackend',
 ])
 const MAX_TEXT = 2_000
 const MAX_LIST = 64
@@ -110,6 +117,7 @@ const ACTION_FIELDS = new Set(['id', 'title', 'description', 'icon'])
 const MENTION_FIELDS = new Set(['id', 'title', 'icon'])
 const LINK_FIELDS = new Set(['id', 'patterns', 'icon'])
 const CHANNEL_FIELDS = new Set(['id', 'title', 'description'])
+const SYNC_BACKEND_FIELDS = new Set(['id', 'title', 'description'])
 const BOT_CHANNEL_FIELDS = new Set([
   'id',
   'title',
@@ -125,6 +133,8 @@ const BOT_CONNECTION_FIELDS = new Set(['noun', 'help', 'fields', 'ownerIdentity'
 export interface KettuEntry {
   /** The Kettu versions it supports, as a semver range; null when it says none. */
   kettu: string | null
+  /** 可选的 Marketplace 场景分类标识；未声明时为 null。 */
+  category: string | null
   titles: PluginTexts
   descriptions: PluginTexts
   settings: PluginSetting[]
@@ -146,6 +156,8 @@ export interface KettuEntry {
   channels: PluginChannelDecl[]
   /** Bidirectional Bot channels it declares; requires the `bots.bridge` permission. */
   botChannels: PluginBotChannelDecl[]
+  /** 可插拔 E2EE 云同步存储后端声明；未声明时为 null。 */
+  syncBackend: PluginSyncBackendDecl | null
 }
 
 export interface PluginManifest {
@@ -547,6 +559,35 @@ export function parseChannels(
   })
 }
 
+/** 校验并解析插件清单声明的可插拔 E2EE 云同步存储后端（`extensions["sh.kettu"].syncBackend`）。 */
+export function parseSyncBackend(
+  value: unknown,
+  where: string,
+  warnings: string[],
+): PluginSyncBackendDecl | null {
+  if (value === undefined) return null
+  if (!isRecord(value)) throw badField(where)
+  const { id } = value
+  if (typeof id !== 'string' || !PLUGIN_SYNC_BACKEND_ID.test(id)) {
+    throw badField(`${where}.id`)
+  }
+  for (const key of Object.keys(value)) {
+    if (!SYNC_BACKEND_FIELDS.has(key)) {
+      warnings.push(t('plugins.warn.syncBackendField', { id, field: key.slice(0, 100) }))
+    }
+  }
+  const title = shortTexts(value.title, `${where}.title`, PLUGIN_SYNC_LIMITS.title)
+  if (Object.values(title).every((text) => text.trim() === '')) throw badField(`${where}.title`)
+  const decl: PluginSyncBackendDecl = { id, title }
+  const description = shortTexts(
+    value.description,
+    `${where}.description`,
+    PLUGIN_SYNC_LIMITS.description,
+  )
+  if (Object.keys(description).length > 0) decl.description = description
+  return decl
+}
+
 /** Bidirectional Bot channels declared by a plugin manifest (`extensions["sh.kettu"].botChannels`). */
 export function parseBotChannels(
   value: unknown,
@@ -804,6 +845,14 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
       throw refusal(t('plugins.kettuVersion', { range, version: appVersion }))
     }
   }
+  // 校验可选分类标识：提供时必须为非空字符串（裁剪首尾空白）。
+  const rawCategory = optionalText(raw, 'category', `${where}.category`)
+  let category: string | null = null
+  if (rawCategory !== null) {
+    const trimmed = rawCategory.trim()
+    if (trimmed === '') throw badField(`${where}.category`)
+    category = trimmed
+  }
   let script: string | null = null
   if (raw.script !== undefined) {
     script = packagePath(raw.script)
@@ -887,8 +936,13 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
   if (botChannels.length > 0 && script === null) {
     throw refusal(t('plugins.channelsNeedScript', { channel: botChannels[0]!.id }))
   }
+  const syncBackend = parseSyncBackend(raw.syncBackend, `${where}.syncBackend`, warnings)
+  if (syncBackend !== null && script === null) {
+    throw refusal(t('plugins.syncBackendNeedsScript', { id: syncBackend.id }))
+  }
   const entry: KettuEntry = {
     kettu: range,
+    category,
     titles: texts(raw.title, `${where}.title`),
     descriptions: texts(raw.description, `${where}.description`),
     settings: settings(raw.settings, `${where}.settings`, warnings),
@@ -903,6 +957,7 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
     events,
     channels,
     botChannels,
+    syncBackend,
   }
   return entry
 }

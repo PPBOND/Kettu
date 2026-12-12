@@ -6,7 +6,7 @@ import { useState, type ReactNode } from 'react'
 import { AlertCircleIcon, BookOpen01Icon, InformationCircleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { parseRelayLink, type OwnRelayCheck, type OwnRelayProblem } from '@shared/remote/own-relay'
-import type { OwnRelayReport } from '@shared/remote/status'
+import type { OwnRelayReport, RemoteStatus } from '@shared/remote/status'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -28,6 +28,8 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import { CONFIRM, ControlError, SetButton, SettingSwitch } from './controls'
 import { RemoteBooleanPill } from './remote-parts'
 import { RelayRegions, RetryRelay } from './remote-relay'
+import { RemoteCliGuide } from './remote-cli-guide'
+import { useWebRemoteAdmin } from './remote-web-admin'
 import { GroupNote, Notice, RowGroup, RowLine, RowShell, RowText } from './rows'
 import { errorGroup, relayHostName } from './relay-text'
 import { useApply } from './use-apply'
@@ -39,7 +41,10 @@ type FormMode = 'new' | 'change' | 'replace'
 
 /** The problems the access key causes; the others are the address's. */
 const KEY_PROBLEMS: ReadonlySet<OwnRelayProblem> = new Set(['key', 'key_refused'])
-const EMPTY_RELAY_LIST: never[] = []
+
+// 避免 status 为 null 时 selector 每次返回新数组引用，触发 React #185 无限更新循环。
+const EMPTY_DEVICES: RemoteStatus['devices'] = []
+const EMPTY_ONLINE_IDS: RemoteStatus['online'] = []
 
 /** The own relay report from the host, regardless of whether the official relay is active. */
 function useOwnReport(): OwnRelayReport | null {
@@ -65,7 +70,11 @@ function useKeptKeyEnd(): string | null {
 export function RelayCard() {
   const { t } = useTranslation(['settings', 'common'])
   const { hostId, useSettingsStore, useRemoteStore } = useHostScope()
-  const readOnly = isWeb || hostId !== null
+  const webRemoteAdmin = useWebRemoteAdmin()
+  const remoteSwitch = useHostHas('remoteSwitch')
+  const isDaemon = remoteSwitch === false
+  const hostKindKnown = remoteSwitch !== null
+  const readOnly = hostId !== null || (isWeb && !webRemoteAdmin)
   const officialSetting = useSettingsStore((s) => s.settings.remote.relay)
   const ownSetting = useSettingsStore((s) => s.settings.remote.ownRelayEnabled)
   const savedOwn = useSettingsStore((s) => s.settings.remote.ownRelay)
@@ -77,8 +86,8 @@ export function RelayCard() {
   const [editing, setEditing] = useState<FormMode | null>(null)
   const [confirm, setConfirm] = useState<RelayDisableWarning | null>(null)
   const [apply, error] = useApply()
-  const devices = useRemoteStore((s) => s.status?.devices) ?? EMPTY_RELAY_LIST
-  const onlineIds = useRemoteStore((s) => s.status?.online) ?? EMPTY_RELAY_LIST
+  const devices = useRemoteStore((s) => s.status?.devices ?? EMPTY_DEVICES)
+  const onlineIds = useRemoteStore((s) => s.status?.online ?? EMPTY_ONLINE_IDS)
   const offlineCount = devices.filter((device) => !onlineIds.includes(device.id)).length
   // Official regions show once the host signed in to them or reported available regions.
   const regions = useRemoteStore(
@@ -174,6 +183,47 @@ export function RelayCard() {
     : !ownChecked && savedOwn
       ? `${ownBaseDescription} ${t('remote.relay.own.savedAt', { host: relayHostName(savedOwn.url) })}`
       : ownBaseDescription
+  const hostName = onHost.host ?? ''
+  const relayFooterSummary = isDaemon
+    ? t(
+        isWeb
+          ? hostName
+            ? 'remote.cliGuide.relayWeb'
+            : 'remote.cliGuide.relayWebGeneric'
+          : hostName
+            ? 'remote.cliGuide.relayDaemon'
+            : 'remote.cliGuide.relayDaemonGeneric',
+        { host: hostName },
+      )
+    : t(hostName ? 'remote.cliGuide.relayDesktop' : 'remote.cliGuide.relayDesktopGeneric', {
+        host: hostName,
+      })
+  const relayFooterCommands = isDaemon
+    ? [
+        ...(isWeb
+          ? [{ command: 'kettu web-admin on', label: t('remote.cliGuide.cmdWebAdmin') }]
+          : []),
+        { command: "kettu relay use '<link>'", label: t('remote.cliGuide.cmdRelayUse') },
+        {
+          command: officialSetting ? 'kettu relay kettu off' : 'kettu relay kettu on',
+          label: t(
+            officialSetting
+              ? 'remote.cliGuide.cmdRelayKettuOff'
+              : 'remote.cliGuide.cmdRelayKettuOn',
+          ),
+        },
+        ...(savedOwn
+          ? [
+              {
+                command: ownSetting ? 'kettu relay own off' : 'kettu relay own on',
+                label: t(
+                  ownSetting ? 'remote.cliGuide.cmdRelayOwnOff' : 'remote.cliGuide.cmdRelayOwnOn',
+                ),
+              },
+            ]
+          : []),
+      ]
+    : undefined
 
   return (
     <>
@@ -237,6 +287,11 @@ export function RelayCard() {
           </RowShell>
         ) : (
           ownSetting && <OwnRelayInUse readOnly={readOnly} onEdit={setEditing} />
+        )}
+        {readOnly && hostKindKnown && (
+          <RowShell>
+            <RemoteCliGuide summary={relayFooterSummary} commands={relayFooterCommands} />
+          </RowShell>
         )}
       </RowGroup>
       {!readOnly && (

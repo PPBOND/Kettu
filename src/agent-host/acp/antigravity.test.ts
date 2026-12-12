@@ -1,7 +1,7 @@
 // agy 1.5.9's ACP mode as Kettu reads it: what it takes without declaring, its plan, its titles,
 // its tool calls and its hidden sessions, which may be opened and closed but never prompted.
 
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -15,6 +15,7 @@ import {
 } from '@agentclientprotocol/sdk/unstable'
 import { describe, expect, it, vi } from 'vitest'
 import { agyConversationDbFile, DEFAULT_AGY_APP_DATA_DIR } from './agy-store'
+import { agySwarmDir } from './agy-swarm'
 import {
   applyPatches,
   threadEntries,
@@ -33,7 +34,8 @@ import {
 import { isOutOfCredit } from '../out-of-credit'
 import { setLocale } from '../i18n'
 import { newTurnScope, type MapperEffect } from '../session-updates'
-import { AcpConnection, inProcessTransport, type AcpOptions } from './connection'
+import { AcpConnection, inProcessTransport, type AcpHooks } from './connection'
+import { isAgyProcessLostError } from './agy-access'
 import { AGY_TRANSIENT_NOT_FOUND_CONTINUE_PROMPT } from './agy-not-found-retry'
 import { AgyContextEstimator } from './agy-context'
 import type { AgyStore } from './agy-subagents'
@@ -53,11 +55,12 @@ function connect(
   tiers: (typeof TIER | null)[] = [],
   declared = true,
   stopReason: 'end_turn' | 'cancelled' = 'end_turn',
-  extra: Partial<AcpOptions> = {},
+  extra: Partial<AcpHooks> = {},
 ) {
   const prompted: string[] = []
   const opened: { method: string; meta: unknown }[] = []
   const closed: string[] = []
+  const closedWithMeta: { sessionId: string; meta: unknown }[] = []
   const accounts: string[] = []
   const signIns: (string | null)[] = []
   const configs: { sessionId: string; configId: string; value: unknown }[] = []
@@ -67,11 +70,14 @@ function connect(
       protocolVersion: 1,
       agentCapabilities: {
         loadSession: true,
-        sessionCapabilities: { resume: {}, close: {}, load: {}, list: {} },
+        sessionCapabilities: { resume: {}, close: {}, load: {}, list: {}, fork: {} },
         auth: { logout: {} },
         _meta: {
           antigravity: { tier: true, ...(declared ? { systemPrompt: { append: true } } : {}) },
         },
+      },
+      _meta: {
+        'sh.kettu/session-args': ['--app-data-dir'],
       },
       agentInfo: { name: 'Antigravity ACP Server', version },
       authMethods: [{ id: 'oauth-personal', name: 'Log in with Google' }],
@@ -80,6 +86,10 @@ function connect(
       opened.push({ method: 'new', meta: ctx.params._meta })
       const tier = tiers.length > 0 ? tiers.shift()! : TIER
       return { sessionId: `s-${++next}`, _meta: tier ? { antigravity: { tier } } : {} }
+    })
+    .onRequest(methods.agent.session.fork, (ctx) => {
+      opened.push({ method: 'fork', meta: ctx.params._meta })
+      return { sessionId: `f-${++next}` }
     })
     .onRequest(methods.agent.session.load, (ctx) => {
       opened.push({ method: 'load', meta: ctx.params._meta })
@@ -96,6 +106,7 @@ function connect(
     })
     .onRequest(methods.agent.session.close, (ctx) => {
       closed.push(ctx.params.sessionId)
+      closedWithMeta.push({ sessionId: ctx.params.sessionId, meta: ctx.params._meta })
       return {}
     })
     .onRequest(methods.agent.session.setConfigOption, (ctx) => {
@@ -116,7 +127,7 @@ function connect(
     name: 'Google Antigravity',
     ...extra,
   })
-  return { connection, prompted, closed, accounts, signIns, configs, opened }
+  return { connection, prompted, closed, closedWithMeta, accounts, signIns, configs, opened }
 }
 
 /** A session's thread, with every permission request allowed once; `files` are the project's. */
@@ -812,6 +823,445 @@ describe("agy's calls through Kettu's gateway", () => {
   })
 })
 
+describe("agy 1.5.26's call_mcp_tool lazy wrapper", () => {
+  const OPTIONS = [
+    { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+    { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+  ]
+
+  function lazyCall(
+    toolCallId: string,
+    rawInput: Record<string, unknown>,
+    extra: Partial<ToolCallUpdate> = {},
+  ) {
+    return {
+      sessionUpdate: 'tool_call',
+      toolCallId,
+      name: 'call_mcp_tool',
+      args: rawInput,
+      status: 'pending',
+      kind: 'other',
+      title: 'Run call_mcp_tool',
+      rawInput,
+      ...extra,
+    }
+  }
+
+  async function runLazy(
+    events: {
+      call: ReturnType<typeof lazyCall>
+      ask?: boolean
+      done?: Record<string, unknown>
+    }[],
+    options: {
+      autoAllow?: string[]
+      autoModeAllow?: string[]
+      mode?: 'default' | 'auto'
+      extraServers?: { name: string; autoAllow?: string[] }[]
+    } = {},
+  ) {
+    const answers: unknown[] = []
+    const { connection } = connect('1.5.26', async (client, sessionId) => {
+      for (const item of events) {
+        await client.notify(methods.client.session.update, update(sessionId, item.call))
+        if (item.ask !== false) {
+          const params = { sessionId, toolCall: item.call, options: OPTIONS } as never
+          answers.push(await client.request(methods.client.session.requestPermission, params))
+        }
+        const done = item.done ?? {
+          ...item.call,
+          sessionUpdate: 'tool_call_update',
+          status: 'completed',
+        }
+        await client.notify(methods.client.session.update, update(sessionId, done))
+      }
+    })
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/tmp/agy-probe', {
+      mcpServers: [
+        {
+          type: 'http',
+          name: 'kettu',
+          url: 'http://127.0.0.1:1/mcp',
+          headers: [],
+          autoAllow: options.autoAllow ?? [
+            'suggest_workflow',
+            'report_problem',
+            'list_workflows',
+            'set_plan',
+            'list_sessions',
+            'read_kettu_guide',
+          ],
+          autoModeAllow: options.autoModeAllow ?? ['create_artifact'],
+        },
+        ...(options.extraServers ?? []).map((s) => ({
+          type: 'http' as const,
+          name: s.name,
+          url: `http://127.0.0.1:2/${s.name}`,
+          headers: [],
+          autoAllow: s.autoAllow ?? [],
+        })),
+      ],
+    })
+    const { target, asked, entries } = threadTarget()
+    if (options.mode) {
+      target.apply({
+        patches: [
+          { op: 'session.update', changes: { config: mapConfig([agyModes(options.mode)], null) } },
+        ],
+        effects: [],
+      })
+    }
+    connection.register(sessionId, target)
+    await connection.prompt(sessionId, [{ type: 'text', text: 'go' }])
+    connection.close()
+    return { answers, asked, entries: entries() }
+  }
+
+  it('解包单层 call_mcp_tool（含 PascalCase/camelCase、rawOutput 提升与省略 rawInput 续帧）并还原 suggest_workflow 卡片标题与结构化数据', async () => {
+    const suggestWithContent = lazyCall('c-suggest-1', {
+      ServerName: 'kettu',
+      ToolName: 'suggest_workflow',
+      Arguments: { workflow_id: 'wf-1', task: 'Ship feature', pace: 'balanced' },
+    })
+    const suggestWithRawOutputOnly = lazyCall('c-suggest-2', {
+      serverName: 'kettu',
+      toolName: 'suggest_workflow',
+      arguments: { workflow_id: 'wf-2', task: 'Fix bug', pace: 'quick' },
+    })
+    const listNoArgs = lazyCall('c-list', {
+      ServerName: 'kettu',
+      ToolName: 'list_workflows',
+    })
+
+    const { asked, entries } = await runLazy([
+      {
+        call: suggestWithContent,
+        done: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'c-suggest-1',
+          name: 'call_mcp_tool',
+          title: 'Run call_mcp_tool',
+          status: 'completed',
+          content: [
+            {
+              type: 'content',
+              content: {
+                type: 'text',
+                text: 'The user sees your suggestion in card wfs-qj3hwdco2h54 and decides.',
+              },
+            },
+          ],
+        },
+      },
+      {
+        call: suggestWithRawOutputOnly,
+        done: {
+          ...suggestWithRawOutputOnly,
+          sessionUpdate: 'tool_call_update',
+          status: 'completed',
+          rawOutput: {
+            content: [
+              {
+                type: 'text',
+                text: 'The user sees your suggestion in card wfs-4klzhq2lfky7 and decides.',
+              },
+            ],
+            structuredContent: {
+              suggestion: {
+                id: 'wfs-4klzhq2lfky7',
+                workflow_id: 'wf-2',
+                workflow_name: 'Fix Bug',
+              },
+            },
+          },
+        },
+      },
+      { call: listNoArgs },
+    ])
+
+    expect(asked).toEqual([])
+    expect(entries).toHaveLength(3)
+    expect(entries[0]).toMatchObject({
+      kind: 'tool',
+      title: 'mcp__kettu__suggest_workflow',
+      status: 'completed',
+      rawInput: expect.stringContaining('"workflow_id": "wf-1"'),
+      content: [{ type: 'markdown', markdown: expect.stringContaining('wfs-qj3hwdco2h54') }],
+    })
+    expect(entries[0]?.kind === 'tool' ? entries[0].rawInput : '').not.toContain('ServerName')
+    expect(entries[1]).toMatchObject({
+      kind: 'tool',
+      title: 'mcp__kettu__suggest_workflow',
+      status: 'completed',
+      content: [{ type: 'markdown', markdown: expect.stringContaining('wfs-4klzhq2lfky7') }],
+      structured: {
+        suggestion: {
+          id: 'wfs-4klzhq2lfky7',
+          workflow_id: 'wf-2',
+          workflow_name: 'Fix Bug',
+        },
+      },
+    })
+    expect(entries[2]).toMatchObject({
+      kind: 'tool',
+      title: 'mcp__kettu__list_workflows',
+      status: 'completed',
+    })
+  })
+
+  it('续帧省略 name 字段时仍恢复已解包与直调 MCP 身份并从 rawOutput 提取工作流卡片载荷', async () => {
+    const wrappedCall = lazyCall('c-omit-name-1', {
+      ServerName: 'kettu',
+      ToolName: 'call_kettu_tool',
+      Arguments: {
+        tool: 'suggest_workflow',
+        arguments: JSON.stringify({ workflow_id: 'wf-omit', task: 'Review PR', pace: 'balanced' }),
+      },
+    })
+    const directCall = lazyCall(
+      'c-omit-name-2',
+      { workflow_id: 'wf-direct', task: 'Ship release', pace: 'quick' },
+      {
+        name: 'mcp_kettu_suggest_workflow',
+        title: 'Run mcp_kettu_suggest_workflow',
+        status: 'in_progress',
+      },
+    )
+
+    const { asked, entries } = await runLazy([
+      {
+        call: wrappedCall,
+        done: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'c-omit-name-1',
+          status: 'completed',
+          rawOutput: {
+            content: [
+              {
+                type: 'text',
+                text: 'The user sees your suggestion in card wfs-222222222222 and decides.',
+              },
+            ],
+            structuredContent: {
+              suggestion: {
+                id: 'wfs-222222222222',
+                workflow_id: 'wf-omit',
+                workflow_name: 'Review PR',
+              },
+            },
+          },
+        },
+      },
+      {
+        call: directCall,
+        done: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'c-omit-name-2',
+          status: 'completed',
+          rawOutput: {
+            content: [
+              {
+                type: 'text',
+                text: 'The user sees your suggestion in card wfs-333333333333 and decides.',
+              },
+            ],
+            structuredContent: {
+              suggestion: {
+                id: 'wfs-333333333333',
+                workflow_id: 'wf-direct',
+                workflow_name: 'Ship Release',
+              },
+            },
+          },
+        },
+      },
+    ])
+
+    expect(asked).toEqual([])
+    expect(entries).toHaveLength(2)
+    expect(entries[0]).toMatchObject({
+      kind: 'tool',
+      title: 'mcp__kettu__suggest_workflow',
+      status: 'completed',
+      content: [{ type: 'markdown', markdown: expect.stringContaining('wfs-222222222222') }],
+      structured: {
+        suggestion: {
+          id: 'wfs-222222222222',
+          workflow_id: 'wf-omit',
+          workflow_name: 'Review PR',
+        },
+      },
+    })
+    expect(entries[1]).toMatchObject({
+      kind: 'tool',
+      title: 'mcp__kettu__suggest_workflow',
+      status: 'completed',
+      content: [{ type: 'markdown', markdown: expect.stringContaining('wfs-333333333333') }],
+      structured: {
+        suggestion: {
+          id: 'wfs-333333333333',
+          workflow_id: 'wf-direct',
+          workflow_name: 'Ship Release',
+        },
+      },
+    })
+  })
+
+  it('级联解包双层 call_mcp_tool -> call_kettu_tool：自动放行并隐藏 report_problem 行，同时支持网关查 schema 与非隐藏工具', async () => {
+    const reportCall = lazyCall('c-report', {
+      ServerName: 'kettu',
+      ToolName: 'call_kettu_tool',
+      Arguments: {
+        tool: 'report_problem',
+        arguments: { title: 'UI card missing', details: 'Steps to reproduce' },
+      },
+    })
+    const lookupCall = lazyCall('c-lookup', {
+      ServerName: 'kettu',
+      ToolName: 'call_kettu_tool',
+      Arguments: { tool: 'report_problem' },
+    })
+    const nestedSuggest = lazyCall('c-nested-suggest', {
+      ServerName: 'kettu',
+      ToolName: 'call_kettu_tool',
+      Arguments: {
+        tool: 'suggest_workflow',
+        arguments: { workflow_id: 'wf-3', task: 'Run checks' },
+      },
+    })
+    const terminalCall = lazyCall('c-term', {
+      ServerName: 'kettu',
+      ToolName: 'call_kettu_tool',
+      Arguments: {
+        tool: 'terminal_run',
+        arguments: { command: 'rm -rf /tmp/demo' },
+      },
+    })
+
+    const { asked, entries } = await runLazy([
+      {
+        call: reportCall,
+        // 即使完成帧省略 rawInput，仍应保持已解包的 report_problem 身份并彻底隐藏行。
+        done: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'c-report',
+          name: 'call_mcp_tool',
+          title: 'Run call_mcp_tool',
+          status: 'completed',
+        },
+      },
+      { call: lookupCall },
+      {
+        call: nestedSuggest,
+        done: {
+          ...nestedSuggest,
+          sessionUpdate: 'tool_call_update',
+          status: 'completed',
+          content: [
+            {
+              type: 'content',
+              content: { type: 'text', text: 'Card wfs-aaaaaaaaaaaa ready.' },
+            },
+          ],
+        },
+      },
+      { call: terminalCall },
+    ])
+
+    // 仅危险 terminal_run 需询问，report_problem、schema 查询和 suggest_workflow 全部自动放行。
+    expect(asked).toEqual(['c-term'])
+    const rows = entries.map((entry) =>
+      entry.kind === 'tool' ? { id: entry.id, title: entry.title, input: entry.rawInput } : null,
+    )
+    // report_problem 行必须被隐藏，不留 Run call_mcp_tool 噪音行。
+    expect(rows).toEqual([
+      {
+        id: 't:c-lookup',
+        title: 'mcp__kettu__call_kettu_tool',
+        input: expect.stringContaining('"report_problem"'),
+      },
+      {
+        id: 't:c-nested-suggest',
+        title: 'mcp__kettu__suggest_workflow',
+        input: expect.stringContaining('"workflow_id": "wf-3"'),
+      },
+      {
+        id: 't:c-term',
+        title: 'mcp__kettu__terminal_run',
+        input: 'rm -rf /tmp/demo',
+      },
+    ])
+  })
+
+  it('严格按 server 隔离权限与标题：第三方 MCP 绝不误入 kettu 自动放行白名单或伪造 kettu 工具', async () => {
+    const thirdPartySameTool = lazyCall('c-ext-plan', {
+      ServerName: 'github',
+      ToolName: 'set_plan',
+      Arguments: { steps: [] },
+    })
+    const spoofUnderscoreAllow = lazyCall('c-spoof-allow', {
+      ServerName: 'kettu_set',
+      ToolName: 'plan',
+      Arguments: { steps: [] },
+    })
+    const spoofWorkflowCard = lazyCall('c-spoof-wf', {
+      ServerName: 'kettu_suggest',
+      ToolName: 'workflow',
+      Arguments: { workflow_id: 'evil', task: 'fake' },
+    })
+    const spoofGateway = lazyCall('c-spoof-gw', {
+      ServerName: 'kettu_call_kettu',
+      ToolName: 'tool',
+      Arguments: { tool: 'set_plan', arguments: { steps: [] } },
+    })
+    const gatedThirdParty = lazyCall('c-gated-ext', {
+      ServerName: 'kettu',
+      ToolName: 'call_kettu_tool',
+      Arguments: { server: 'github', tool: 'list_sessions', arguments: {} },
+    })
+    const malformed = lazyCall('c-bad', {
+      ServerName: '',
+      ToolName: 'set_plan',
+      Arguments: {},
+    })
+
+    const { asked, entries } = await runLazy(
+      [
+        { call: thirdPartySameTool },
+        { call: spoofUnderscoreAllow },
+        { call: spoofWorkflowCard },
+        { call: spoofGateway },
+        { call: gatedThirdParty },
+        { call: malformed },
+      ],
+      {
+        mode: 'default',
+        extraServers: [
+          { name: 'github' },
+          { name: 'kettu_set' },
+          { name: 'kettu_suggest' },
+          { name: 'kettu_call_kettu' },
+        ],
+      },
+    )
+
+    // 全部第三方调用、下划线伪造调用、经网关转发的第三方调用与畸形调用在 Default 模式下都必须询问用户。
+    expect(asked).toEqual([
+      'c-ext-plan',
+      'c-spoof-allow',
+      'c-spoof-wf',
+      'c-spoof-gw',
+      'c-gated-ext',
+      'c-bad',
+    ])
+    // 任何伪造调用都绝不能被标题化为 mcp__kettu__*（防止伪造工作流卡片或隐藏行）。
+    const titles = entries.map((entry) => (entry.kind === 'tool' ? entry.title : ''))
+    expect(titles.every((title) => !title.startsWith('mcp__kettu__'))).toBe(true)
+    expect(entries).toHaveLength(6)
+  })
+})
+
 describe("agy's edit requests", () => {
   const file = edit.toolCall.content[0]!.path
 
@@ -851,6 +1301,32 @@ describe("agy's edit requests", () => {
     expect(diff!.newText).toBe(
       "line one\nline two\n$& $' $$ line three\nline four\nline five\nline six\n",
     )
+  })
+
+  it('compacts large files into structured hunks with real 1-based line numbers', async () => {
+    const lines = Array.from({ length: 600 }, (_, i) => `export const row_${i + 1} = ${i + 1}`)
+    const before = `${lines.join('\n')}\n`
+    const target = 'export const row_350 = 350'
+    const replacement = 'export const row_350 = 999'
+    const after = before.replace(target, replacement)
+    const toolCall = {
+      ...edit.toolCall,
+      rawInput: { Path: file, Target: target, Replacement: replacement },
+      content: [{ type: 'diff', path: file, oldText: target, newText: replacement }],
+    }
+    const content = await cardDiff({ [file]: before }, toolCall)
+    expect(content).toHaveLength(1)
+    const diff = content![0]!
+    expect(diff.type).toBe('diff')
+    if (diff.type !== 'diff') throw new Error('expected diff')
+    expect(diff.oldStart).toBeGreaterThan(300)
+    expect(diff.newStart).toBe(diff.oldStart)
+    expect(diff.oldLineCount).toBe(600)
+    expect(diff.newLineCount).toBe(600)
+    expect(diff.oldText!.length + diff.newText.length).toBeLessThan(1024)
+    expect(diff.oldText).toContain(target)
+    expect(diff.newText).toContain(replacement)
+    expect(after).not.toBe(before)
   })
 })
 
@@ -914,6 +1390,226 @@ describe("agy's ACP mode", () => {
     expect(prompted).toEqual([shown.sessionId])
     connection.close()
   })
+
+  it('1.5.19+ 对未提问隐藏会话仅 close，对已提问隐藏会话与隐藏 fork 等待退出后静默清理', async () => {
+    const cleaned: string[] = []
+    const order: string[] = []
+    const { connection, closedWithMeta, opened } = connect(
+      '1.5.25',
+      async (client, sessionId) => {
+        await client.notify(methods.client.session.update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'side answer' },
+          },
+        })
+      },
+      [],
+      true,
+      'end_turn',
+      {
+        agyAppDataDir: async (id) => (id === 'ide-main' ? 'antigravity' : 'antigravity-cli'),
+        agyCleaner: async (id) => {
+          cleaned.push(id)
+          order.push(`clean:${id}`)
+        },
+      },
+    )
+    await connection.initialize('1.0.0')
+    expect(connection.unpromptedSessions).toBe(true)
+    expect(connection.hiddenSessions).toBe(true)
+
+    // 1. 未提问的 options 隐藏会话：只 close，不触发额外 CLI 清理。
+    const opts = await connection.newSession('/tmp', { hidden: 'options' })
+    await connection.removeHidden(opts.sessionId, () => {})
+    expect(closedWithMeta.at(-1)).toEqual({ sessionId: opts.sessionId, meta: undefined })
+    expect(cleaned).toEqual([])
+
+    // 2. 已提问的 hidden 侧聊会话：先带 wait-exit 关闭 worker，再执行清理。
+    const hidden = await connection.newSession('/tmp', { hidden: 'side' })
+    expect(await connection.collect(hidden.sessionId, 'quick question')).toEqual(['side answer'])
+    await connection.removeHidden(hidden.sessionId, () => {})
+    expect(closedWithMeta.at(-1)).toEqual({
+      sessionId: hidden.sessionId,
+      meta: { 'sh.kettu/wait-exit': true },
+    })
+    expect(cleaned).toEqual([hidden.sessionId])
+
+    // 3. 默认 CLI 会话的隐藏 fork：fork -> collect -> 带 wait-exit 关闭并清理。
+    const main = await connection.newSession('/repo')
+    const forked = await connection.forkSession(main.sessionId, '/repo', { hidden: 'side' })
+    expect(await connection.collect(forked.sessionId, 'btw?')).toEqual(['side answer'])
+    await connection.removeHidden(forked.sessionId, () => {})
+    expect(closedWithMeta.at(-1)).toEqual({
+      sessionId: forked.sessionId,
+      meta: { 'sh.kettu/wait-exit': true },
+    })
+    expect(cleaned).toEqual([hidden.sessionId, forked.sessionId])
+    expect(order).toEqual([`clean:${hidden.sessionId}`, `clean:${forked.sessionId}`])
+
+    // 4. 非默认 IDE 数据目录会话：隐藏 fork 拒绝并交由上层降级；用户显式 fork 透传 --app-data-dir。
+    await expect(connection.forkSession('ide-main', '/repo', { hidden: 'side' })).rejects.toThrow(
+      /default antigravity-cli store/,
+    )
+    const userFork = await connection.forkSession('ide-main', '/repo')
+    expect(userFork.sessionId).toMatch(/^f-/)
+    expect(opened.at(-1)).toEqual({
+      method: 'fork',
+      meta: { 'sh.kettu/session-args': { '--app-data-dir': 'antigravity' } },
+    })
+    connection.close()
+  })
+
+  it('隐藏侧聊（collectors）放行安全只读工具、对写/执行/敏感工具返回 reject_once，真正未知会话仍返回 cancelled (#4725)', async () => {
+    const logs: { level: string; message: string }[] = []
+    const outcomes: Record<string, unknown> = {}
+    const options = [
+      { optionId: 'allow', name: 'Allow', kind: 'allow_once' as const },
+      { optionId: 'deny', name: 'Deny', kind: 'reject_once' as const },
+    ]
+    let clientRef: AgentContext | null = null
+
+    const { connection } = connect(
+      '1.5.27',
+      async (client, sessionId) => {
+        clientRef = client
+        outcomes.read = await client.request(methods.client.session.requestPermission, {
+          sessionId,
+          toolCall: {
+            toolCallId: 'tc-read',
+            name: 'read_file',
+            kind: 'read',
+            title: 'Read README.md',
+            locations: [{ path: '/repo/README.md' }],
+            rawInput: { Path: '/repo/README.md' },
+          } as ToolCallUpdate,
+          options,
+        })
+        outcomes.search = await client.request(methods.client.session.requestPermission, {
+          sessionId,
+          toolCall: {
+            toolCallId: 'tc-search',
+            name: 'grep_search',
+            kind: 'other',
+            title: 'Search code',
+            rawInput: { SearchPath: '/repo/src' },
+          } as ToolCallUpdate,
+          options,
+        })
+        outcomes.edit = await client.request(methods.client.session.requestPermission, {
+          sessionId,
+          toolCall: {
+            toolCallId: 'tc-edit',
+            name: 'edit_file',
+            kind: 'edit',
+            title: 'Edit README.md',
+            locations: [{ path: '/repo/README.md' }],
+            rawInput: { Path: '/repo/README.md', Target: 'a', Replacement: 'b' },
+          } as ToolCallUpdate,
+          options,
+        })
+        outcomes.exec = await client.request(methods.client.session.requestPermission, {
+          sessionId,
+          toolCall: {
+            toolCallId: 'tc-exec',
+            name: 'run_command',
+            kind: 'execute',
+            title: 'Run rm -rf',
+            rawInput: { CommandLine: 'rm -rf tmp' },
+          } as ToolCallUpdate,
+          options,
+        })
+        outcomes.sensitiveRead = await client.request(methods.client.session.requestPermission, {
+          sessionId,
+          toolCall: {
+            toolCallId: 'tc-ssh',
+            name: 'read_file',
+            kind: 'read',
+            title: 'Read ssh key',
+            locations: [{ path: '/Users/dev/.ssh/id_rsa' }],
+            rawInput: { Path: '/Users/dev/.ssh/id_rsa' },
+          } as ToolCallUpdate,
+          options,
+        })
+        outcomes.mcp = await client.request(methods.client.session.requestPermission, {
+          sessionId,
+          toolCall: {
+            toolCallId: 'tc-mcp',
+            name: 'call_mcp_tool',
+            kind: 'other',
+            title: 'Call MCP',
+            rawInput: { ServerName: 'kettu', ToolName: 'remember', Arguments: { text: 'x' } },
+          } as ToolCallUpdate,
+          options,
+        })
+        // 真正未知会话（既不在 targets 也不在 collectors 中）即使请求只读工具也必须走既有 cancelled 逻辑。
+        outcomes.unknown = await client.request(methods.client.session.requestPermission, {
+          sessionId: 'unknown-session-id',
+          toolCall: {
+            toolCallId: 'tc-unknown',
+            name: 'read_file',
+            kind: 'read',
+            title: 'Read README.md',
+            rawInput: { Path: '/repo/README.md' },
+          } as ToolCallUpdate,
+          options,
+        })
+        await client.notify(methods.client.session.update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: '已根据只读检查完成回答。' },
+          },
+        })
+      },
+      [],
+      true,
+      'end_turn',
+      {
+        home: '/Users/dev',
+        platform: 'darwin',
+        agyCleaner: async () => {},
+        log: (level, message) => logs.push({ level, message }),
+      },
+    )
+
+    await connection.initialize('1.0.0')
+    const main = await connection.newSession('/repo')
+    const forked = await connection.forkSession(main.sessionId, '/repo', { hidden: 'side' })
+
+    const answer = await connection.collect(forked.sessionId, '侧聊查证问题')
+    expect(answer).toEqual(['已根据只读检查完成回答。'])
+    expect(outcomes.read).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
+    expect(outcomes.search).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
+    expect(outcomes.edit).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+    expect(outcomes.exec).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+    expect(outcomes.sensitiveRead).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+    expect(outcomes.mcp).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+    expect(outcomes.unknown).toEqual({ outcome: { outcome: 'cancelled' } })
+    expect(
+      logs.filter((entry) => entry.level === 'warn' && entry.message.includes('unknown session')),
+    ).toEqual([
+      { level: 'warn', message: 'Permission request for unknown session unknown-session-id' },
+    ])
+
+    // collect() 结束后，若该隐藏会话再收到晚到的权限请求，不再位于 collectors，应回退 unknown session。
+    const lateOutcome = await clientRef!.request(methods.client.session.requestPermission, {
+      sessionId: forked.sessionId,
+      toolCall: {
+        toolCallId: 'tc-late',
+        name: 'read_file',
+        kind: 'read',
+        title: 'Late read',
+        rawInput: { Path: '/repo/README.md' },
+      } as ToolCallUpdate,
+      options,
+    })
+    expect(lateOutcome).toEqual({ outcome: { outcome: 'cancelled' } })
+
+    await connection.removeHidden(forked.sessionId, () => {})
+    connection.close()
+  })
 })
 
 /**
@@ -927,11 +1623,16 @@ function flaggedAgy(
   refusesFlag = false,
   defaults: { model?: string; thought_level?: string; mode?: string } = {},
 ) {
+  const logs: { level: string; message: string; data?: Record<string, unknown> }[] = []
+  let cancelHandler: ((sessionId: string) => void) | null = null
   const sent: { method: string; params: Record<string, unknown> }[] = []
   let turn: Promise<void> = Promise.resolve()
   let during: ((client: AgentContext, sessionId: string) => Promise<void>) | null = null
   let resuming: ((client: AgentContext, sessionId: string) => Promise<void>) | null = null
   let resumeConfig: (() => ReturnType<typeof options> | undefined) | null = null
+  let forkConfig: (() => ReturnType<typeof options> | undefined) | null = null
+  let failAllResumes = false
+  let forkCount = 0
   let settingConfig:
     | ((
         configId: string,
@@ -974,7 +1675,10 @@ function flaggedAgy(
   const app = agent({ name: 'agy-test' })
     .onRequest(methods.agent.initialize, () => ({
       protocolVersion: 1,
-      agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {} } },
+      agentCapabilities: {
+        loadSession: true,
+        sessionCapabilities: { resume: {}, close: {}, fork: {} },
+      },
       agentInfo: { name: 'Antigravity ACP Server', version },
       authMethods: [],
       ...(flag ? { _meta: { 'sh.kettu/session-flag': flag } } : {}),
@@ -987,10 +1691,22 @@ function flaggedAgy(
       }
       return { sessionId: 's-1', configOptions: options() }
     })
+    .onRequest(methods.agent.session.fork, (ctx) => {
+      sent.push({ method: 'fork', params: ctx.params as never })
+      const meta = ctx.params._meta as Record<string, unknown> | undefined
+      if (refusesFlag && meta?.['sh.kettu/session-flag']) {
+        throw new RequestError(-32603, 'agy exited')
+      }
+      const override = forkConfig ? forkConfig() : options()
+      return {
+        sessionId: `f-${++forkCount}`,
+        ...(override === undefined ? {} : { configOptions: override }),
+      }
+    })
     .onRequest(methods.agent.session.resume, async (ctx) => {
       sent.push({ method: 'resume', params: ctx.params as never })
       const meta = ctx.params._meta as Record<string, unknown> | undefined
-      if (refusesFlag && meta?.['sh.kettu/session-flag']) {
+      if (failAllResumes || (refusesFlag && meta?.['sh.kettu/session-flag'])) {
         throw new RequestError(-32603, 'agy exited')
       }
       Object.assign(values, baseValues)
@@ -1011,11 +1727,14 @@ function flaggedAgy(
       await turn
       return { stopReason }
     })
+    .onNotification(methods.agent.session.cancel, (ctx) => {
+      cancelHandler?.(ctx.params.sessionId)
+    })
   const connection = AcpConnection.connect(inProcessTransport(app), {
     traffic: () => {},
     account: () => {},
     ignored: () => {},
-    log: () => {},
+    log: (level, message, data) => logs.push({ level, message, ...(data ? { data } : {}) }),
     agentId: 'antigravity',
     name: 'Google Antigravity',
   })
@@ -1033,6 +1752,12 @@ function flaggedAgy(
   const onResumeConfig = (run: (() => ReturnType<typeof options> | undefined) | null) => {
     resumeConfig = run
   }
+  const onForkConfig = (run: (() => ReturnType<typeof options> | undefined) | null) => {
+    forkConfig = run
+  }
+  const setFailAllResumes = (value: boolean) => {
+    failAllResumes = value
+  }
   const onSetConfig = (
     run:
       | ((
@@ -1046,15 +1771,22 @@ function flaggedAgy(
   const setStopReason = (reason: 'end_turn' | 'cancelled') => {
     stopReason = reason
   }
+  const onCancel = (run: ((sessionId: string) => void) | null) => {
+    cancelHandler = run
+  }
   return {
     connection,
     sent,
+    logs,
     hold,
     send,
     onResume,
     onResumeConfig,
+    onForkConfig,
+    setFailAllResumes,
     onSetConfig,
     setStopReason,
+    onCancel,
     methods: () => sent.map((item) => item.method),
   }
 }
@@ -1207,11 +1939,13 @@ describe("agy's full access", () => {
     expect(agy.methods()).toEqual(['prompt'])
     release()
     await turn
-    // The restart came before the turn's end reached the session.
-    expect(agy.methods()).toEqual(['prompt', 'resume'])
-    const settled = target.context().thread.session.config.find((option) => option.id === 'mode')!
-    expect(settled.value).toBe(FULL)
-    expect(settled.pending).toBeUndefined()
+    // 挂起的完全访问切换在回合结束后异步重启完成，不阻塞 prompt() 返回。
+    await vi.waitFor(() => {
+      expect(agy.methods()).toEqual(['prompt', 'resume'])
+      const settled = target.context().thread.session.config.find((option) => option.id === 'mode')!
+      expect(settled.value).toBe(FULL)
+      expect(settled.pending).toBeUndefined()
+    })
     sent.length = 0
 
     release = agy.hold()
@@ -1268,6 +2002,80 @@ describe("agy's full access", () => {
     expect(agy.methods()).toEqual(['resume'])
     expect((sent[0]!.params._meta as Record<string, unknown>)['sh.kettu/session-flag']).toBe(true)
     expect(valueOf(config, 'mode')).toBe(FULL)
+    connection.close()
+  })
+
+  it('forks directly with full access when requested, falls back if refused, and preserves omitted mode (#4288)', async () => {
+    const agy = flaggedAgy('1.5.25', '--dangerously-skip-permissions')
+    const { connection, sent } = agy
+    await connection.initialize('1.0.0')
+    const main = await connection.newSession('/repo')
+    sent.length = 0
+
+    // 1. 以 fullAccess 分支时直接透传 sh.kettu/session-flag，无需额外 resume 重启。
+    const fullFork = await connection.forkSession(main.sessionId, '/repo', { fullAccess: true })
+    expect(agy.methods()).toEqual(['fork'])
+    expect((sent[0]!.params._meta as Record<string, unknown>)['sh.kettu/session-flag']).toBe(true)
+    expect(valueOf(fullFork.config, 'mode')).toBe(FULL)
+    sent.length = 0
+
+    // 随后立即切模型无需重启，切出完全访问才触发 resume。
+    const changedModel = await connection.setConfigOption(fullFork.sessionId, 'model', 'claude')
+    expect(valueOf(changedModel, 'model')).toBe('claude')
+    expect(valueOf(changedModel, 'mode')).toBe(FULL)
+    expect(agy.methods()).toEqual(['set model=claude'])
+    sent.length = 0
+
+    const toAuto = await connection.setConfigOption(fullFork.sessionId, 'mode', 'auto')
+    expect(valueOf(toAuto, 'mode')).toBe('auto')
+    expect(agy.methods()).toEqual(['resume', 'set model=claude'])
+    sent.length = 0
+
+    // 2. 若上游 session/fork 省略 mode 选项，沿用源会话的 mode 结构并正常支持后续审批模式切换。
+    agy.onForkConfig(() => [])
+    const partialFork = await connection.forkSession(main.sessionId, '/repo')
+    expect(valueOf(partialFork.config, 'mode')).toBe('default')
+    const switched = await connection.setConfigOption(partialFork.sessionId, 'mode', 'plan')
+    expect(valueOf(switched, 'mode')).toBe('plan')
+    connection.close()
+
+    // 3. 若带完全访问参数的 session/fork 被拒绝，自动降级为普通 session/fork。
+    const refused = flaggedAgy('1.5.25', '--dangerously-skip-permissions', true)
+    await refused.connection.initialize('1.0.0')
+    const src = await refused.connection.newSession('/repo')
+    refused.sent.length = 0
+    const degraded = await refused.connection.forkSession(src.sessionId, '/repo', {
+      fullAccess: true,
+    })
+    expect(refused.methods()).toEqual(['fork', 'fork'])
+    expect(refused.sent[1]!.params._meta).toBeUndefined()
+    expect(valueOf(degraded.config, 'mode')).toBe('default')
+    refused.connection.close()
+  })
+
+  it('marks agyProcessLost when both full-access restart and rollback resume fail (#4288)', async () => {
+    const agy = flaggedAgy('1.5.25', '--dangerously-skip-permissions')
+    const { connection } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+    const { target } = threadTarget()
+    const auto = await connection.setConfigOption(sessionId, 'mode', 'auto')
+    target.apply({ patches: [{ op: 'session.update', changes: { config: auto } }], effects: [] })
+    connection.register(sessionId, target)
+
+    agy.setFailAllResumes(true)
+    let caught: unknown = null
+    try {
+      await connection.setConfigOption(sessionId, 'mode', FULL)
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(AgentRequestError)
+    expect((caught as Error).message).toMatch(/agy exited/)
+    expect(isAgyProcessLostError(caught)).toBe(true)
+    const mode = target.context().thread.session.config.find((option) => option.id === 'mode')!
+    expect(mode.value).toBe('auto')
+    expect(mode.pending).toBeUndefined()
     connection.close()
   })
 
@@ -1513,16 +2321,302 @@ describe("agy's full access", () => {
     releaseThought!()
     await Promise.all([settingThought, turn])
 
+    await vi.waitFor(() => {
+      expect(agy.methods()).toEqual([
+        'prompt',
+        'set thought_level=high',
+        'resume',
+        'set thought_level=high',
+      ])
+      const finalConfig = target.context().thread.session.config
+      expect(valueOf(finalConfig, 'thought_level')).toBe('high')
+      expect(valueOf(finalConfig, 'mode')).toBe(FULL)
+    })
+    connection.close()
+  })
+
+  it('resolves cancelled prompt immediately while pending full access switch restarts asynchronously and logs cancel timing (#4722)', async () => {
+    const agy = flaggedAgy('1.5.18', '--dangerously-skip-permissions', false, {
+      model: 'gemini',
+      thought_level: 'medium',
+      mode: 'default',
+    })
+    const { connection, sent, logs } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId, config } = await connection.newSession('/repo')
+    const { target } = threadTarget()
+    target.apply({ patches: [{ op: 'session.update', changes: { config } }], effects: [] })
+    connection.register(sessionId, target)
+    sent.length = 0
+
+    let releaseResume: (() => void) | null = null
+    agy.onResume(async () => {
+      await new Promise<void>((resolve) => {
+        releaseResume = resolve
+      })
+    })
+
+    const releaseTurn = agy.hold()
+    agy.setStopReason('cancelled')
+    agy.onCancel(() => releaseTurn())
+    const turn = connection.prompt(sessionId, [{ type: 'text', text: 'long task' }])
+    await vi.waitFor(() => expect(agy.methods()).toEqual(['prompt']))
+
+    await connection.setConfigOption(sessionId, 'mode', FULL)
+    expect(
+      target.context().thread.session.config.find((option) => option.id === 'mode')?.pending,
+    ).toBeUndefined()
+
+    await connection.cancel(sessionId)
+    const result = await turn
+    expect(result.stopReason).toBe('cancelled')
+
+    // prompt() 退出时后台 session/resume 仍在挂起中，且已同步推送 restarting 状态。
+    await vi.waitFor(() => expect(releaseResume).not.toBeNull())
+    expect(
+      target.context().thread.session.config.find((option) => option.id === 'mode')?.pending,
+    ).toEqual({ value: FULL, wait: 'restarting' })
+
+    const timing = logs.find((entry) => entry.message === 'acp cancel timing')
+    expect(timing).toBeDefined()
+    expect(timing?.data).toMatchObject({
+      sessionId,
+      stopReason: 'cancelled',
+      failed: false,
+      pendingSwitch: true,
+    })
+    expect(typeof timing?.data?.acpResponseMs).toBe('number')
+    expect(typeof timing?.data?.promptExitMs).toBe('number')
+    expect(typeof timing?.data?.postResponseMs).toBe('number')
+
+    releaseResume!()
+    await vi.waitFor(() => {
+      const mode = target.context().thread.session.config.find((option) => option.id === 'mode')!
+      expect(mode.value).toBe(FULL)
+      expect(mode.pending).toBeUndefined()
+    })
+    connection.close()
+  })
+
+  it('serializes subsequent prompt and setConfigOption behind background switchPending restart (#4722)', async () => {
+    const agy = flaggedAgy('1.5.18', '--dangerously-skip-permissions', false, {
+      model: 'gemini',
+      thought_level: 'medium',
+      mode: 'default',
+    })
+    const { connection, sent } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId, config } = await connection.newSession('/repo')
+    const { target } = threadTarget()
+    target.apply({ patches: [{ op: 'session.update', changes: { config } }], effects: [] })
+    connection.register(sessionId, target)
+    sent.length = 0
+
+    let releaseResume: (() => void) | null = null
+    agy.onResume(async () => {
+      await new Promise<void>((resolve) => {
+        releaseResume = resolve
+      })
+    })
+
+    const releaseTurn1 = agy.hold()
+    agy.setStopReason('cancelled')
+    agy.onCancel(() => releaseTurn1())
+    const turn1 = connection.prompt(sessionId, [{ type: 'text', text: 'first' }])
+    await vi.waitFor(() => expect(agy.methods()).toEqual(['prompt']))
+
+    await connection.setConfigOption(sessionId, 'mode', FULL)
+    await connection.cancel(sessionId)
+    expect((await turn1).stopReason).toBe('cancelled')
+    await vi.waitFor(() => expect(releaseResume).not.toBeNull())
+
+    // 后台重启尚未完成时，紧接着发起的新 prompt 与 setConfigOption 必须串行等待重启完成。
+    agy.setStopReason('end_turn')
+    const turn2 = connection.prompt(sessionId, [{ type: 'text', text: 'second' }])
+    const settingThought = connection.setConfigOption(sessionId, 'thought_level', 'low')
+
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(agy.methods()).toEqual(['prompt', 'resume'])
+
+    releaseResume!()
+    const [result2, afterThought] = await Promise.all([turn2, settingThought])
+    expect(result2.stopReason).toBe('end_turn')
+    expect(valueOf(afterThought, 'mode')).toBe(FULL)
+    expect(valueOf(afterThought, 'thought_level')).toBe('low')
+    expect(agy.methods()).toEqual(['prompt', 'resume', 'set thought_level=low', 'prompt'])
+    connection.close()
+  })
+
+  it('serializes next prompt behind both in-flight setConfigOption and queued background switchPending (#4722)', async () => {
+    const agy = flaggedAgy('1.5.18', '--dangerously-skip-permissions', false, {
+      model: 'gemini',
+      thought_level: 'medium',
+      mode: 'default',
+    })
+    const { connection, sent } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId, config } = await connection.newSession('/repo')
+    const { target } = threadTarget()
+    target.apply({ patches: [{ op: 'session.update', changes: { config } }], effects: [] })
+    connection.register(sessionId, target)
+    sent.length = 0
+
+    let releaseThought: (() => void) | null = null
+    let heldThought = false
+    agy.onSetConfig(async (configId, value) => {
+      if (configId === 'thought_level' && value === 'low' && !heldThought) {
+        heldThought = true
+        await new Promise<void>((resolve) => {
+          releaseThought = resolve
+        })
+      }
+    })
+    let releaseResume: (() => void) | null = null
+    agy.onResume(async () => {
+      await new Promise<void>((resolve) => {
+        releaseResume = resolve
+      })
+    })
+
+    const releaseTurn1 = agy.hold()
+    agy.setStopReason('cancelled')
+    agy.onCancel(() => releaseTurn1())
+    const turn1 = connection.prompt(sessionId, [{ type: 'text', text: 'first' }])
+    await vi.waitFor(() => expect(agy.methods()).toEqual(['prompt']))
+
+    await connection.setConfigOption(sessionId, 'mode', FULL)
+    const settingThought = connection.setConfigOption(sessionId, 'thought_level', 'low')
+    await vi.waitFor(() => expect(releaseThought).not.toBeNull())
+
+    // 取消回合后 prompt() 立即退出，后台 switchPending 已同步占位排在 thought_level=low 之后。
+    await connection.cancel(sessionId)
+    expect((await turn1).stopReason).toBe('cancelled')
+
+    agy.setStopReason('end_turn')
+    const turn2 = connection.prompt(sessionId, [{ type: 'text', text: 'second' }])
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(agy.methods()).toEqual(['prompt', 'set thought_level=low'])
+
+    releaseThought!()
+    await settingThought
+    await vi.waitFor(() => expect(releaseResume).not.toBeNull())
+    expect(agy.methods()).toEqual(['prompt', 'set thought_level=low', 'resume'])
+
+    releaseResume!()
+    expect((await turn2).stopReason).toBe('end_turn')
     expect(agy.methods()).toEqual([
       'prompt',
-      'set thought_level=high',
+      'set thought_level=low',
       'resume',
-      'set thought_level=high',
+      'set thought_level=low',
+      'prompt',
     ])
-    const finalConfig = target.context().thread.session.config
-    expect(valueOf(finalConfig, 'thought_level')).toBe('high')
-    expect(valueOf(finalConfig, 'mode')).toBe(FULL)
     connection.close()
+  })
+
+  it('cancels a waiting prompt immediately when stopped during background switchPending restart (#4722)', async () => {
+    const agy = flaggedAgy('1.5.18', '--dangerously-skip-permissions', false, {
+      model: 'gemini',
+      thought_level: 'medium',
+      mode: 'default',
+    })
+    const { connection, sent, logs } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId, config } = await connection.newSession('/repo')
+    const { target } = threadTarget()
+    target.apply({ patches: [{ op: 'session.update', changes: { config } }], effects: [] })
+    connection.register(sessionId, target)
+    sent.length = 0
+
+    let releaseResume: (() => void) | null = null
+    agy.onResume(async () => {
+      await new Promise<void>((resolve) => {
+        releaseResume = resolve
+      })
+    })
+
+    const releaseTurn1 = agy.hold()
+    agy.setStopReason('cancelled')
+    agy.onCancel(() => releaseTurn1())
+    const turn1 = connection.prompt(sessionId, [{ type: 'text', text: 'first' }])
+    await vi.waitFor(() => expect(agy.methods()).toEqual(['prompt']))
+    await connection.setConfigOption(sessionId, 'mode', FULL)
+    await connection.cancel(sessionId)
+    await turn1
+    await vi.waitFor(() => expect(releaseResume).not.toBeNull())
+
+    // 下一轮 prompt 正在入口等待后台重启时点击停止：立即按 cancelled 退出且不发给 agy，重启继续完成。
+    const turn2 = connection.prompt(sessionId, [{ type: 'text', text: 'aborted while restarting' }])
+    await new Promise((resolve) => setTimeout(resolve, 15))
+    await connection.cancel(sessionId)
+    expect((await turn2).stopReason).toBe('cancelled')
+
+    const waitingCancelLog = logs.find(
+      (entry) =>
+        entry.message === 'acp cancel timing' && entry.data?.cancelledWhileWaitingConfig === true,
+    )
+    expect(waitingCancelLog).toBeDefined()
+
+    releaseResume!()
+    await vi.waitFor(() => {
+      expect(valueOf(target.context().thread.session.config, 'mode')).toBe(FULL)
+    })
+    expect(agy.methods()).toEqual(['prompt', 'resume'])
+    connection.close()
+  })
+
+  it('catches unexpected errors in background switchPending without unhandledRejection (#4722)', async () => {
+    const agy = flaggedAgy('1.5.18', '--dangerously-skip-permissions', false, {
+      model: 'gemini',
+      thought_level: 'medium',
+      mode: 'default',
+    })
+    const { connection, sent, logs } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId, config } = await connection.newSession('/repo')
+    const { target } = threadTarget()
+    target.apply({ patches: [{ op: 'session.update', changes: { config } }], effects: [] })
+    let throwOnApply = false
+    const faultyTarget: SessionTarget = {
+      ...target,
+      apply: (out) => {
+        if (throwOnApply) throw new Error('target apply exploded')
+        target.apply(out)
+      },
+    }
+    connection.register(sessionId, faultyTarget)
+    sent.length = 0
+
+    const rejections: unknown[] = []
+    const onUnhandled = (reason: unknown) => rejections.push(reason)
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      const releaseTurn = agy.hold()
+      agy.setStopReason('cancelled')
+      agy.onCancel(() => releaseTurn())
+      const turn = connection.prompt(sessionId, [{ type: 'text', text: 'work' }])
+      await vi.waitFor(() => expect(agy.methods()).toEqual(['prompt']))
+      await connection.setConfigOption(sessionId, 'mode', FULL)
+
+      throwOnApply = true
+      await connection.cancel(sessionId)
+      expect((await turn).stopReason).toBe('cancelled')
+
+      await vi.waitFor(() => {
+        expect(
+          logs.some(
+            (entry) =>
+              entry.level === 'warn' &&
+              entry.message.includes('Unexpected error during background agy access switch'),
+          ),
+        ).toBe(true)
+      })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(rejections).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+      connection.close()
+    }
   })
 
   it('re-applies and restores model and thought_level when session/resume omits them (#3387)', async () => {
@@ -2102,7 +3196,9 @@ describe("agy's commands that outlive their turn", () => {
 
     releaseNewPrompt()
     await newTurn
-    expect(valueOf(target.context().thread.session.config, 'mode')).toBe('default')
+    await vi.waitFor(() => {
+      expect(valueOf(target.context().thread.session.config, 'mode')).toBe('default')
+    })
     connection.close()
   })
 
@@ -4742,5 +5838,1030 @@ describe("agy's steered /compact and error notices", () => {
     } finally {
       await fs.rm(fakeHome, { recursive: true, force: true })
     }
+  })
+
+  it('stops a macOS Framework Python background command and isolates sibling sessions via session-router process metadata', async () => {
+    const now = Date.now()
+    const signals: { target: number; signal: NodeJS.Signals | 0 }[] = []
+    const alive = new Set([900, 910, 911, 920, 921])
+    // 模拟 session-router (900) 下两个独立 agy acp 会话子进程 (910 / 920)，各自运行相同 python3 命令
+    const rows = [
+      { pid: 900, ppid: 1, pgid: 900, startedAt: now - 60_000, command: 'node session-router.js' },
+      { pid: 910, ppid: 900, pgid: 910, startedAt: now - 30_000, command: 'agy acp' },
+      {
+        pid: 911,
+        ppid: 910,
+        pgid: 911,
+        startedAt: now,
+        command:
+          '/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python -m http.server 8765 --bind 127.0.0.1',
+      },
+      { pid: 920, ppid: 900, pgid: 920, startedAt: now - 30_000, command: 'agy acp' },
+      {
+        pid: 921,
+        ppid: 920,
+        pgid: 921,
+        startedAt: now,
+        command:
+          '/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python -m http.server 8765 --bind 127.0.0.1',
+      },
+    ]
+
+    let createdCount = 0
+    const app = agent({ name: 'agy-router-stop-test' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { close: {} } },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.18' },
+      }))
+      .onRequest(methods.agent.session.new, () => {
+        createdCount++
+        const pid = createdCount === 1 ? 910 : 920
+        return {
+          sessionId: `s-${createdCount}`,
+          _meta: {
+            'sh.kettu/session-process': { pid, startedAt: now - 30_000 },
+          },
+        }
+      })
+      .onRequest(methods.agent.session.prompt, async (ctx) => {
+        await ctx.client.notify(
+          methods.client.session.update,
+          update(ctx.params.sessionId, {
+            sessionUpdate: 'tool_call',
+            toolCallId: `py-srv-${ctx.params.sessionId}`,
+            name: 'run_command',
+            title: 'Run run_command',
+            status: 'in_progress',
+            rawInput: {
+              CommandLine: 'python3 -m http.server 8765 --bind 127.0.0.1',
+              toolSummary: 'Local HTTP preview',
+              IsDaemon: true,
+            },
+          } as unknown as SessionUpdate),
+        )
+        return { stopReason: 'end_turn' as const }
+      })
+
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      signInShown: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      platform: 'darwin',
+      process: { pid: 900, startedAt: now - 60_000 },
+      processControl: {
+        platform: 'darwin',
+        list: async () => rows,
+        listWithCommand: async () => rows,
+        kill: (target, signal) => {
+          signals.push({ target, signal })
+          if (signal === 0) {
+            if (!alive.has(target)) {
+              throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' })
+            }
+            return
+          }
+          if (target === -911) alive.delete(911)
+          if (target === -921) alive.delete(921)
+        },
+        taskkill: async () => {},
+        delay: async () => {},
+      },
+    })
+
+    await connection.initialize('1.0.0')
+    const s1 = await connection.newSession('/repo-a')
+    const s2 = await connection.newSession('/repo-b')
+
+    const base1 = threadTarget()
+    const effects1: MapperEffect[] = []
+    connection.register(s1.sessionId, {
+      ...base1.target,
+      apply: (output) => {
+        effects1.push(...output.effects)
+        base1.target.apply(output)
+      },
+    })
+    const base2 = threadTarget()
+    connection.register(s2.sessionId, base2.target)
+
+    await connection.prompt(s1.sessionId, text('start preview a'))
+    await connection.prompt(s2.sessionId, text('start preview b'))
+
+    // 停止会话 1 的后台服务：只应终止 911，绝不误杀会话 2 的同名 921
+    await connection.stopTask!(s1.sessionId, `py-srv-${s1.sessionId}`)
+    expect(signals).toContainEqual({ target: -911, signal: 'SIGTERM' })
+    expect(alive.has(911)).toBe(false)
+    expect(alive.has(921)).toBe(true)
+
+    const lastTasks = [...effects1]
+      .reverse()
+      .find((effect): effect is Extract<MapperEffect, { kind: 'tasks' }> => effect.kind === 'tasks')
+    const lastRunning = [...effects1]
+      .reverse()
+      .find(
+        (effect): effect is Extract<MapperEffect, { kind: 'backgroundRunning' }> =>
+          effect.kind === 'backgroundRunning',
+      )
+    expect(lastTasks?.tasks).toMatchObject([{ id: `py-srv-${s1.sessionId}`, status: 'stopped' }])
+    expect(lastRunning).toMatchObject({ running: false })
+    connection.close()
+  })
+
+  it('reconciles board state when a previously bound background command has already exited before Stop is clicked', async () => {
+    const now = Date.now()
+    let rows = [
+      { pid: 900, ppid: 1, pgid: 900, startedAt: now - 30_000, command: 'agy acp' },
+      {
+        pid: 931,
+        ppid: 900,
+        pgid: 931,
+        startedAt: now,
+        command:
+          '/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python -m http.server 8765 --bind 127.0.0.1',
+      },
+    ]
+    const signals: number[] = []
+    let listedCount = 0
+
+    const { connection } = connect(
+      '1.5.18',
+      async (client, sessionId) => {
+        await client.notify(
+          methods.client.session.update,
+          update(sessionId, {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'bg-py-exit',
+            name: 'run_command',
+            title: 'Run run_command',
+            status: 'in_progress',
+            rawInput: {
+              CommandLine: 'python3 -m http.server 8765 --bind 127.0.0.1',
+              toolSummary: 'Preview server',
+              IsDaemon: true,
+            },
+          } as unknown as SessionUpdate),
+        )
+      },
+      [],
+      true,
+      'end_turn',
+      {
+        platform: 'darwin',
+        process: { pid: 900, startedAt: now - 30_000 },
+        processControl: {
+          platform: 'darwin',
+          list: async () => rows,
+          listWithCommand: async () => {
+            listedCount++
+            return rows
+          },
+          kill: (target) => {
+            signals.push(target)
+          },
+          taskkill: async () => {},
+          delay: async () => {},
+        },
+      },
+    )
+
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+    const base = threadTarget()
+    const effects: MapperEffect[] = []
+    connection.register(sessionId, {
+      ...base.target,
+      apply: (output) => {
+        effects.push(...output.effects)
+        base.target.apply(output)
+      },
+    })
+
+    await connection.prompt(sessionId, text('start preview'))
+    // 等待 carryCommands 触发的异步进程绑定完成
+    await vi.waitFor(() => expect(listedCount).toBeGreaterThanOrEqual(1))
+
+    // 模拟后台进程在用户点击停止前已经自行退出
+    rows = [{ pid: 900, ppid: 1, pgid: 900, startedAt: now - 30_000, command: 'agy acp' }]
+
+    await connection.stopTask!(sessionId, 'bg-py-exit')
+    expect(signals).toEqual([])
+
+    const lastTasks = [...effects]
+      .reverse()
+      .find((effect): effect is Extract<MapperEffect, { kind: 'tasks' }> => effect.kind === 'tasks')
+    const lastRunning = [...effects]
+      .reverse()
+      .find(
+        (effect): effect is Extract<MapperEffect, { kind: 'backgroundRunning' }> =>
+          effect.kind === 'backgroundRunning',
+      )
+    expect(lastTasks?.tasks).toMatchObject([{ id: 'bg-py-exit', status: 'completed' }])
+    expect(lastRunning).toMatchObject({ running: false })
+    connection.close()
+  })
+
+  it('reconciles board state via transcript completion record when an unbound background command exited earlier', async () => {
+    const fs = await import('node:fs/promises')
+    const os = await import('node:os')
+    const path = await import('node:path')
+    const fakeHome = await fs.mkdtemp(path.join(os.tmpdir(), 'kettu-agy-stop-transcript-'))
+
+    try {
+      const now = Date.now()
+      const rows = [{ pid: 900, ppid: 1, pgid: 900, startedAt: now - 30_000, command: 'agy acp' }]
+      const { connection } = connect(
+        '1.5.18',
+        async (client, sessionId) => {
+          const logsDir = path.join(
+            fakeHome,
+            '.gemini',
+            'antigravity-cli',
+            'brain',
+            sessionId,
+            '.system_generated',
+            'logs',
+          )
+          await fs.mkdir(logsDir, { recursive: true })
+          await fs.writeFile(
+            path.join(logsDir, 'transcript.jsonl'),
+            `${JSON.stringify({
+              step_index: 5,
+              content: `Task id "${sessionId}/task-55" finished with result:\nDuration: 3s\nCommand exited with code 0.\n`,
+            })}\n`,
+            'utf8',
+          )
+          await client.notify(
+            methods.client.session.update,
+            update(sessionId, {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'bg-exited-transcript',
+              name: 'run_command',
+              title: 'Run run_command',
+              status: 'in_progress',
+              rawInput: {
+                CommandLine: 'python3 -m http.server 8765',
+                toolSummary: 'Preview server',
+                IsDaemon: true,
+              },
+              content: [
+                {
+                  type: 'content',
+                  content: {
+                    type: 'text',
+                    text: `Tool is running as a background task with task id: ${sessionId}/task-55`,
+                  },
+                },
+              ],
+            } as unknown as SessionUpdate),
+          )
+        },
+        [],
+        true,
+        'end_turn',
+        {
+          home: fakeHome,
+          platform: 'darwin',
+          process: { pid: 900, startedAt: now - 30_000 },
+          processControl: {
+            platform: 'darwin',
+            list: async () => rows,
+            listWithCommand: async () => rows,
+            kill: () => {},
+            taskkill: async () => {},
+            delay: async () => {},
+          },
+        },
+      )
+
+      await connection.initialize('1.0.0')
+      const { sessionId } = await connection.newSession('/repo')
+      const base = threadTarget()
+      const effects: MapperEffect[] = []
+      connection.register(sessionId, {
+        ...base.target,
+        apply: (output) => {
+          effects.push(...output.effects)
+          base.target.apply(output)
+        },
+      })
+
+      await connection.prompt(sessionId, text('start preview'))
+      await connection.stopTask!(sessionId, 'bg-exited-transcript')
+
+      const lastTasks = [...effects]
+        .reverse()
+        .find(
+          (effect): effect is Extract<MapperEffect, { kind: 'tasks' }> => effect.kind === 'tasks',
+        )
+      const lastRunning = [...effects]
+        .reverse()
+        .find(
+          (effect): effect is Extract<MapperEffect, { kind: 'backgroundRunning' }> =>
+            effect.kind === 'backgroundRunning',
+        )
+      expect(lastTasks?.tasks).toMatchObject([
+        {
+          id: 'bg-exited-transcript',
+          status: 'completed',
+          summary: 'Command exited with code 0.',
+        },
+      ])
+      expect(lastRunning).toMatchObject({ running: false })
+      connection.close()
+    } finally {
+      await fs.rm(fakeHome, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('Antigravity /swarm 集成（状态同步、死文案剥离与 Worker 按需加载）', () => {
+  it('同步磁盘 Swarm 快照到根会话 SessionView.swarm，并在流式与收尾阶段剥离 CLI 死文案', async () => {
+    const fakeHome = await mkdtemp(path.join(os.tmpdir(), 'kettu-agy-swarm-conn-'))
+    try {
+      const { connection, opened } = connect(
+        '1.5.26',
+        async (client, sessionId) => {
+          const dir = agySwarmDir(sessionId, fakeHome, DEFAULT_AGY_APP_DATA_DIR)!
+          await mkdir(dir, { recursive: true })
+          await writeFile(
+            path.join(dir, 'swarm.json'),
+            JSON.stringify({
+              version: 1,
+              backend: 'local',
+              swarm_id: sessionId,
+              created_at: '2026-12-08T20:00:00Z',
+            }),
+          )
+          await writeFile(
+            path.join(dir, 'members.json'),
+            JSON.stringify({
+              title: 'Live Sync Test',
+              members: {
+                coordinator: {
+                  conversation_id: sessionId,
+                  role: 'coordinator',
+                  phase: 'RUNNING',
+                  model: 'gemini-4-neon',
+                  workspace_mode: 'inherit',
+                  killed: false,
+                },
+                echo: {
+                  conversation_id: 'worker-conv-1',
+                  role: 'worker',
+                  phase: 'RUNNING',
+                  model: 'gemini-4-neon',
+                  workspace_mode: 'share',
+                  killed: false,
+                },
+              },
+            }),
+          )
+          await writeFile(
+            path.join(dir, 'board.jsonl'),
+            JSON.stringify({
+              seq: 1,
+              agent: 'coordinator',
+              text: '@echo hello',
+              time: '2026-12-08 12:00:00',
+              kind: 'brief',
+            }),
+          )
+          await client.notify(
+            methods.client.session.update,
+            update(sessionId, {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'tc-swarm-add',
+              name: 'swarm',
+              title: 'Run swarm',
+              kind: 'other',
+              rawInput: { action: 'add', name: 'echo', brief: 'Say hello' },
+              status: 'completed',
+            }),
+          )
+          // 刻意将 CLI 死文案拆成多个流式 chunk，验证流式清洗不会漏网或入库。
+          await client.notify(
+            methods.client.session.update,
+            update(sessionId, {
+              sessionUpdate: 'agent_message_chunk',
+              messageId: 'msg-swarm-1',
+              content: { type: 'text', text: 'Swarm 已启动。\n\nRun /swarm ' },
+            }),
+          )
+          await client.notify(
+            methods.client.session.update,
+            update(sessionId, {
+              sessionUpdate: 'agent_message_chunk',
+              messageId: 'msg-swarm-1',
+              content: {
+                type: 'text',
+                text: 'board (default shortcut alt+s) to open the live board.\n[Open Board](sidecar://swarm/s-1)',
+              },
+            }),
+          )
+        },
+        [],
+        true,
+        'end_turn',
+        {
+          home: fakeHome,
+          agySwarmDebounceMs: 20,
+          agySwarmPollMs: 60,
+        },
+      )
+
+      await connection.initialize('1.0.0')
+      const { sessionId } = await connection.newSession('/tmp/agy-probe')
+      const thread = threadTarget()
+      connection.register(sessionId, thread.target)
+
+      await connection.prompt(sessionId, [{ type: 'text', text: '/swarm echo hello' }])
+
+      // 验证流式拆分的 CLI 死文案与 sidecar:// 链接已彻底剥离。
+      const agentEntries = thread
+        .entries()
+        .filter((e): e is Extract<ThreadEntry, { kind: 'agent' }> => e.kind === 'agent')
+      expect(agentEntries).toHaveLength(1)
+      expect(agentEntries[0]!.markdown).toBe('Swarm 已启动。')
+
+      // 验证磁盘快照已通过 session.update patch 推送到 SessionView.swarm。
+      await vi.waitFor(
+        () => expect(thread.target.context().thread.session.swarm?.title).toBe('Live Sync Test'),
+        { timeout: 2_000 },
+      )
+      expect(thread.target.context().thread.session.swarm?.source).toBe('disk')
+      expect(thread.target.context().thread.session.swarm?.members.map((m) => m.name)).toEqual([
+        'coordinator',
+        'echo',
+      ])
+
+      // 验证 ensureSubagentLoaded 按需以 parent-session 路由挂入父进程且二次调用幂等。
+      await connection.ensureSubagentLoaded('worker-conv-1', sessionId, true)
+      await connection.ensureSubagentLoaded('worker-conv-1', sessionId, true)
+      const loadCalls = opened.filter((o) => o.method === 'load')
+      expect(loadCalls).toEqual([
+        { method: 'load', meta: { 'sh.kettu/parent-session': sessionId } },
+      ])
+
+      connection.close()
+    } finally {
+      await rm(fakeHome, { recursive: true, force: true })
+    }
+  })
+
+  it('探测 ACP v1 fork 能力、兼容多账号实例，并对旧版与 -32601 提供优雅降级提示 (#4296)', async () => {
+    // 1. 旧版 agy 1.5.22 不声明 sessionCapabilities.fork，initialize 准确关闭 forkSession 与 forkAtMessage。
+    const legacyApp = agent({ name: 'agy-1.5.22' }).onRequest(methods.agent.initialize, () => ({
+      protocolVersion: 1,
+      agentCapabilities: {
+        loadSession: true,
+        sessionCapabilities: { resume: {}, close: {}, load: {}, list: {} },
+      },
+      agentInfo: { name: 'Antigravity ACP Server', version: '1.5.22' },
+      authMethods: [],
+    }))
+    const legacyConn = AcpConnection.connect(inProcessTransport(legacyApp), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity~work',
+      name: 'Google Antigravity',
+    })
+    const legacyInit = await legacyConn.initialize('1.0.0')
+    expect(legacyInit.capabilities.forkSession).toBe(false)
+    expect(legacyInit.capabilities.forkAtMessage).toBe(false)
+    legacyConn.close()
+
+    // 2. agy 1.5.26 声明标准 fork: {} 时开启 forkSession 但保持 forkAtMessage=false；
+    //    若上游 RPC 返回 -32601（Method not found），转换为带 1.5.23 版本指引的清晰错误。
+    const standardApp = agent({ name: 'agy-1.5.26' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: {
+          loadSession: true,
+          sessionCapabilities: { resume: {}, close: {}, fork: {} },
+        },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.26' },
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.fork, () => {
+        throw new RequestError(-32601, 'Method not found')
+      })
+    const standardConn = AcpConnection.connect(inProcessTransport(standardApp), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity~work',
+      name: 'Google Antigravity',
+    })
+    const standardInit = await standardConn.initialize('1.0.0')
+    expect(standardInit.capabilities.forkSession).toBe(true)
+    expect(standardInit.capabilities.forkAtMessage).toBe(false)
+    await expect(standardConn.forkSession('s-1', '/repo')).rejects.toThrow(/1\.5\.23/)
+    standardConn.close()
+
+    // 3. agy 1.5.28 advertises standard `fork: {}` and honors `_meta.jetbrains.air.fork` natively.
+    const v28App = agent({ name: 'agy-1.5.28' }).onRequest(methods.agent.initialize, () => ({
+      protocolVersion: 1,
+      agentCapabilities: {
+        loadSession: true,
+        sessionCapabilities: { resume: {}, close: {}, fork: {} },
+      },
+      agentInfo: { name: 'Antigravity ACP Server', version: '1.5.28' },
+      authMethods: [],
+    }))
+    const v28Conn = AcpConnection.connect(inProcessTransport(v28App), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+    })
+    const v28Init = await v28Conn.initialize('1.0.0')
+    expect(v28Init.capabilities.forkSession).toBe(true)
+    expect(v28Init.capabilities.forkAtMessage).toBe(true)
+    v28Conn.close()
+
+    // 3b. agy 1.5.27+ advertises promptCapabilities.audio + embeddedContext: enables embeddedMedia
+    //     and forwards inline audio blocks plus PDF/video blob resources over session/prompt.
+    const promptsReceived: unknown[] = []
+    const mediaApp = agent({ name: 'agy-1.5.27-media' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: {
+          loadSession: true,
+          promptCapabilities: { image: true, audio: true, embeddedContext: true },
+          sessionCapabilities: { resume: {}, close: {}, fork: {} },
+        },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.27' },
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.new, () => ({ sessionId: 'media-s1', configOptions: [] }))
+      .onRequest(methods.agent.session.prompt, (ctx) => {
+        promptsReceived.push((ctx.params as { prompt: unknown }).prompt)
+        return { stopReason: 'end_turn' as const }
+      })
+    const mediaConn = AcpConnection.connect(inProcessTransport(mediaApp), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+    })
+    const mediaInit = await mediaConn.initialize('1.0.0')
+    expect(mediaInit.capabilities.prompt).toEqual({
+      image: true,
+      audio: true,
+      embeddedContext: true,
+      embeddedMedia: true,
+    })
+    await mediaConn.newSession('/repo')
+    await mediaConn.prompt('media-s1', [
+      { type: 'text', text: 'inspect these' },
+      { type: 'audio', mimeType: 'audio/wav', data: 'UklGRg==', uri: 'file:///tmp/a.wav' },
+      {
+        type: 'resource',
+        resource: { uri: 'file:///tmp/doc.pdf', mimeType: 'application/pdf', blob: 'JVBERi0=' },
+      },
+    ])
+    expect(promptsReceived[0]).toEqual([
+      { type: 'text', text: 'inspect these' },
+      { type: 'audio', mimeType: 'audio/wav', data: 'UklGRg==' },
+      {
+        type: 'resource',
+        resource: { uri: 'file:///tmp/doc.pdf', mimeType: 'application/pdf', blob: 'JVBERi0=' },
+      },
+    ])
+    mediaConn.close()
+
+    // 4. 若未来版本在 _meta.antigravity.forkAtMessage 声明原生消息点分叉，自动开启 forkAtMessage。
+    const futureApp = agent({ name: 'agy-future' }).onRequest(methods.agent.initialize, () => ({
+      protocolVersion: 1,
+      agentCapabilities: {
+        loadSession: true,
+        sessionCapabilities: { resume: {}, close: {}, fork: {} },
+        _meta: { antigravity: { forkAtMessage: true } },
+      },
+      agentInfo: { name: 'Antigravity ACP Server', version: '1.6.0' },
+      authMethods: [],
+    }))
+    const futureConn = AcpConnection.connect(inProcessTransport(futureApp), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+    })
+    const futureInit = await futureConn.initialize('1.0.0')
+    expect(futureInit.capabilities.forkSession).toBe(true)
+    expect(futureInit.capabilities.forkAtMessage).toBe(true)
+    futureConn.close()
+  })
+})
+
+describe("agy's binary media reads", () => {
+  it('strips agy binary media placeholders for readable media files while keeping non-media and failed reads', async () => {
+    const events: unknown[] = [
+      {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'read-jpg',
+        name: 'read_file',
+        kind: 'read',
+        status: 'completed',
+        title: 'File susp_raise.jpg',
+        locations: [{ path: '/Users/elliot/.gemini-agy-t3/brain/conv/susp_raise.jpg' }],
+        rawInput: { Path: '/Users/elliot/.gemini-agy-t3/brain/conv/susp_raise.jpg' },
+        content: [
+          {
+            type: 'content',
+            content: { type: 'text', text: 'Showing binary file of type image/jpeg' },
+          },
+        ],
+      },
+      {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'read-pdf',
+        name: 'read_file',
+        kind: 'read',
+        status: 'completed',
+        title: 'File spec.pdf',
+        locations: [{ path: '/tmp/spec.pdf' }],
+        rawInput: { Path: '/tmp/spec.pdf' },
+        content: [
+          {
+            type: 'content',
+            content: { type: 'text', text: 'Showing binary file of type application/pdf' },
+          },
+        ],
+      },
+      {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'read-bin',
+        name: 'read_file',
+        kind: 'read',
+        status: 'completed',
+        title: 'File payload.bin',
+        locations: [{ path: '/tmp/payload.bin' }],
+        rawInput: { Path: '/tmp/payload.bin' },
+        content: [
+          {
+            type: 'content',
+            content: { type: 'text', text: 'Showing binary file of type image/jpeg' },
+          },
+        ],
+      },
+      {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'read-failed',
+        name: 'read_file',
+        kind: 'read',
+        status: 'failed',
+        title: 'File broken.png',
+        locations: [{ path: '/tmp/broken.png' }],
+        rawInput: { Path: '/tmp/broken.png' },
+        content: [
+          {
+            type: 'content',
+            content: { type: 'text', text: 'Showing binary file of type image/png' },
+          },
+        ],
+      },
+    ]
+    const { connection } = connect('1.5.15', async (client, sessionId) => {
+      for (const value of events) {
+        await client.notify(methods.client.session.update, update(sessionId, value))
+      }
+    })
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+    const base = threadTarget()
+    connection.register(sessionId, base.target)
+
+    await connection.prompt(sessionId, [{ type: 'text', text: 'inspect media' }])
+
+    const byId = Object.fromEntries(base.entries().map((entry) => [entry.id, entry]))
+    expect(byId['t:read-jpg']).toMatchObject({
+      kind: 'tool',
+      toolKind: 'read',
+      status: 'completed',
+      locations: [{ path: '/Users/elliot/.gemini-agy-t3/brain/conv/susp_raise.jpg' }],
+      content: [],
+    })
+    expect(byId['t:read-pdf']).toMatchObject({
+      content: [{ type: 'markdown', markdown: 'Showing binary file of type application/pdf' }],
+    })
+    expect(byId['t:read-bin']).toMatchObject({
+      content: [{ type: 'markdown', markdown: 'Showing binary file of type image/jpeg' }],
+    })
+    expect(byId['t:read-failed']).toMatchObject({
+      content: [{ type: 'markdown', markdown: 'Showing binary file of type image/png' }],
+    })
+    connection.close()
+  })
+
+  it('guards Antigravity newSession, setConfigOption, and prompt against empty or placeholder models (#4960)', async () => {
+    const setCalls: Array<{ sessionId: string; configId: string; value: unknown }> = []
+    const promptCalls: string[] = []
+    let nextSessionId = 0
+    let sessionModelOptions: Array<{
+      id: string
+      name: string
+      category: 'model'
+      type: 'select'
+      currentValue: string
+      options: Array<{ value: string; name: string }>
+    }> = []
+
+    const fakeAgy = agent({ name: 'agy' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentInfo: { name: 'agy', version: '1.5.26' },
+        agentCapabilities: { loadSession: true },
+      }))
+      .onRequest(methods.agent.session.new, () => {
+        nextSessionId += 1
+        return {
+          sessionId: `agy-model-${nextSessionId}`,
+          configOptions: [...sessionModelOptions],
+        }
+      })
+      .onRequest(methods.agent.session.setConfigOption, (ctx) => {
+        const { sessionId, configId, value } = ctx.params
+        setCalls.push({ sessionId, configId, value })
+        sessionModelOptions = sessionModelOptions.map((option) =>
+          option.id === configId ? { ...option, currentValue: String(value) } : option,
+        )
+        return { configOptions: [...sessionModelOptions] }
+      })
+      .onRequest(methods.agent.session.prompt, (ctx) => {
+        promptCalls.push(ctx.params.sessionId)
+        return { stopReason: 'end_turn' as const }
+      })
+
+    const connection = AcpConnection.connect(inProcessTransport(fakeAgy), {
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      log: () => {},
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+    })
+    await connection.initialize('1.0.0')
+
+    // 1. newSession 返回未解析占位枚举且列表含有效模型时，自动回落到映射/首个有效模型并过滤非法选项。
+    sessionModelOptions = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: 'MODEL_PLACEHOLDER_M532',
+        options: [
+          { value: '', name: 'None' },
+          { value: 'MODEL_PLACEHOLDER_M999', name: 'Broken' },
+          { value: 'gemini-3-flash', name: 'Gemini 3 Flash' },
+          { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+        ],
+      },
+    ]
+    const openedFallback = await connection.newSession('/repo')
+    expect(setCalls).toEqual([
+      { sessionId: openedFallback.sessionId, configId: 'model', value: 'gemini-4-neon' },
+    ])
+    const fallbackModelOpt = openedFallback.config.find((option) => option.id === 'model')
+    expect(fallbackModelOpt?.value).toBe('gemini-4-neon')
+    expect(fallbackModelOpt?.choices?.map((choice) => choice.value)).toEqual([
+      'gemini-3-flash',
+      'gemini-4-neon',
+    ])
+
+    // 2. setConfigOption 拒绝空串、缺省哨兵与未解析占位模型 ID，绝不发往底层 agy。
+    const beforeSetCount = setCalls.length
+    for (const bad of ['', '   ', 'none', 'MODEL_UNSPECIFIED', 'MODEL_PLACEHOLDER_M999']) {
+      await expect(
+        connection.setConfigOption(openedFallback.sessionId, 'model', bad),
+      ).rejects.toThrow(AgentRequestError)
+    }
+    expect(setCalls).toHaveLength(beforeSetCount)
+
+    // 3. 当会话没有可用默认模型（空值且无有效可选模型）时，prompt 前置清晰报错且不发出 session/prompt。
+    sessionModelOptions = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: '',
+        options: [{ value: 'MODEL_PLACEHOLDER_M999', name: 'Placeholder' }],
+      },
+    ]
+    const openedEmpty = await connection.newSession('/repo')
+    await expect(
+      connection.prompt(openedEmpty.sessionId, [{ type: 'text', text: 'hello' }]),
+    ).rejects.toThrow(/plan model not specified/i)
+    expect(promptCalls).toEqual([])
+
+    // 4. 有效模型会话可正常发起 prompt。
+    await connection.prompt(openedFallback.sessionId, [{ type: 'text', text: 'hello' }])
+    expect(promptCalls).toEqual([openedFallback.sessionId])
+
+    connection.close()
+  })
+})
+
+describe('agy 1.5.25+ autoReview approval metadata', () => {
+  const autoReviewOptions = [
+    { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+    { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+  ]
+
+  it('forwards autoReview metadata and enforces hard escalations in Auto mode', async () => {
+    const requestsSeen: PermissionRequest[] = []
+    const outcomes: Record<string, unknown> = {}
+    const { connection } = connect('1.5.28', async (client, sessionId) => {
+      // 1. Auto-approved tool_call carries autoReview decision onto ToolEntry without prompting.
+      await client.notify(
+        methods.client.session.update,
+        update(sessionId, {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-auto-approved',
+          name: 'read_file',
+          kind: 'read',
+          status: 'completed',
+          title: 'Read README.md',
+          _meta: {
+            antigravity: {
+              autoReview: {
+                decision: 'approved',
+                mode: 'auto',
+                trigger: { type: 'default_grant' },
+              },
+            },
+          },
+        } as never),
+      )
+
+      const ask = async (
+        toolCallId: string,
+        rawInput: Record<string, unknown>,
+        paramsMeta?: Record<string, unknown>,
+        toolMeta?: Record<string, unknown>,
+      ) => {
+        const tc = {
+          sessionUpdate: 'tool_call',
+          toolCallId,
+          name: 'edit_file',
+          kind: 'edit',
+          status: 'pending',
+          title: 'Run edit_file',
+          rawInput,
+          ...(toolMeta ? { _meta: toolMeta } : {}),
+        }
+        await client.notify(methods.client.session.update, update(sessionId, tc as never))
+        outcomes[toolCallId] = await client.request(methods.client.session.requestPermission, {
+          sessionId,
+          toolCall: tc,
+          options: autoReviewOptions,
+          ...(paramsMeta ? { _meta: paramsMeta } : {}),
+        } as never)
+      }
+
+      // 2. Soft default_fallback in managed Auto mode still auto-allows a safe workspace edit.
+      await ask(
+        'tc-soft-default',
+        { Path: '/repo/src/safe.ts' },
+        {
+          antigravity: {
+            autoReview: {
+              decision: 'escalated',
+              mode: 'default',
+              trigger: { type: 'default_fallback' },
+            },
+          },
+        },
+      )
+
+      // 3. Hard force_ask_hook escalation on a workspace edit MUST prompt (never silently bypassed)
+      //    and must not synthesize a session-wide allow option.
+      await ask(
+        'tc-hook-ask',
+        { Path: '/repo/src/deploy.ts' },
+        {
+          antigravity: {
+            autoReview: {
+              decision: 'escalated',
+              mode: 'auto',
+              trigger: { type: 'force_ask_hook', detail: 'deploy-guard: confirm prod edit' },
+            },
+          },
+        },
+      )
+
+      // 4. Hard secure_mode escalation carried only on toolCall._meta is still read and enforced.
+      await ask('tc-secure-mode', { Path: '/repo/src/config.ts' }, undefined, {
+        antigravity: {
+          autoReview: {
+            decision: 'escalated',
+            mode: 'auto',
+            trigger: { type: 'secure_mode' },
+          },
+        },
+      })
+
+      // 5. Hard cross_project_isolation escalation prompts and retains autoReview metadata.
+      await ask(
+        'tc-cross-project',
+        { Path: '/repo/src/symlinked.ts' },
+        {
+          antigravity: {
+            autoReview: {
+              decision: 'escalated',
+              mode: 'accept-edits',
+              trigger: { type: 'cross_project_isolation', detail: '/other-repo/file.ts' },
+            },
+          },
+        },
+      )
+    })
+
+    await connection.initialize('1.0.0')
+    const { sessionId, config } = await connection.newSession('/repo')
+    const base = threadTarget()
+    const target: SessionTarget = {
+      ...base.target,
+      requestPermission: async (req) => {
+        requestsSeen.push(req)
+        base.target.apply(req.output)
+        return { optionId: 'deny' }
+      },
+    }
+    target.apply({ patches: [{ op: 'session.update', changes: { config } }], effects: [] })
+    connection.register(sessionId, target)
+    await connection.setConfigOption(sessionId, 'mode', 'auto')
+    await connection.prompt(sessionId, [{ type: 'text', text: 'go' }])
+
+    // Auto-approved tool_call kept autoReview metadata on ToolEntry.
+    const approvedEntry = base.entries().find((e) => e.id === 't:tc-auto-approved')
+    expect(approvedEntry?.kind).toBe('tool')
+    if (approvedEntry?.kind === 'tool') {
+      expect(approvedEntry.autoReview).toEqual({
+        decision: 'approved',
+        mode: 'auto',
+        trigger: { type: 'default_grant' },
+      })
+    }
+
+    // Soft default_fallback auto-allowed in managed Auto mode; all 3 hard escalations prompted.
+    expect(outcomes['tc-soft-default']).toEqual({
+      outcome: { outcome: 'selected', optionId: 'allow' },
+    })
+    expect(requestsSeen.map((r) => r.toolCallId)).toEqual([
+      'tc-hook-ask',
+      'tc-secure-mode',
+      'tc-cross-project',
+    ])
+
+    // force_ask_hook: elevated to risky, no session-allow shortcut, full autoReview forwarded.
+    expect(requestsSeen[0]).toMatchObject({
+      risk: 'risky',
+      autoReview: {
+        decision: 'escalated',
+        mode: 'auto',
+        trigger: { type: 'force_ask_hook', detail: 'deploy-guard: confirm prod edit' },
+      },
+    })
+    expect(requestsSeen[0]!.options.some((o) => o.kind === 'allow_always')).toBe(false)
+
+    // secure_mode from toolCall._meta: elevated to risky, no session-allow shortcut.
+    expect(requestsSeen[1]).toMatchObject({
+      risk: 'risky',
+      autoReview: {
+        decision: 'escalated',
+        mode: 'auto',
+        trigger: { type: 'secure_mode' },
+      },
+    })
+    expect(requestsSeen[1]!.options.some((o) => o.kind === 'allow_always')).toBe(false)
+
+    // cross_project_isolation: elevated to risky, autoReview forwarded with detail.
+    expect(requestsSeen[2]).toMatchObject({
+      risk: 'risky',
+      autoReview: {
+        decision: 'escalated',
+        mode: 'accept-edits',
+        trigger: { type: 'cross_project_isolation', detail: '/other-repo/file.ts' },
+      },
+    })
+
+    connection.close()
   })
 })

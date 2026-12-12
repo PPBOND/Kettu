@@ -28,11 +28,14 @@ import {
   type RemoteHistoryTurn,
   type RemoteSessionInspect,
   type RemoteToolDelivery,
+  type RemoteToolMarkReadResult,
   type RemoteToolStopResult,
+  type RemoteToolUnarchiveResult,
 } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
 import type { FromBot, FromSession, SessionStatus, StopReason, UserContent } from '@shared/thread'
 import { HostError, invalidParams } from './errors'
+import { isAbsolutePath, samePath } from './paths'
 import { isRanked, normalizeModeAlias } from './started-mode'
 import { writeFileAtomic, type LogFn } from './storage'
 
@@ -300,8 +303,13 @@ export class SessionDispatcher {
     if (projectRef === undefined) {
       if (host.self) {
         if (fallbackLocalPath === null) return { path: null, name: null }
-        const matched = host.projects.find((p) => p.path === fallbackLocalPath)
-        return { path: fallbackLocalPath, name: matched?.name ?? basenameOf(fallbackLocalPath) }
+        const matched = host.projects.find((p) =>
+          samePath(p.path, fallbackLocalPath, host.platform),
+        )
+        return {
+          path: matched?.path ?? fallbackLocalPath,
+          name: matched?.name ?? basenameOf(fallbackLocalPath),
+        }
       }
       if (host.projects.length === 1) {
         return { path: host.projects[0]!.path, name: host.projects[0]!.name }
@@ -312,7 +320,10 @@ export class SessionDispatcher {
     }
     const clean = projectRef.trim()
     if (clean === '') return { path: null, name: null }
-    const exactPath = host.projects.find((p) => p.path === clean)
+    // 按目标主机平台规则比较路径，兼顾 Windows 大小写、分隔符与尾斜杠差异。
+    const exactPath = isAbsolutePath(clean, host.platform)
+      ? host.projects.find((p) => samePath(p.path, clean, host.platform))
+      : host.projects.find((p) => p.path === clean)
     if (exactPath) return exactPath
     const lower = clean.toLowerCase()
     const byName = host.projects.find(
@@ -343,9 +354,11 @@ export class SessionDispatcher {
       const code =
         answer.code === 'not_found'
           ? 'not_found'
-          : answer.code === 'offline'
-            ? 'unavailable'
-            : 'internal'
+          : answer.code === 'conflict'
+            ? 'conflict'
+            : answer.code === 'offline'
+              ? 'unavailable'
+              : 'internal'
       throw new HostError(code, answer.message)
     }
     return answer.data as T
@@ -383,16 +396,15 @@ export class SessionDispatcher {
     })
   }
 
-  /** Agent dispatches this origin started, counted toward its concurrent and daily limits. */
+  /** 该发起会话派发的远端智能体会话，计入同时工作数上限。 */
   remoteStartedCandidates(
     originSessionId: string,
-  ): { status: SessionStatus; createdAt: number; startedBy: string | null }[] {
-    const out: { status: SessionStatus; createdAt: number; startedBy: string | null }[] = []
+  ): { status: SessionStatus; startedBy: string | null }[] {
+    const out: { status: SessionStatus; startedBy: string | null }[] = []
     for (const item of this.dispatches.values()) {
       if (item.kind !== 'agent' || item.originSessionId !== originSessionId) continue
       out.push({
         status: item.settled ? 'ready' : item.status,
-        createdAt: item.startedAt,
         startedBy: originSessionId,
       })
     }
@@ -425,6 +437,7 @@ export class SessionDispatcher {
     options?: Record<string, string | boolean>
     role?: string
     worktree?: boolean
+    repositories?: string[]
     report: boolean
   }): Promise<{ summary: SessionSummary; delegationId: string }> {
     await this.load()
@@ -444,6 +457,17 @@ export class SessionDispatcher {
       hostName: localHostName,
       ...(params.report ? {} : { report: false }),
     }
+    const resolvedRepositories =
+      params.repositories && params.repositories.length > 0 && params.targetProjectPath !== null
+        ? (() => {
+            const targetPath = params.targetHost.platform === 'win32' ? path.win32 : path.posix
+            return params.repositories.map((repo) =>
+              targetPath.isAbsolute(repo)
+                ? repo
+                : targetPath.resolve(params.targetProjectPath!, repo),
+            )
+          })()
+        : undefined
     const createParams: HostBridgeCreateSessionParams = {
       agentId: params.agentId,
       projectPath: params.targetProjectPath,
@@ -454,7 +478,12 @@ export class SessionDispatcher {
       ...(params.role ? { role: params.role } : {}),
       ...(params.title ? { title: params.title } : {}),
       ...(params.worktree && params.targetProjectPath !== null
-        ? { worktree: { base: 'HEAD' } }
+        ? {
+            worktree: {
+              base: 'HEAD',
+              ...(resolvedRepositories ? { repositories: resolvedRepositories } : {}),
+            },
+          }
         : {}),
       from,
       remoteStartedBy: {
@@ -471,6 +500,21 @@ export class SessionDispatcher {
 
     const delegationId = `rdisp-${randomUUID()}`
     const now = this.now()
+    // 远端若将未注册的 linked worktree 解析回其所属逻辑项目，以远端实际逻辑项目记录账本与卡片。
+    const resolvedProjectPath =
+      params.targetProjectPath === null || created.scratch
+        ? null
+        : created.projectPath || params.targetProjectPath
+    const resolvedProjectName =
+      resolvedProjectPath === null
+        ? null
+        : (params.targetHost.projects.find((p) =>
+            samePath(p.path, resolvedProjectPath, params.targetHost.platform),
+          )?.name ??
+          (params.targetProjectPath !== null &&
+          samePath(params.targetProjectPath, resolvedProjectPath, params.targetHost.platform)
+            ? params.targetProjectName
+            : basenameOf(resolvedProjectPath)))
     const entry: PersistedRemoteDispatch = {
       id: delegationId,
       kind: 'agent',
@@ -479,8 +523,8 @@ export class SessionDispatcher {
       targetHostName: params.targetHost.name,
       targetHostPlatform: params.targetHost.platform,
       targetSessionId: created.id,
-      targetProjectPath: params.targetProjectPath,
-      targetProjectName: params.targetProjectName,
+      targetProjectPath: resolvedProjectPath,
+      targetProjectName: resolvedProjectName,
       targetAgentId: params.agentId,
       targetAgentName: params.agentName,
       targetTitle: created.title ?? params.title ?? clampLine(params.prompt, 80),
@@ -506,8 +550,8 @@ export class SessionDispatcher {
         targetHostName: params.targetHost.name,
         targetHostPlatform: params.targetHost.platform,
         targetSessionId: created.id,
-        targetProjectPath: params.targetProjectPath,
-        targetProjectName: params.targetProjectName,
+        targetProjectPath: resolvedProjectPath,
+        targetProjectName: resolvedProjectName,
         targetAgentId: params.agentId,
         targetAgentName: params.agentName,
         targetTitle: entry.targetTitle,
@@ -692,12 +736,38 @@ export class SessionDispatcher {
     }
   }
 
+  /** 取消归档已配对远端主机上的目标会话（幂等，返回是否发生状态变更）。 */
+  async unarchiveRemoteSession(
+    hostId: string,
+    sessionId: string,
+  ): Promise<RemoteToolUnarchiveResult> {
+    const outcome = await this.callBridge<RemoteToolUnarchiveResult>({
+      kind: 'unarchive_session',
+      hostId,
+      sessionId,
+    })
+    this.recentSummaries.delete(this.summaryCacheKey(hostId, sessionId))
+    return outcome
+  }
+
   async renameRemoteSession(hostId: string, sessionId: string, title: string): Promise<void> {
     await this.callBridge<null>({
       kind: 'rename_session',
       hostId,
       sessionId,
       title,
+    })
+  }
+
+  /** 安全清除已配对远端主机目标会话的未读标记。 */
+  async markRemoteSessionRead(
+    hostId: string,
+    sessionId: string,
+  ): Promise<RemoteToolMarkReadResult> {
+    return this.callBridge<RemoteToolMarkReadResult>({
+      kind: 'mark_session_read',
+      hostId,
+      sessionId,
     })
   }
 

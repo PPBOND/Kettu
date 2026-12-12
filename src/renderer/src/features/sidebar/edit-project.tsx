@@ -11,7 +11,6 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { Project, ProjectIcon } from '@shared/agent-host'
-import { FolderClosedMark } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
 import {
   Dialog,
@@ -25,6 +24,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from '@renderer/componen
 import { Spinner } from '@renderer/components/ui/spinner'
 import { HostFolderDialog } from '@renderer/features/session/new-session/host-folder-dialog'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { ProjectFolderMark } from '@renderer/features/shell/project-icon'
 import { basename } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
@@ -32,10 +32,12 @@ import { isWeb } from '@renderer/lib/platform'
 import { loadProjectRepositories, useGitStore } from '@renderer/stores/git'
 import {
   compactDisplayPath,
+  isProjectRepository,
   needsRepositorySummaries,
   normalizeRepoPathKey,
 } from '@renderer/stores/project-repos'
 import { isFolderMissing, projectFolders, useProjectsStore } from '@renderer/stores/projects'
+import { carryActiveNewSessionDraftToProject } from '@renderer/features/session/new-session/draft-transfer'
 import { chooseNewSessionProject, useViewStore } from '@renderer/stores/view'
 import {
   availableSuggestedFolders,
@@ -47,6 +49,7 @@ import {
   visibleDiscoveredRepositories,
   type FolderValidationError,
 } from './edit-project-model'
+import { EditProjectMcpSection } from './edit-project-mcp'
 import { ProjectIconPicker } from './project-icon-picker'
 
 /**
@@ -66,7 +69,7 @@ export function EditProjectDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="gap-0 p-0 sm:max-w-120">
+      <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-125">
         {open && (
           <EditProjectForm
             key={project.path}
@@ -114,6 +117,7 @@ function EditProjectForm({
   const [pathDraft, setPathDraft] = useState('')
   const [browsing, setBrowsing] = useState(false)
   const [rescanning, setRescanning] = useState(false)
+  const [mcpRefreshNonce, setMcpRefreshNonce] = useState(0)
   const [folderError, setFolderError] = useState<string | null>(null)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
@@ -234,6 +238,7 @@ function EditProjectForm({
     setSubmitError(null)
     try {
       const rescanned = await useProjectsStore.getState().rescan(project.path)
+      setMcpRefreshNonce((n) => n + 1)
       if (needsRepositorySummaries(rescanned)) {
         void loadProjectRepositories(project.path, { force: true }).catch(() => {})
       }
@@ -267,6 +272,7 @@ function EditProjectForm({
       const removed = previous.filter((folder) => !kept.has(folder))
       const selected = useViewStore.getState().projectPath
       if (selected && removed.includes(selected)) {
+        carryActiveNewSessionDraftToProject(updated.path)
         chooseNewSessionProject(updated.path)
       }
       onClose()
@@ -313,11 +319,14 @@ function EditProjectForm({
           void save()
         }}
       >
-        <DialogHeader className="px-5.5 pt-5 pb-3">
+        <DialogHeader className="shrink-0 px-5.5 pt-5 pb-3">
           <DialogTitle>{t('project.edit.title')}</DialogTitle>
         </DialogHeader>
 
-        <div data-slot="edit-project-body" className="flex min-h-0 min-w-0 flex-col px-5.5 pb-4">
+        <div
+          data-slot="edit-project-body"
+          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-5.5 pb-4"
+        >
           <label htmlFor={`${id}-name`} className="mb-1.5 text-control font-medium text-primary">
             {t('project.edit.nameLabel')}
           </label>
@@ -325,6 +334,8 @@ function EditProjectForm({
             <InputGroupAddon className="self-stretch cursor-default p-0 has-[>button]:ml-0">
               <ProjectIconPicker
                 value={icon}
+                projectPath={project.path}
+                repo={isProjectRepository(project)}
                 disabled={saving}
                 onChange={(next) => {
                   setIcon(next)
@@ -393,7 +404,7 @@ function EditProjectForm({
                 data-source-folder={project.path}
               >
                 <span className="shrink-0 text-secondary">
-                  <FolderClosedMark />
+                  <ProjectFolderMark repo={Boolean(primaryMeta?.git)} size={18} />
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
@@ -685,6 +696,13 @@ function EditProjectForm({
             </div>
           )}
 
+          <EditProjectMcpSection
+            project={liveProject}
+            disabled={saving}
+            refreshNonce={mcpRefreshNonce}
+            onClose={onClose}
+          />
+
           {(folderError || submitError) && (
             <p role="alert" className="mt-2 text-small leading-normal wrap-anywhere text-danger">
               {folderError ?? submitError}
@@ -692,7 +710,7 @@ function EditProjectForm({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 px-5.5 py-4 *:data-[slot=button]:h-7.5">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border/70 px-5.5 py-4 *:data-[slot=button]:h-7.5">
           <Button
             type="button"
             variant="ghost"

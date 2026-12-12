@@ -3,6 +3,7 @@
 import { useMemo, type RefObject } from 'react'
 import { DIFFS_TAG_NAME, parseDiffFromFile, type FileDiffMetadata } from '@pierre/diffs'
 import type { FileDiff } from '@shared/git'
+import { customCodeLanguageFromFilePath } from '@shared/code-language'
 
 const MAX_PARSED_DIFFS = 4
 const parsedDiffs = new Map<FileDiff, FileDiffMetadata>()
@@ -14,13 +15,20 @@ export function useParsedDiff(
   newText: string,
 ): FileDiffMetadata {
   return useMemo(() => {
+    const lang = customCodeLanguageFromFilePath(snapshot.path)
     const cacheable = oldText === snapshot.oldText && newText === (snapshot.newText ?? '')
     const parsed =
       (cacheable && parsedDiffs.get(snapshot)) ||
-      parseDiffFromFile(oldText === null ? null : { name: snapshot.path, contents: oldText }, {
-        name: snapshot.path,
-        contents: newText,
-      })
+      parseDiffFromFile(
+        oldText === null
+          ? null
+          : { name: snapshot.path, contents: oldText, ...(lang ? { lang } : {}) },
+        {
+          name: snapshot.path,
+          contents: newText,
+          ...(lang ? { lang } : {}),
+        },
+      )
     if (cacheable) {
       parsedDiffs.delete(snapshot)
       parsedDiffs.set(snapshot, parsed)

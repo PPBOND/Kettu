@@ -8,8 +8,8 @@ import {
   removeEmptySessions,
   sessionRemoved,
   takeReturnedMessages,
-  usePendingSession,
 } from '@renderer/app/actions'
+import { hasPendingSessions } from '@renderer/stores/pending-sessions'
 import { onAppEvent } from '@renderer/app/events'
 import { launchTarget } from '@renderer/app/restore'
 import { restoreDraftAttachments } from '@renderer/features/session/composer/attachments'
@@ -27,8 +27,10 @@ import {
 import { whenHostHas } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isHosted, isWeb, platform } from '@renderer/lib/platform'
-import { followPageVisibility } from '@renderer/lib/page-visibility'
+import { followPageVisibility, setWindowBlurred } from '@renderer/lib/page-visibility'
+import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
 import { initAccount, useAccountStore } from '@renderer/stores/account'
+import { initConfigSync } from '@renderer/stores/config-sync'
 import { loadAgentOptions, receiveAgentOptions } from '@renderer/stores/agent-options'
 import { initDevices } from '@renderer/stores/devices'
 import { initBrowser } from '@renderer/stores/browser'
@@ -84,6 +86,7 @@ import {
   syncReferences,
 } from '@renderer/stores/git'
 import { needsRepositorySummaries } from '@renderer/stores/project-repos'
+import { notifyProjectConfigConsentsChanged } from '@renderer/stores/project-config-events'
 import { loadGitHubStar, receiveGitHubStar } from '@renderer/stores/github-star'
 import {
   marketConnectionChanged,
@@ -94,7 +97,12 @@ import {
 import { marketPublishedChanged } from '@renderer/stores/market-published'
 import { loadKettuCommands } from '@renderer/stores/kettu-commands'
 import { loadPluginSurfaces, pluginSurfacesChanged } from '@renderer/stores/plugin-surfaces'
-import { receiveSshLeases, receiveSshVault } from '@renderer/stores/ssh-vault'
+import {
+  loadHostSshForwards,
+  receiveSshForwards,
+  receiveSshLeases,
+  receiveSshVault,
+} from '@renderer/stores/ssh-vault'
 import { loadKettuRoles } from '@renderer/stores/kettu-roles'
 import { loadPluginRefs } from '@renderer/stores/plugin-refs'
 import { memoryChanged } from '@renderer/stores/memory'
@@ -103,6 +111,7 @@ import { sessionFolder } from '@renderer/lib/session-folder'
 import { botsHostClosed, botsHostOpened, followBotHosts, useBotsStore } from '@renderer/stores/bots'
 import { routinesHostClosed, routinesHostOpened, useRoutinesStore } from '@renderer/stores/routines'
 import { useIdleReleaseStore } from '@renderer/stores/idle-release'
+import { useProtocolBridgeStore } from '@renderer/stores/protocol-bridge'
 import {
   autoFixHostClosed,
   loadAutoFixSnapshot,
@@ -110,14 +119,32 @@ import {
 } from '@renderer/stores/autofix'
 import { hostLoadClosed, hostLoadOpened, receiveLoad } from '@renderer/stores/host-load'
 import { useWorkflowsStore } from '@renderer/stores/workflows'
+import {
+  forgetInboxSession,
+  inboxHostOpened,
+  observeInboxSessionSummary,
+  receiveInboxSuggestion,
+} from '@renderer/features/overview/use-inbox-requests'
 import { suggestionsHostOpened, useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { tasksHostClosed, tasksHostOpened, useTasksStore } from '@renderer/stores/tasks'
 import { cancelPendingSummary, enqueueSessionSummary } from '@renderer/stores/frame-batch'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { initSettings, useSettingsStore } from '@renderer/stores/settings'
+import {
+  loadHostModelProviders,
+  receiveAgentProviderHostEvent,
+} from '@renderer/stores/agent-providers'
 import { hostScopeEvent, hostScopeOpened } from '@renderer/stores/host-scope'
-import { initHosts, loadHosts, otherHosts, useHostsStore } from '@renderer/stores/hosts'
+import {
+  initHosts,
+  loadHosts,
+  otherHosts,
+  resolveHostLabel,
+  useHostsStore,
+} from '@renderer/stores/hosts'
+import { receiveProvidersChanged } from '@renderer/stores/providers'
 import { initRemote } from '@renderer/stores/remote'
+import { initRemoteDataServices } from '@renderer/stores/remote-data-services'
 import { initSharing } from '@renderer/stores/sharing'
 import { initTerminals } from '@renderer/stores/terminals'
 import {
@@ -190,6 +217,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
         receivePrepared(event.summary, hostId)
         return
       }
+      observeInboxSessionSummary(event.summary)
       enqueueSessionSummary(
         event.summary,
         (summary) => {
@@ -219,6 +247,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     }
     case 'session.removed':
       cancelPendingSummary(event.sessionId)
+      forgetInboxSession(event.sessionId)
       forgetViewers(event.sessionId)
       forgetSessionBrowserTabs(event.sessionId)
       forgetSessionMedia(event.sessionId)
@@ -238,6 +267,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'projects.changed':
       useProjectsStore.getState().setAll(event.projects, hostId)
       if (event.noProject) useProjectsStore.getState().setNoProject(hostId, event.noProject)
+      if (event.projectGroups !== undefined) {
+        useProjectsStore.getState().setProjectGroups(hostId, event.projectGroups)
+      }
       return
     case 'projects.deepScanProgress':
       receiveProjectDeepScanProgress(event.progress)
@@ -298,6 +330,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'bot.request':
       useBotsStore.getState().receiveRequest(event.request, hostId)
       return
+    case 'bot.requestsRemoved':
+      useBotsStore.getState().receiveRequestsRemoved(event.botId, event.requestIds, hostId)
+      return
     case 'bot.memoryProposals':
       useBotsStore.getState().receiveMemoryProposals(event.botId, event.proposals, hostId)
       return
@@ -322,15 +357,26 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
     case 'workflows.suggestion':
       useSuggestionsStore.getState().receive(event.suggestion)
+      receiveInboxSuggestion(event.suggestion)
       return
     case 'idleRelease.changed':
       useIdleReleaseStore.getState().receive(hostId, event.state)
       return
+    case 'protocolBridge.changed':
+      useProtocolBridgeStore.getState().receive(hostId, event.status)
+      return
     case 'host.load':
       receiveLoad(hostId, event.load)
       return
+    case 'ssh.leases':
+      receiveSshLeases(hostId, event.leases)
+      return
+    case 'ssh.forwards':
+      receiveSshForwards(hostId, event.forwards)
+      return
   }
   receiveArtifactEvent(event, hostId)
+  receiveAgentProviderHostEvent(hostId, event)
   if (event.type === 'artifacts.changed') artifactsChanged(hostId)
   if (event.type === 'artifacts.syncStopped') saveBackSyncStopped(event.path)
   if (event.type === 'memory.changed') memoryChanged(hostId)
@@ -390,8 +436,11 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'market.publishedChanged':
       marketPublishedChanged(null)
       break
-    case 'ssh.leases':
-      receiveSshLeases(null, event.leases)
+    case 'providers.changed':
+      receiveProvidersChanged(null)
+      break
+    case 'projectConfig.consentsChanged':
+      notifyProjectConfigConsentsChanged(null, event)
       break
   }
 }
@@ -432,6 +481,8 @@ export async function loadHostState(): Promise<void> {
     loadGitHubStar(),
     loadUsageStatus(),
     loadToday(),
+    loadHostModelProviders(null),
+    loadHostSshForwards(null),
   ])
 }
 
@@ -463,7 +514,7 @@ const waitingSessions = new Set<string>()
  */
 function finishLaunch(): void {
   launched = true
-  if (usePendingSession.getState().pending) return
+  if (hasPendingSessions()) return
   const { main } = useViewStore.getState()
   // A viewer opened while launch was restoring would go back to the launch view, which nothing
   // leaves again: what launch shows goes beneath it, and the viewer opens over that.
@@ -514,10 +565,10 @@ let shownBot: string | null | undefined = undefined
 let shownBotChat: string | null = null
 /** The host told last which of its Bots is shown, null being this computer. */
 let shownBotHost: string | null = null
-// macOS hid the window on close, keeping the page: it shows no session until it comes back.
+// 主窗口处于隐藏、最小化或应用隐藏态时页面仍保活，但不上报前台查看的会话，直到恢复可见。
 let windowHidden = false
 
-/** The window was hidden on close, or shows again. */
+/** 同步主窗口的隐藏/恢复可见状态，刷新当前前台会话上报。 */
 export function setWindowHidden(hidden: boolean): void {
   if (windowHidden === hidden) return
   windowHidden = hidden
@@ -649,6 +700,7 @@ export function bootstrap(): Promise<unknown> {
     refreshHostPlugins(null, { loadSurfaces: true })
     marketPluginsChanged()
     suggestionsHostOpened(null)
+    inboxHostOpened(null)
     hostRestarted(null)
     rewatchAll((sessionId) => sessionHost(sessionId) === null)
     showFront(true)
@@ -708,6 +760,8 @@ export function bootstrap(): Promise<unknown> {
   whenHostHas('sharing', () => void initSharing())
   // What the desktop app's main does for its windows; the web client has none of it.
   if (!isWeb) {
+    window.kettu.app.onFullScreen?.(setWindowFullScreen)
+    window.kettu.app.onWindowFocus?.((focused) => setWindowBlurred(!focused))
     initDebug().catch((error: unknown) => console.error('Could not read debug mode', error))
     initHosts()
     followBotHosts((id) => otherHosts(useHostsStore.getState()).some((h) => h.id === id))
@@ -721,6 +775,7 @@ export function bootstrap(): Promise<unknown> {
         botsHostOpened(hostId)
         tasksHostOpened(hostId)
         suggestionsHostOpened(hostId)
+        inboxHostOpened(hostId)
         hostScopeOpened(hostId)
         hostRequestsOpened(hostId)
         hostRestarted(hostId)
@@ -731,6 +786,7 @@ export function bootstrap(): Promise<unknown> {
         rewatchGit(hostId)
         void loadGitTools(hostId)
         void loadAutoFixSnapshot(hostId)
+        void loadHostSshForwards(hostId)
         rewatchFiles(hostId)
         if (waitingSessions.size > 0) closeUnlistedPanes(waitingSessions)
       },
@@ -743,29 +799,39 @@ export function bootstrap(): Promise<unknown> {
         tasksHostClosed(hostId)
         hostLoadClosed(hostId)
         gitHostClosed(hostId)
+        receiveSshForwards(hostId, [])
         autoFixHostClosed(hostId)
       },
-      resync: (hostId) => rewatchAll((sessionId) => sessionHost(sessionId) === hostId),
+      resync: (hostId) => {
+        rewatchAll((sessionId) => sessionHost(sessionId) === hostId)
+        rewatchGit(hostId)
+      },
     })
     useHostsStore.subscribe((state, previous) => {
       if (waitingSessions.size > 0 && state.status !== previous.status) {
         closeUnlistedPanes(waitingSessions)
       }
-      if (state.status !== null && previous.status !== null) {
-        const selfNameChanged = state.status.self.name !== previous.status.self.name
+      if (state.status !== null) {
+        const selfNameChanged =
+          previous.status === null || state.status.self.name !== previous.status.self.name
         const remoteNamesChanged =
+          previous.status !== null &&
           remoteHostNamesKey(state.status.hosts) !== remoteHostNamesKey(previous.status.hosts)
-        if (selfNameChanged || remoteNamesChanged) {
+        const initialHostsLoaded = previous.status === null && (state.status.hosts?.length ?? 0) > 0
+        if (selfNameChanged || remoteNamesChanged || initialHostsLoaded) {
           const bots = useBotsStore.getState()
-          if (bots.targets.length > 0 && bots.targetsHome === null) {
+          if (bots.targets.length > 0) {
+            const home = bots.targetsHome
             const names = new Map<string | null, string>()
-            const selfName = state.status.self.name.trim()
-            if (selfName) names.set(null, selfName)
-            for (const known of state.status.hosts ?? []) {
-              names.set(known.id, hostDisplayName(known))
+            for (const target of bots.targets) {
+              const resolved = resolveHostLabel(target.hostId, target.name, {
+                homeHostId: home,
+                state,
+              })
+              if (resolved) names.set(target.hostId, resolved)
             }
-            bots.syncTargetNames(null, names)
-            if (remoteNamesChanged) void bots.refreshTargets(null)
+            bots.syncTargetNames(home, names)
+            if (remoteNamesChanged && home === null) void bots.refreshTargets(null)
           }
         }
       }
@@ -773,6 +839,8 @@ export function bootstrap(): Promise<unknown> {
     initBrowser()
     initDevices()
     void initAccount()
+    void initRemoteDataServices()
+    void initConfigSync()
     followWindowTitle()
   }
   if (isHosted) void initAccount()

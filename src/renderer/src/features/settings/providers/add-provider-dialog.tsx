@@ -1,0 +1,1129 @@
+// Two-screen centered Add Provider dialog (no "Step N" copy, no agent checkboxes).
+// Screen 1: flat 44-entry catalog (Partners, Common, Coding Plans, More, Run Locally) with provider & model search.
+// Screen 2: fixed provider header + Change link, API key + Test (or single-address custom probe),
+// k-alert on failure, 3-protocol test table, family model picker on connect, collapsible Advanced, next-step note.
+
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import {
+  Add01Icon,
+  Alert02Icon,
+  ArrowDown01Icon,
+  ArrowRight01Icon,
+  ArrowUpRight01Icon,
+  Cancel01Icon,
+  CheckmarkCircle02Icon,
+  InformationCircleIcon,
+  Key01Icon,
+  SquareLock02Icon,
+  Tick02Icon,
+} from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
+import {
+  PROVIDER_PROTOCOLS,
+  isLoopbackUrl,
+  providerProtocols,
+  type ModelProvider,
+  type ProviderAuthKind,
+  type ProviderCreateInput,
+  type ProviderEndpoints,
+  type ProviderErrorKind,
+  type ProviderModel,
+  type ProviderPreset,
+  type ProviderTestInput,
+  type ProviderTestResult,
+} from '@shared/providers'
+import type { AgentId } from '@shared/thread'
+import { Icon } from '@renderer/components/affect/app-shell'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { ProviderMark } from '@renderer/components/providers/provider-mark'
+import { Dialog } from '@renderer/components/ui/dialog'
+import { errorMessage } from '@renderer/lib/host'
+import { agentName } from '@renderer/stores/agents'
+import { useHostScope } from '@renderer/stores/host-scope'
+import { ControlError, FindField, SetButton, SettingSelect } from '../controls'
+import {
+  DIALOG_FIELD,
+  DIALOG_MONO_FIELD,
+  SettingsDialogBody,
+  SettingsDialogContent,
+  SettingsDialogFooter,
+  SettingsDialogHeader,
+  SettingsField,
+} from '../settings-dialog'
+import {
+  PARTNER_APPLY_URL,
+  catalogGroupOf,
+  enabledModelsCount,
+  formatCurrencyAmount,
+  headersToRecord,
+  hostOfEndpoints,
+  openExternalUrl,
+  presetConsoleName,
+  presetDescription,
+  presetDisplayName,
+  protocolShortName,
+  searchCatalogPresets,
+} from './helpers'
+import { ModelFamilyPicker } from './model-family-picker'
+import { ProtocolTestTable, ProviderErrorAlert } from './provider-alert'
+
+export type AddProviderStart =
+  { kind: 'pick' } | { kind: 'preset'; preset: ProviderPreset } | { kind: 'custom' }
+
+type ScreenState =
+  { kind: 'pick' } | { kind: 'preset'; preset: ProviderPreset } | { kind: 'custom' }
+
+type KeyState = 'empty' | 'testing' | 'error' | 'ok'
+
+function buildInitialModelsFromPreset(preset: ProviderPreset): ProviderModel[] {
+  return preset.models.map((m) => ({
+    ...m,
+    enabled: m.recommended === true,
+    source: 'preset',
+  }))
+}
+
+function mergeDiscoveredWithPreset(
+  preset: ProviderPreset | null,
+  discovered: ProviderTestResult['models'],
+): ProviderModel[] {
+  const byId = new Map<string, ProviderModel>()
+  if (preset) {
+    for (const m of buildInitialModelsFromPreset(preset)) {
+      byId.set(m.id, m)
+    }
+  }
+  const hasAnySelected = [...byId.values()].some((m) => m.enabled)
+  let autoSelectRemaining = hasAnySelected ? 0 : 4
+  for (const d of discovered) {
+    if (byId.has(d.id)) continue
+    const shouldEnable = autoSelectRemaining > 0
+    if (shouldEnable) autoSelectRemaining--
+    byId.set(d.id, {
+      id: d.id,
+      ...(d.name ? { name: d.name } : {}),
+      contextWindow: d.contextWindow,
+      ...(d.maxOutputTokens !== undefined ? { maxOutputTokens: d.maxOutputTokens } : {}),
+      ...(d.reasoning !== undefined ? { reasoning: d.reasoning } : {}),
+      ...(d.reasoningLevels ? { reasoningLevels: d.reasoningLevels } : {}),
+      ...(d.protocols ? { protocols: d.protocols } : {}),
+      price: null,
+      enabled: shouldEnable,
+      source: 'synced',
+    })
+  }
+  return [...byId.values()]
+}
+
+export function AddProviderDialog({
+  open,
+  start,
+  presets,
+  existingProviders = [],
+  fromAgentId = null,
+  onOpenChange,
+  onTest,
+  onCreate,
+}: {
+  open: boolean
+  start: AddProviderStart
+  presets: readonly ProviderPreset[]
+  existingProviders?: readonly ModelProvider[]
+  /** When opened from an Agent's detail page, auto-enables on that agent and shows an inline note. */
+  fromAgentId?: AgentId | null
+  onOpenChange: (open: boolean) => void
+  onTest: (input: ProviderTestInput) => Promise<ProviderTestResult>
+  onCreate: (input: ProviderCreateInput) => Promise<ModelProvider>
+}) {
+  const { t } = useTranslation(['settings', 'common'])
+  const { hostId } = useHostScope()
+
+  const [screen, setScreen] = useState<ScreenState>(start)
+  const [query, setQuery] = useState('')
+  const [apiKey, setApiKey] = useState('')
+  const [customName, setCustomName] = useState('')
+  const [customAddress, setCustomAddress] = useState('')
+  const [overrideEndpoints, setOverrideEndpoints] = useState<ProviderEndpoints>({})
+  const [authKind, setAuthKind] = useState<ProviderAuthKind>('bearer')
+  const [headers, setHeaders] = useState<Array<{ name: string; value: string }>>([])
+  const [advOpen, setAdvOpen] = useState(false)
+
+  const [testing, setTesting] = useState(false)
+  const [testResult, setTestResult] = useState<ProviderTestResult | null>(null)
+  const [models, setModels] = useState<ProviderModel[]>([])
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+
+  const keyInputRef = useRef<HTMLInputElement>(null)
+  const addressInputRef = useRef<HTMLInputElement>(null)
+  const nameFieldId = useId()
+  const addressFieldId = useId()
+  const keyFieldId = useId()
+
+  const addedPresetIds = useMemo(
+    () =>
+      new Set(existingProviders.map((p) => p.presetId).filter((id): id is string => Boolean(id))),
+    [existingProviders],
+  )
+
+  const resetForScreen = (next: ScreenState) => {
+    setScreen(next)
+    setApiKey('')
+    setCustomName('')
+    setCustomAddress('')
+    setOverrideEndpoints(next.kind === 'preset' ? { ...next.preset.endpoints } : {})
+    setAuthKind(next.kind === 'preset' ? next.preset.authKind : 'bearer')
+    setHeaders([])
+    setAdvOpen(false)
+    setTesting(false)
+    setTestResult(null)
+    setModels(next.kind === 'preset' ? buildInitialModelsFromPreset(next.preset) : [])
+    setSaveError(null)
+  }
+
+  // Re-initialize when the dialog opens with a new start target.
+  const openKey = open
+    ? `${start.kind}:${start.kind === 'preset' ? start.preset.id : ''}`
+    : 'closed'
+  const [seenOpenKey, setSeenOpenKey] = useState(openKey)
+  if (seenOpenKey !== openKey) {
+    setSeenOpenKey(openKey)
+    if (open) {
+      setQuery('')
+      resetForScreen(start)
+    }
+  }
+
+  // Focus key input or address input cleanly on Screen 2 entry.
+  useEffect(() => {
+    if (!open || screen.kind === 'pick') return
+    const timer = window.setTimeout(() => {
+      if (screen.kind === 'preset') keyInputRef.current?.focus()
+      else addressInputRef.current?.focus()
+    }, 30)
+    return () => window.clearTimeout(timer)
+  }, [open, screen])
+
+  const effectiveEndpoints: ProviderEndpoints = useMemo(() => {
+    if (screen.kind === 'preset') {
+      const cleaned: ProviderEndpoints = {}
+      for (const proto of PROVIDER_PROTOCOLS) {
+        const val = (overrideEndpoints[proto] ?? screen.preset.endpoints[proto])?.trim()
+        if (val) cleaned[proto] = val
+      }
+      return cleaned
+    }
+    if (screen.kind === 'custom') {
+      const manual: ProviderEndpoints = {}
+      for (const proto of PROVIDER_PROTOCOLS) {
+        const val = overrideEndpoints[proto]?.trim()
+        if (val) manual[proto] = val
+      }
+      if (Object.keys(manual).length > 0) return manual
+      if (testResult?.detectedEndpoints && Object.keys(testResult.detectedEndpoints).length > 0) {
+        return testResult.detectedEndpoints
+      }
+    }
+    return {}
+  }, [screen, overrideEndpoints, testResult])
+
+  const isLocalTarget =
+    screen.kind === 'preset'
+      ? screen.preset.category === 'local'
+      : customAddress.trim() !== '' && isLoopbackUrl(customAddress.trim())
+
+  const runTest = async (overrideKey?: string) => {
+    if (screen.kind === 'pick') return
+    const keyVal = (overrideKey ?? apiKey).trim()
+    const customHdrs = headersToRecord(headers)
+
+    if (screen.kind === 'preset' && !isLocalTarget && !keyVal) return
+    if (
+      screen.kind === 'custom' &&
+      !customAddress.trim() &&
+      providerProtocols({ endpoints: effectiveEndpoints }).length === 0
+    ) {
+      return
+    }
+
+    setTesting(true)
+    setSaveError(null)
+    try {
+      let input: ProviderTestInput
+      if (screen.kind === 'custom') {
+        const hasManualOverrides = providerProtocols({ endpoints: overrideEndpoints }).length > 0
+        input = {
+          ...(hasManualOverrides
+            ? { endpoints: overrideEndpoints }
+            : { baseUrl: customAddress.trim() }),
+          authKind: keyVal
+            ? authKind === 'none'
+              ? 'bearer'
+              : authKind
+            : isLocalTarget
+              ? 'none'
+              : authKind,
+          ...(Object.keys(customHdrs).length > 0 ? { headers: customHdrs } : {}),
+          apiKey: keyVal || null,
+        }
+      } else {
+        input = {
+          presetId: screen.preset.id,
+          endpoints: effectiveEndpoints,
+          authKind: keyVal
+            ? authKind === 'none'
+              ? 'bearer'
+              : authKind
+            : isLocalTarget
+              ? 'none'
+              : authKind,
+          ...(Object.keys(customHdrs).length > 0 ? { headers: customHdrs } : {}),
+          apiKey: keyVal || null,
+          balanceSpec: screen.preset.balance ?? null,
+        }
+      }
+      const res = await onTest(input)
+      setTestResult(res)
+      if (res.outcome === 'ok' || res.outcome === 'no_models_endpoint') {
+        setModels((prev) => {
+          if (screen.kind === 'preset') {
+            return mergeDiscoveredWithPreset(screen.preset, res.models)
+          }
+          if (res.models.length > 0) {
+            return mergeDiscoveredWithPreset(null, res.models)
+          }
+          return prev
+        })
+      }
+    } catch (e) {
+      setTestResult({
+        outcome: 'error',
+        errorKind: 'error',
+        isLocal: isLocalTarget,
+        latencyMs: null,
+        models: [],
+        message: errorMessage(e),
+      })
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  const handlePasteKey = async () => {
+    try {
+      const text = (await navigator.clipboard.readText()).trim()
+      if (!text) return
+      setApiKey(text)
+      void runTest(text)
+    } catch {
+      keyInputRef.current?.focus()
+    }
+  }
+
+  const testPassed = testResult?.outcome === 'ok'
+  const testFailed = Boolean(testResult && !testPassed && !testing)
+
+  const keyState: KeyState = testing
+    ? 'testing'
+    : testPassed
+      ? 'ok'
+      : testFailed
+        ? 'error'
+        : 'empty'
+
+  const errorKind: ProviderErrorKind | null = (() => {
+    if (!testFailed || !testResult) return null
+    if (testResult.errorKind) return testResult.errorKind
+    if (testResult.outcome === 'auth_error') {
+      return testResult.httpStatus === 403 ? 'auth_forbidden' : 'auth_invalid'
+    }
+    if (testResult.outcome === 'unreachable') {
+      return testResult.isLocal ? 'not_running' : 'timeout'
+    }
+    if (testResult.outcome === 'no_models_endpoint') return 'invalid_address'
+    return 'error'
+  })()
+
+  const resolvedName =
+    screen.kind === 'preset'
+      ? presetDisplayName(screen.preset)
+      : customName.trim() ||
+        (customAddress.trim() ? hostOfEndpoints({ chat: customAddress.trim() }) : '') ||
+        t('providers.catalog.customAddress')
+
+  const canSubmit = (() => {
+    if (saving || testing || screen.kind === 'pick') return false
+    if (screen.kind === 'preset') {
+      if (isLocalTarget) {
+        return testPassed || providerProtocols({ endpoints: effectiveEndpoints }).length > 0
+      }
+      return testPassed
+    }
+    return (
+      Boolean(customName.trim()) &&
+      (testPassed || providerProtocols({ endpoints: overrideEndpoints }).length > 0)
+    )
+  })()
+
+  const handleSave = async () => {
+    if (!canSubmit || screen.kind === 'pick') return
+    setSaving(true)
+    setSaveError(null)
+    try {
+      const finalEndpoints =
+        providerProtocols({ endpoints: effectiveEndpoints }).length > 0
+          ? effectiveEndpoints
+          : customAddress.trim()
+            ? { chat: customAddress.trim() }
+            : {}
+      const trimmedKey = apiKey.trim() || null
+      const finalAuth: ProviderAuthKind = trimmedKey
+        ? authKind === 'none'
+          ? 'bearer'
+          : authKind
+        : isLocalTarget
+          ? 'none'
+          : authKind
+      const customHdrs = headersToRecord(headers)
+      const input: ProviderCreateInput =
+        screen.kind === 'preset'
+          ? {
+              name: presetDisplayName(screen.preset),
+              icon: screen.preset.icon,
+              presetId: screen.preset.id,
+              endpoints: finalEndpoints,
+              authKind: finalAuth,
+              ...(Object.keys(customHdrs).length > 0 ? { headers: customHdrs } : {}),
+              apiKey: trimmedKey,
+              currency: screen.preset.currency ?? null,
+              balanceSpec: screen.preset.balance ?? null,
+              models: models.length > 0 ? models : buildInitialModelsFromPreset(screen.preset),
+            }
+          : {
+              name: customName.trim(),
+              icon: isLocalTarget ? 'local' : 'custom',
+              endpoints: finalEndpoints,
+              authKind: finalAuth,
+              ...(Object.keys(customHdrs).length > 0 ? { headers: customHdrs } : {}),
+              apiKey: trimmedKey,
+              models,
+            }
+      await onCreate(input)
+      onOpenChange(false)
+    } catch (e) {
+      setSaveError(errorMessage(e))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  // ---- Screen 1: Catalog ----
+  const catalogGroups = useMemo(() => {
+    const partner = presets.filter((p) => catalogGroupOf(p) === 'partner')
+    const common = presets.filter((p) => catalogGroupOf(p) === 'common')
+    const codingPlan = presets.filter((p) => catalogGroupOf(p) === 'coding_plan')
+    const more = presets.filter((p) => catalogGroupOf(p) === 'more')
+    const local = presets.filter((p) => catalogGroupOf(p) === 'local')
+    return { partner, common, codingPlan, more, local }
+  }, [presets])
+
+  const trimmedQuery = query.trim()
+  const searchResults = useMemo(
+    () => (trimmedQuery ? searchCatalogPresets(presets, trimmedQuery) : null),
+    [presets, trimmedQuery],
+  )
+
+  const renderTile = (preset: ProviderPreset, countLabel?: string | null) => {
+    const added = addedPresetIds.has(preset.id)
+    return (
+      <button
+        key={preset.id}
+        type="button"
+        className="kmp-cat-tile"
+        data-added={added ? '' : undefined}
+        onClick={() => {
+          if (added) return
+          resetForScreen({ kind: 'preset', preset })
+        }}
+      >
+        <ProviderMark
+          id={preset.icon || preset.id}
+          name={preset.name}
+          isLocal={preset.category === 'local'}
+          size={18}
+          boxSize={18}
+        />
+        <span className="kmp-cat-tile__n">{presetDisplayName(preset)}</span>
+        {added ? (
+          <span className="kmp-cat-tile__m kmp-cat-tile__m--ok">
+            <Icon icon={Tick02Icon} size={12} />
+            {t('providers.catalog.added')}
+          </span>
+        ) : countLabel ? (
+          <span className="kmp-cat-tile__m">{countLabel}</span>
+        ) : null}
+      </button>
+    )
+  }
+
+  // Connection summary line on Screen 2
+  const connectionSummary = (() => {
+    if (testing) {
+      const count =
+        screen.kind === 'custom'
+          ? 3
+          : Math.max(1, providerProtocols({ endpoints: effectiveEndpoints }).length)
+      return <span className="kmp-sum">{t('providers.test.summaryTesting', { count })}</span>
+    }
+    if (testFailed) {
+      return <span className="kmp-sum kmp-sum--err">{t('providers.test.summaryFailed')}</span>
+    }
+    if (testPassed && testResult) {
+      const okCount = PROVIDER_PROTOCOLS.filter(
+        (p) => testResult.protocols?.[p]?.status === 'ok',
+      ).length
+      const configuredCount =
+        screen.kind === 'custom'
+          ? okCount
+          : providerProtocols({ endpoints: effectiveEndpoints }).length
+      const parts: string[] = []
+      if (screen.kind === 'custom') {
+        parts.push(t('providers.test.summaryDetected', { count: Math.max(1, okCount) }))
+      } else if (okCount >= configuredCount && okCount > 1) {
+        parts.push(t('providers.test.summaryAllConnected', { count: okCount }))
+      } else {
+        parts.push(t('providers.test.summaryConnected', { count: Math.max(1, okCount) }))
+      }
+      if (models.length > 0) {
+        parts.push(t('providers.test.summaryModels', { count: models.length }))
+      }
+      if (testResult.balance && testResult.balance.total !== null) {
+        parts.push(
+          t('providers.test.summaryBalance', {
+            amount: formatCurrencyAmount(testResult.balance.total, testResult.balance.currency),
+          }),
+        )
+      }
+      return (
+        <span className="kmp-sum kmp-sum--ok">
+          <Icon icon={CheckmarkCircle02Icon} size={13} />
+          {parts.join(' · ')}
+        </span>
+      )
+    }
+    return (
+      <span className="kmp-sum">
+        {isLocalTarget ? t('providers.test.summaryIdleLocal') : t('providers.test.summaryIdle')}
+      </span>
+    )
+  })()
+
+  const selectedModelCount = enabledModelsCount(models)
+  const allModelsSelected = models.length > 0 && selectedModelCount === models.length
+
+  const toggleAllModels = () => {
+    const nextEnabled = !allModelsSelected
+    setModels((prev) => prev.map((m) => ({ ...m, enabled: nextEnabled })))
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <SettingsDialogContent
+        className={
+          screen.kind === 'pick' ? 'kmp-sd-center kmp-sd-catalog' : 'kmp-sd-center kmp-sd-setup'
+        }
+      >
+        <SettingsDialogHeader title={t('providers.add.title')}>
+          {screen.kind === 'pick' ? t('providers.add.catalogDesc') : undefined}
+        </SettingsDialogHeader>
+
+        <SettingsDialogBody>
+          {screen.kind === 'pick' ? (
+            <div className="kmp-m4">
+              <div className="kmp-m4-top">
+                <FindField
+                  value={query}
+                  onChange={setQuery}
+                  label={t('providers.catalog.searchPlaceholder', { count: presets.length })}
+                  clearLabel={t('common:actions.clear')}
+                />
+              </div>
+
+              <div className="kmp-m4-list">
+                {searchResults ? (
+                  <>
+                    {searchResults.nameMatches.length > 0 && (
+                      <section className="kmp-cat-grp">
+                        <h3>
+                          <span>{t('providers.catalog.searchNameMatches')}</span>
+                        </h3>
+                        <div className="kmp-cat-grid">
+                          {searchResults.nameMatches.map((p) => renderTile(p))}
+                        </div>
+                      </section>
+                    )}
+
+                    {searchResults.modelMatches.length > 0 && (
+                      <section className="kmp-cat-grp">
+                        <h3>
+                          <span>
+                            {t('providers.catalog.searchModelMatches', { query: trimmedQuery })}
+                          </span>
+                          <small>{t('providers.catalog.searchModelCountHint')}</small>
+                        </h3>
+                        <div className="kmp-cat-grid">
+                          {searchResults.modelMatches.map(({ preset, count }) =>
+                            renderTile(
+                              preset,
+                              count !== null
+                                ? t('providers.catalog.modelCountBadge', { count })
+                                : null,
+                            ),
+                          )}
+                        </div>
+                      </section>
+                    )}
+
+                    {searchResults.nameMatches.length === 0 &&
+                      searchResults.modelMatches.length === 0 && (
+                        <p className="kmp-cat-end">
+                          {t('providers.catalog.noResults')}
+                          {' · '}
+                          <button
+                            type="button"
+                            className="kmp-link"
+                            onClick={() => resetForScreen({ kind: 'custom' })}
+                          >
+                            {t('providers.catalog.enterCustomAddress')}
+                          </button>
+                        </p>
+                      )}
+
+                    {searchResults.modelMatches.length > 0 && (
+                      <p className="kmp-cat-end">{t('providers.catalog.searchFootnote')}</p>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    {catalogGroups.partner.length > 0 && (
+                      <section className="kmp-cat-grp">
+                        <h3>
+                          <span>{t('providers.catalog.groupPartners')}</span>
+                          <small>{t('providers.catalog.groupPartnersHint')}</small>
+                          <span className="kmp-cat-grp__end">
+                            <button
+                              type="button"
+                              className="kmp-link"
+                              onClick={() => openExternalUrl(PARTNER_APPLY_URL)}
+                            >
+                              {t('providers.catalog.becomePartner')}
+                            </button>
+                          </span>
+                        </h3>
+                        <div className="kmp-cat-ads">
+                          {catalogGroups.partner.map((preset) => (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              className="kmp-cat-ad"
+                              onClick={() => resetForScreen({ kind: 'preset', preset })}
+                            >
+                              <ProviderMark
+                                id={preset.icon || preset.id}
+                                name={preset.name}
+                                size={28}
+                                boxSize={28}
+                              />
+                              <span className="kmp-cat-ad__t">
+                                <b>{presetDisplayName(preset)}</b>
+                                {presetDescription(preset) && (
+                                  <small>{presetDescription(preset)}</small>
+                                )}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </section>
+                    )}
+
+                    {catalogGroups.common.length > 0 && (
+                      <section className="kmp-cat-grp">
+                        <h3>
+                          <span>{t('providers.catalog.groupCommon')}</span>
+                        </h3>
+                        <div className="kmp-cat-grid">
+                          {catalogGroups.common.map((p) => renderTile(p))}
+                        </div>
+                      </section>
+                    )}
+
+                    {catalogGroups.codingPlan.length > 0 && (
+                      <section className="kmp-cat-grp">
+                        <h3>
+                          <span>{t('providers.catalog.groupCodingPlans')}</span>
+                          <small>{t('providers.catalog.groupCodingPlansHint')}</small>
+                        </h3>
+                        <div className="kmp-cat-grid">
+                          {catalogGroups.codingPlan.map((p) => renderTile(p))}
+                        </div>
+                      </section>
+                    )}
+
+                    {catalogGroups.more.length > 0 && (
+                      <section className="kmp-cat-grp">
+                        <h3>
+                          <span>{t('providers.catalog.groupMore')}</span>
+                          <small>
+                            {t('providers.catalog.groupCount', {
+                              count: catalogGroups.more.length,
+                            })}
+                          </small>
+                        </h3>
+                        <div className="kmp-cat-grid">
+                          {catalogGroups.more.map((p) => renderTile(p))}
+                        </div>
+                      </section>
+                    )}
+
+                    {catalogGroups.local.length > 0 && (
+                      <section className="kmp-cat-grp">
+                        <h3>
+                          <span>{t('providers.catalog.groupLocal')}</span>
+                          <small>{t('providers.catalog.groupLocalHint')}</small>
+                        </h3>
+                        <div className="kmp-cat-grid">
+                          {catalogGroups.local.map((p) => renderTile(p))}
+                        </div>
+                      </section>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="kmp-m5">
+              {/* Fixed chosen provider header */}
+              <div className="kmp-m5-who">
+                <ProviderMark
+                  id={
+                    screen.kind === 'preset'
+                      ? screen.preset.icon || screen.preset.id
+                      : isLocalTarget
+                        ? 'local'
+                        : 'custom'
+                  }
+                  name={resolvedName}
+                  isLocal={isLocalTarget}
+                  size={36}
+                  boxSize={36}
+                />
+                <div className="kmp-m5-who__t">
+                  <b>
+                    {screen.kind === 'preset'
+                      ? presetDisplayName(screen.preset)
+                      : t('providers.catalog.customAddress')}
+                  </b>
+                  <small className={screen.kind === 'preset' ? 'k-mono' : undefined}>
+                    {screen.kind === 'preset'
+                      ? hostOfEndpoints(screen.preset.endpoints)
+                      : t('providers.catalog.customAddressHint')}
+                  </small>
+                </div>
+                <button
+                  type="button"
+                  className="kmp-link"
+                  onClick={() => resetForScreen({ kind: 'pick' })}
+                >
+                  {t('providers.add.changeProvider')}
+                </button>
+              </div>
+
+              {/* Custom address fields: Name + ONE Address */}
+              {screen.kind === 'custom' && (
+                <>
+                  <div className="kmp-m5-field">
+                    <div className="kmp-m5-label">
+                      <label htmlFor={nameFieldId}>{t('providers.add.nameLabel')}</label>
+                    </div>
+                    <input
+                      id={nameFieldId}
+                      type="text"
+                      className={DIALOG_FIELD}
+                      value={customName}
+                      placeholder={t('providers.add.customNamePlaceholder')}
+                      onChange={(e) => setCustomName(e.target.value)}
+                    />
+                  </div>
+                  <div className="kmp-m5-field">
+                    <div className="kmp-m5-label">
+                      <label htmlFor={addressFieldId}>{t('providers.add.addressLabel')}</label>
+                    </div>
+                    <input
+                      ref={addressInputRef}
+                      id={addressFieldId}
+                      type="url"
+                      spellCheck={false}
+                      className={DIALOG_MONO_FIELD}
+                      value={customAddress}
+                      placeholder={t('providers.add.addressPlaceholder')}
+                      onChange={(e) => {
+                        setCustomAddress(e.target.value)
+                        setTestResult(null)
+                      }}
+                    />
+                    <span className="kmp-m5-hint">{t('providers.add.addressAutoDetectHint')}</span>
+                  </div>
+                </>
+              )}
+
+              {/* API key + same-height Test button */}
+              <div className="kmp-m5-field">
+                <div className="kmp-m5-label">
+                  <label htmlFor={keyFieldId}>{t('providers.add.apiKeyLabel')}</label>
+                  {screen.kind === 'preset' && screen.preset.keyUrl ? (
+                    <button
+                      type="button"
+                      className="kmp-link"
+                      onClick={() => openExternalUrl(screen.preset.keyUrl!)}
+                    >
+                      {t('providers.add.createAtConsole', {
+                        console: presetConsoleName(screen.preset),
+                      })}
+                      <Icon icon={ArrowUpRight01Icon} size={12} />
+                    </button>
+                  ) : isLocalTarget || screen.kind === 'custom' ? (
+                    <span className="kmp-m5-hint">{t('providers.add.localKeyOptionalHint')}</span>
+                  ) : null}
+                </div>
+
+                <div className="kmp-m5-keyrow">
+                  <div className="ui-sg-url kmp-m5-key" data-state={keyState}>
+                    <Icon icon={Key01Icon} size={14} />
+                    <input
+                      ref={keyInputRef}
+                      id={keyFieldId}
+                      type={apiKey ? 'password' : 'text'}
+                      autoComplete="new-password"
+                      spellCheck={false}
+                      className={apiKey ? 'k-mono' : undefined}
+                      value={apiKey}
+                      aria-invalid={keyState === 'error' ? true : undefined}
+                      placeholder={
+                        screen.kind === 'preset'
+                          ? t('providers.add.keyPlaceholderNamed', {
+                              name: presetDisplayName(screen.preset),
+                            })
+                          : t('providers.add.apiKeyPlaceholder')
+                      }
+                      onChange={(e) => {
+                        setApiKey(e.target.value)
+                        if (testResult) setTestResult(null)
+                      }}
+                      onPaste={(e) => {
+                        const pasted = e.clipboardData.getData('text').trim()
+                        if (pasted && (screen.kind === 'preset' || customAddress.trim())) {
+                          window.setTimeout(() => void runTest(pasted), 40)
+                        }
+                      }}
+                    />
+                    {keyState === 'empty' && !apiKey && (
+                      <button
+                        type="button"
+                        className="kmp-m5-key__btn"
+                        onClick={() => void handlePasteKey()}
+                      >
+                        {t('providers.add.paste')}
+                      </button>
+                    )}
+                    {keyState === 'error' && (
+                      <span className="kmp-m5-key__st kmp-m5-key__st--err">
+                        <Icon icon={Alert02Icon} size={14} />
+                        {t('providers.test.statusFailed')}
+                      </span>
+                    )}
+                    {keyState === 'ok' && (
+                      <span className="kmp-m5-key__st kmp-m5-key__st--ok">
+                        <Icon icon={CheckmarkCircle02Icon} size={14} />
+                        {t('providers.test.statusConnected')}
+                      </span>
+                    )}
+                  </div>
+
+                  <SetButton
+                    loading={testing}
+                    disabled={
+                      testing ||
+                      (screen.kind === 'preset' && !isLocalTarget && !apiKey.trim()) ||
+                      (screen.kind === 'custom' &&
+                        !customAddress.trim() &&
+                        providerProtocols({ endpoints: overrideEndpoints }).length === 0)
+                    }
+                    onClick={() => void runTest()}
+                  >
+                    {testing ? t('providers.test.testingBtn') : t('providers.test.testBtn')}
+                  </SetButton>
+                </div>
+
+                {errorKind ? (
+                  <ProviderErrorAlert
+                    errorKind={errorKind}
+                    httpStatus={testResult?.httpStatus}
+                    rawMessage={testResult?.message}
+                    providerName={resolvedName}
+                    consoleName={
+                      screen.kind === 'preset' ? presetConsoleName(screen.preset) : undefined
+                    }
+                    consoleUrl={screen.kind === 'preset' ? screen.preset.keyUrl : undefined}
+                    dashboardUrl={screen.kind === 'preset' ? screen.preset.dashboardUrl : undefined}
+                    isLocal={isLocalTarget}
+                    retrying={testing}
+                    onRetry={() => void runTest()}
+                    onEditAddress={
+                      screen.kind === 'custom'
+                        ? () => addressInputRef.current?.focus()
+                        : () => setAdvOpen(true)
+                    }
+                  />
+                ) : (
+                  <p className="kmp-m5-note">
+                    <Icon icon={SquareLock02Icon} size={12} />
+                    {t('providers.add.keychainNote')}
+                  </p>
+                )}
+              </div>
+
+              {/* Per-protocol connection test table */}
+              <section className="kmp-m5-sec">
+                <div className="kmp-m5-h">
+                  <h3>{t('providers.test.sectionTitle')}</h3>
+                  {connectionSummary}
+                </div>
+                <ProtocolTestTable
+                  endpoints={effectiveEndpoints}
+                  results={testResult?.protocols}
+                  testing={testing}
+                  customSingleAddress={
+                    screen.kind === 'custom' &&
+                    providerProtocols({ endpoints: overrideEndpoints }).length === 0
+                  }
+                />
+              </section>
+
+              {/* Models family picker (shown once connected or models available after pass) */}
+              {testPassed && models.length > 0 && (
+                <section className="kmp-m5-sec">
+                  <div className="kmp-m5-h">
+                    <h3>
+                      {t('providers.detail.models.group')}
+                      <small>
+                        {t('providers.models.inMenuCount', {
+                          selected: selectedModelCount,
+                          total: models.length,
+                        })}
+                      </small>
+                    </h3>
+                    <button type="button" className="kmp-link" onClick={toggleAllModels}>
+                      {allModelsSelected
+                        ? t('providers.models.deselectAll')
+                        : t('providers.models.selectAll')}
+                    </button>
+                  </div>
+                  <div
+                    className={
+                      models.length > 10 ? 'kmp-m5-models kmp-m5-models--big' : 'kmp-m5-models'
+                    }
+                  >
+                    <ModelFamilyPicker
+                      models={models}
+                      defaultBrandKey={
+                        screen.kind === 'preset' ? screen.preset.icon || screen.preset.id : null
+                      }
+                      compact
+                      onToggleModel={(id, enabled) =>
+                        setModels((prev) => prev.map((m) => (m.id === id ? { ...m, enabled } : m)))
+                      }
+                      onBatchSetEnabled={(ids, enabled) => {
+                        const set = new Set(ids)
+                        setModels((prev) =>
+                          prev.map((m) => (set.has(m.id) ? { ...m, enabled } : m)),
+                        )
+                      }}
+                    />
+                  </div>
+                </section>
+              )}
+
+              {/* Collapsible Advanced: per-protocol endpoint overrides, authKind, custom headers */}
+              {(testPassed || screen.kind === 'custom' || advOpen) && (
+                <div className="kmp-m5-adv-wrap">
+                  <button
+                    type="button"
+                    className="kmp-m5-adv"
+                    aria-expanded={advOpen}
+                    onClick={() => setAdvOpen((prev) => !prev)}
+                  >
+                    <Icon icon={advOpen ? ArrowDown01Icon : ArrowRight01Icon} size={12} />
+                    {t('providers.add.advancedToggle')}
+                    <span>
+                      {screen.kind === 'custom'
+                        ? t('providers.add.advancedHintCustom')
+                        : t('providers.add.advancedHintPreset')}
+                    </span>
+                  </button>
+
+                  {advOpen && (
+                    <div className="kmp-m5-adv-body">
+                      {PROVIDER_PROTOCOLS.map((proto) => (
+                        <div key={proto} className="kmp-m5-addr">
+                          <span className="kmp-m5-addr__label">{protocolShortName(proto)}</span>
+                          <input
+                            type="url"
+                            spellCheck={false}
+                            className={DIALOG_MONO_FIELD}
+                            value={overrideEndpoints[proto] ?? ''}
+                            placeholder={
+                              screen.kind === 'preset'
+                                ? (screen.preset.endpoints[proto] ?? '—')
+                                : t('providers.add.optionalEndpointPlaceholder')
+                            }
+                            onChange={(e) => {
+                              const val = e.target.value
+                              setOverrideEndpoints((prev) => ({ ...prev, [proto]: val }))
+                            }}
+                          />
+                        </div>
+                      ))}
+
+                      <div className="kmp-row2">
+                        <SettingsField label={t('providers.add.authModeLabel')}>
+                          <SettingSelect
+                            label={t('providers.add.authModeLabel')}
+                            value={authKind}
+                            fullWidth
+                            options={[
+                              { value: 'bearer', label: t('providers.add.authBearer') },
+                              { value: 'x-api-key', label: t('providers.add.authXApiKey') },
+                              { value: 'none', label: t('providers.add.authNone') },
+                            ]}
+                            onChange={setAuthKind}
+                          />
+                        </SettingsField>
+                        <SettingsField label={t('providers.add.extraHeadersLabel')}>
+                          <button
+                            type="button"
+                            className="kmp-add"
+                            onClick={() => setHeaders((prev) => [...prev, { name: '', value: '' }])}
+                          >
+                            <Icon icon={Add01Icon} size={14} />
+                            {t('providers.add.addHeader')}
+                          </button>
+                        </SettingsField>
+                      </div>
+
+                      {headers.length > 0 && (
+                        <div className="kmp-headers">
+                          {headers.map((h, idx) => (
+                            <div key={idx} className="kmp-header-row">
+                              <input
+                                className={DIALOG_MONO_FIELD}
+                                value={h.name}
+                                placeholder={t('providers.add.headerNamePlaceholder')}
+                                onChange={(e) =>
+                                  setHeaders((prev) =>
+                                    prev.map((row, i) =>
+                                      i === idx ? { ...row, name: e.target.value } : row,
+                                    ),
+                                  )
+                                }
+                              />
+                              <input
+                                className={DIALOG_MONO_FIELD}
+                                value={h.value}
+                                placeholder={t('providers.add.headerValuePlaceholder')}
+                                onChange={(e) =>
+                                  setHeaders((prev) =>
+                                    prev.map((row, i) =>
+                                      i === idx ? { ...row, value: e.target.value } : row,
+                                    ),
+                                  )
+                                }
+                              />
+                              <button
+                                type="button"
+                                className="ui-as-icon-btn"
+                                aria-label={t('providers.add.removeEndpoint')}
+                                onClick={() =>
+                                  setHeaders((prev) => prev.filter((_, i) => i !== idx))
+                                }
+                              >
+                                <Icon icon={Cancel01Icon} size={14} />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Bottom next-step note (context-aware: Settings page vs Agent page) */}
+              {testPassed && (
+                <p className="kmp-m5-next">
+                  {fromAgentId ? (
+                    <>
+                      <AgentMark agent={fromAgentId} size={14} />
+                      {t('providers.add.nextFromAgent', {
+                        agent: agentName(fromAgentId, hostId),
+                        provider: resolvedName,
+                      })}
+                    </>
+                  ) : (
+                    <>
+                      <Icon icon={InformationCircleIcon} size={13} />
+                      {t('providers.add.nextFromSettings')}
+                    </>
+                  )}
+                </p>
+              )}
+
+              <ControlError error={saveError} wrap />
+            </div>
+          )}
+        </SettingsDialogBody>
+
+        <SettingsDialogFooter
+          start={
+            screen.kind === 'pick' ? (
+              <span className="kmp-m4-foot">
+                {t('providers.catalog.footerLead')}
+                <button
+                  type="button"
+                  className="kmp-link"
+                  onClick={() => resetForScreen({ kind: 'custom' })}
+                >
+                  {t('providers.catalog.enterCustomAddress')}
+                </button>
+                {t('providers.catalog.footerTail')}
+              </span>
+            ) : undefined
+          }
+        >
+          <SetButton onClick={() => onOpenChange(false)} disabled={saving}>
+            {t('common:actions.cancel')}
+          </SetButton>
+          {screen.kind !== 'pick' && (
+            <SetButton
+              variant="primary"
+              loading={saving}
+              disabled={!canSubmit}
+              onClick={() => void handleSave()}
+            >
+              {t('providers.add.submitNamed', { name: resolvedName })}
+            </SetButton>
+          )}
+        </SettingsDialogFooter>
+      </SettingsDialogContent>
+    </Dialog>
+  )
+}

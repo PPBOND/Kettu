@@ -5,6 +5,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type KeyboardEvent,
   type ReactNode,
 } from 'react'
 import {
@@ -13,6 +14,7 @@ import {
   Cancel01Icon,
   CodeSquareIcon,
   ComputerIcon,
+  CursorRectangleSelection01Icon,
   Globe02Icon,
   LinkSquare02Icon,
   MaximizeScreenIcon,
@@ -27,6 +29,8 @@ import { isBotWorkSession } from '@shared/bots'
 import {
   BROWSER_ANNOTATION_LIMITS,
   fitPageViewport,
+  isAgentOwnedBrowserTab,
+  isAnnotatableBrowserUrl,
   isUsableBrowserFrame,
   PANE_PAGE_SIZE_MODES,
   PAGE_SIZES,
@@ -61,6 +65,7 @@ import {
 } from '@renderer/components/ui/resizable'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { PaneBody, PaneEmpty, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
+import { isShellResizing, observeShellResize } from '@renderer/features/shell/shell-resize'
 import { isInGlidingSidePanel } from '@renderer/features/shell/side-panel-glide'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMac } from '@renderer/lib/platform'
@@ -70,7 +75,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { useOpenOverlays, useOverlayStore } from '@renderer/stores/overlays'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { panelSession } from '@renderer/stores/view'
+import { newSessionPanelHost, panelBrowserSession, panelSession } from '@renderer/stores/view'
 import { AddressField } from './address-field'
 import { BrowserCommentPopover } from './browser-comment-popover'
 import { BrowserDevToolsDock } from './browser-devtools-dock'
@@ -91,7 +96,9 @@ const DEVTOOLS_PANEL = 'browser-devtools'
  */
 export function BrowserPane({ panel, maximized }: { panel: string; maximized: boolean }) {
   const { t } = useTranslation(['browser', 'common'])
-  const sessionId = panelSession(panel)
+  const persistedSessionId = panelSession(panel)
+  const sessionId = panelBrowserSession(panel)
+  const draftHostId = persistedSessionId === null ? newSessionPanelHost(panel) : null
   const state = useBrowserStore((s) => (sessionId ? s.bySession[sessionId] : undefined))
   const externalState = useBrowserStore((s) =>
     sessionId ? s.externalBySession[sessionId] : undefined,
@@ -99,12 +106,14 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   const pendingComment = usePendingBrowserComment(sessionId)
   const still = useBrowserStore((s) => (sessionId ? s.stills[sessionId] : undefined))
   const hidden = useBrowserStore((s) => (sessionId ? !!s.unseen[sessionId] : false))
-  const agentId = useSessionsStore((s) => (sessionId ? s.byId[sessionId]?.agentId : null)) ?? null
+  const agentId =
+    useSessionsStore((s) => (persistedSessionId ? s.byId[persistedSessionId]?.agentId : null)) ??
+    null
   const readOnly = useSessionsStore((s) =>
-    isBotWorkSession(sessionId ? s.byId[sessionId] : undefined),
+    isBotWorkSession(persistedSessionId ? s.byId[persistedSessionId] : undefined),
   )
   const hostId = useSessionsStore((s) =>
-    sessionId ? hostOfPath(s.byId[sessionId]?.projectPath ?? '') : null,
+    persistedSessionId ? hostOfPath(s.byId[persistedSessionId]?.projectPath ?? '') : draftHostId,
   )
   const agent = useControlAgent(agentId, hostId)
   const overlays = useOpenOverlays()
@@ -271,7 +280,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   // rounds the page's corners as the frame's are, since nothing in the renderer can clip a view.
   const report = useCallback(() => {
     const element = page.current
-    if (!element || !sessionId || isInGlidingSidePanel(element)) return
+    if (!element || !sessionId || isInGlidingSidePanel(element) || isShellResizing(element)) return
     const rect = element.getBoundingClientRect()
     // With no page or a transient mount/collapse strip there is no settled frame; keep the last one.
     if (rect.width === 0 || rect.height === 0) return
@@ -313,7 +322,8 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   const coverCheck = useRef(0)
   const checkCover = useCallback(() => {
     cancelAnimationFrame(coverCheck.current)
-    if (!sessionId || isInGlidingSidePanel(body.current ?? page.current)) return
+    const target = body.current ?? page.current
+    if (!sessionId || isInGlidingSidePanel(target) || isShellResizing(target)) return
     const thaw = () => {
       const needsThaw =
         Boolean(useBrowserStore.getState().stills[sessionId]) ||
@@ -380,7 +390,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
 
   const reportDevToolsBounds = useCallback(() => {
     const element = devtoolsBody.current
-    if (!element || !sessionId || isInGlidingSidePanel(element)) return
+    if (!element || !sessionId || isInGlidingSidePanel(element) || isShellResizing(element)) return
     const rect = element.getBoundingClientRect()
     if (rect.width === 0 || rect.height === 0) return
     const radius = parseFloat(getComputedStyle(element).borderBottomLeftRadius) || 0
@@ -430,7 +440,13 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
       },
       checkCover: onCheckCover,
     })
+    const stopShellResize = observeShellResize(body.current, (resizing) => {
+      if (resizing) return
+      onReportBounds()
+      onCheckCover()
+    })
     return () => {
+      stopShellResize()
       controller.dispose()
     }
   }, [sessionId, agent, readOnly, externalMode])
@@ -518,6 +534,46 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   }, [sessionId, showsPage, readOnly, state?.selected, state?.control.kind, selectedTab?.by])
 
   const url = state?.url ?? null
+  const annotating = state?.annotating === true
+  const agentOwnsSelected = isAgentOwnedBrowserTab(state)
+  const noticeBlocksAnnotate =
+    state?.notice?.kind === 'load-failed' ||
+    state?.notice?.kind === 'crashed' ||
+    state?.notice?.kind === 'unresponsive'
+  const canAnnotate =
+    !!sessionId &&
+    !readOnly &&
+    !agentOwnsSelected &&
+    !noticeBlocksAnnotate &&
+    isAnnotatableBrowserUrl(url)
+  const toggleAnnotate = useCallback(() => {
+    if (!sessionId || readOnly) return
+    const next = !annotating
+    if (next && !canAnnotate) return
+    void window.kettu.browser
+      .setAnnotate(sessionId, next)
+      .catch((error: unknown) => console.error('Could not toggle page annotation', error))
+  }, [sessionId, readOnly, annotating, canAnnotate])
+  const onPaneKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLDivElement>) => {
+      if (annotating && sessionId && event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        void window.kettu.browser
+          .setAnnotate(sessionId, false)
+          .catch((error: unknown) => console.error('Could not exit page annotation', error))
+      }
+    },
+    [annotating, sessionId],
+  )
+  const annotateLabel = annotating ? t('annotate.exit') : t('annotate.start')
+  const annotateHint = annotating
+    ? t('annotate.exit')
+    : agentOwnsSelected
+      ? t('annotate.disabledAgent', { agent: name })
+      : !canAnnotate
+        ? t('annotate.disabledNoPage')
+        : t('annotate.startHint')
   const commentOnPage =
     pendingComment &&
     !readOnly &&
@@ -546,7 +602,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
       fitted.bounds.height < frameSize.height)
 
   return (
-    <PaneBody data-browser-panel="">
+    <PaneBody data-browser-panel="" onKeyDown={onPaneKeyDown}>
       <div ref={body} className="kp-body">
         {externalMode && sessionId && externalState ? (
           <ExternalBrowserPanel
@@ -610,20 +666,31 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                 onNavigate={navigate}
                 trailing={
                   readOnly ? undefined : (
-                    <SignInChip
-                      url={url}
-                      sessionId={sessionId}
-                      hidden={state.control.kind === 'agent' && state.selected === state.agentTab}
-                    />
+                    <SignInChip url={url} sessionId={sessionId} hidden={agentOwnsSelected} />
                   )
                 }
               />
-              {!readOnly && sessionId && (
-                <PageSizeMenu
-                  sessionId={sessionId}
-                  viewport={state.viewport}
-                  percent={fittedPercent}
-                />
+              {!readOnly && (
+                <>
+                  <AnnotateToggleButton
+                    label={annotateLabel}
+                    tooltip={annotateHint}
+                    active={annotating}
+                    disabled={!annotating && !canAnnotate}
+                    onToggle={toggleAnnotate}
+                  />
+                  {sessionId && (
+                    <PageSizeMenu
+                      sessionId={sessionId}
+                      viewport={state.viewport}
+                      percent={fittedPercent}
+                      disabled={agentOwnsSelected}
+                      disabledTooltip={
+                        agentOwnsSelected ? t('viewport.disabledAgent', { agent: name }) : undefined
+                      }
+                    />
+                  )}
+                </>
               )}
               <BrowserToggleButton
                 label={t('find.toggle')}
@@ -851,23 +918,76 @@ function BrowserToggleButton({
 }
 
 /**
- * The size mode of the selected tab's page: native pane fill (100%), responsive desktop width
- * (1280px wide, full pane height), or fixed device presets (tablet, phone, or custom).
+ * Toolbar toggle for element annotation mode. Wraps the disabled button in a span trigger so
+ * hovering still explains why annotation is unavailable (e.g. blank page or agent control).
+ */
+function AnnotateToggleButton({
+  label,
+  tooltip,
+  active,
+  disabled,
+  onToggle,
+}: {
+  label: string
+  tooltip: string
+  active: boolean
+  disabled: boolean
+  onToggle: () => void
+}) {
+  const button = (
+    <button
+      type="button"
+      aria-label={label}
+      aria-pressed={active}
+      disabled={disabled}
+      onClick={onToggle}
+      data-browser-annotate-toggle=""
+      className="kp-tool kp-tool--annotate app-region-no-drag"
+    >
+      <PaneIcon icon={CursorRectangleSelection01Icon} />
+    </button>
+  )
+  return (
+    <Tooltip>
+      {disabled ? (
+        <TooltipTrigger render={<span className="inline-flex" />}>{button}</TooltipTrigger>
+      ) : (
+        <TooltipTrigger render={button} />
+      )}
+      <TooltipContent>
+        {tooltip}
+        {active && <Kbd>Esc</Kbd>}
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
+/**
+ * 选中标签页的页面尺寸模式菜单：适应窗口（100%）、响应式桌面宽度（1280px 宽，撑满面板高度）
+ * 或固定设备预设（平板、手机、自定义）。当 Agent 正在控制该标签页时禁用触发按钮，并用外层
+ * span 承载 TooltipTrigger，避免 disabled button 吞掉 pointer 与键盘 focus 事件。
  */
 function PageSizeMenu({
   sessionId,
   viewport,
   percent,
+  disabled,
+  disabledTooltip,
 }: {
   sessionId: string
   viewport: PageSize | null
-  /** The rendered scale percentage of `viewport` inside the current pane frame. */
+  /** 当前视口在面板框内的渲染缩放百分比。 */
   percent: number | null
+  /** Agent 独占控制当前标签页时禁用尺寸切换。 */
+  disabled: boolean
+  /** 禁用态下的提示文案。 */
+  disabledTooltip?: string
 }) {
   const { t } = useTranslation('browser')
   const chosen = viewport?.name ?? 'fit'
   const label = t('viewport.menu')
   const choose = (value: unknown) => {
+    if (disabled) return
     if (!(PANE_PAGE_SIZE_MODES as readonly unknown[]).includes(value) || value === chosen) return
     void window.kettu.browser
       .setPageSize(sessionId, value as PanePageSizeMode)
@@ -881,12 +1001,48 @@ function PageSizeMenu({
       : sizeOf(size)
   const showDesktopScale = viewport?.name === 'desktop' && percent !== null && percent < 100
   const tooltipDetail = viewport ? scaledOf(viewport, percent) : t('viewport.fit')
+  const tooltipText = t('viewport.menuDetail', { label, detail: tooltipDetail })
+  const buttonClassName = showDesktopScale
+    ? 'kp-tool kp-size-btn app-region-no-drag'
+    : 'kp-tool app-region-no-drag'
+  const buttonContent = (
+    <>
+      <PaneIcon icon={chosen === 'custom' ? ComputerIcon : SIZE_ICONS[chosen]} />
+      {showDesktopScale && <span>{percent}%</span>}
+    </>
+  )
   const noteOf = (mode: PanePageSizeMode): string => {
     if (mode === 'fit') return t('viewport.fitScale')
     if (mode === 'desktop') {
       return viewport?.name === 'desktop' ? scaledOf(viewport, percent) : t('viewport.desktopNote')
     }
     return sizeOf(PAGE_SIZES[mode])
+  }
+  if (disabled) {
+    return (
+      <Tooltip>
+        {/* 禁用按钮不接收 pointer 与 focus 事件，外层 span 承接悬停与键盘聚焦以展示占用说明。 */}
+        <TooltipTrigger
+          render={
+            <span
+              tabIndex={0}
+              className="inline-flex shrink-0 rounded-[6px] outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus app-region-no-drag"
+            />
+          }
+        >
+          <button
+            type="button"
+            aria-label={label}
+            disabled
+            data-browser-page-size-toggle=""
+            className={buttonClassName}
+          >
+            {buttonContent}
+          </button>
+        </TooltipTrigger>
+        <TooltipContent>{disabledTooltip ?? tooltipText}</TooltipContent>
+      </Tooltip>
+    )
   }
   return (
     <DropdownMenu>
@@ -898,22 +1054,16 @@ function PageSizeMenu({
                 <button
                   type="button"
                   aria-label={label}
-                  className={
-                    showDesktopScale
-                      ? 'kp-tool kp-size-btn app-region-no-drag'
-                      : 'kp-tool app-region-no-drag'
-                  }
+                  data-browser-page-size-toggle=""
+                  className={buttonClassName}
                 />
               }
             />
           }
         >
-          <PaneIcon icon={chosen === 'custom' ? ComputerIcon : SIZE_ICONS[chosen]} />
-          {showDesktopScale && <span>{percent}%</span>}
+          {buttonContent}
         </TooltipTrigger>
-        <TooltipContent>
-          {t('viewport.menuDetail', { label, detail: tooltipDetail })}
-        </TooltipContent>
+        <TooltipContent>{tooltipText}</TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="end" className="min-w-60">
         <DropdownMenuGroup>

@@ -1,7 +1,7 @@
 import { app, MessageChannelMain, type MessagePortMain, type WebContents } from 'electron'
 import type { BusyTerminal, MainToTerminalHost, TerminalHostToMain } from '@shared/host-control'
 import type { PortDevice } from '@shared/remote/device'
-import type { TerminalSettings } from '@shared/settings'
+import type { ProxySettings, TerminalSettings } from '@shared/settings'
 import {
   TERMINAL_CALL_TIMEOUT_MS,
   type TerminalCall,
@@ -16,6 +16,7 @@ const log = createLogger('terminal-host')
 
 export interface TerminalHostDeps {
   settings(): TerminalSettings
+  proxy?(): ProxySettings
   onReady?(): void
   /** The user handed back a terminal an agent's turn uses, after holding it for `durationMs`. */
   onHandedBack?(sessionId: string, durationMs: number): void
@@ -23,8 +24,15 @@ export interface TerminalHostDeps {
 
 function isBusyTerminal(value: unknown): value is BusyTerminal {
   if (typeof value !== 'object' || value === null) return false
-  const { id, projectPath, title } = value as Record<string, unknown>
-  return typeof id === 'string' && typeof projectPath === 'string' && typeof title === 'string'
+  const { id, projectPath, title, pid, background } = value as Record<string, unknown>
+  if (typeof id !== 'string' || typeof projectPath !== 'string' || typeof title !== 'string') {
+    return false
+  }
+  if (pid !== undefined && (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0)) {
+    return false
+  }
+  if (background !== undefined && typeof background !== 'boolean') return false
+  return true
 }
 
 /** Main's side of the terminal host, which starts on the first window's or device's port. */
@@ -50,6 +58,7 @@ export class TerminalHost {
         appVersion: app.getVersion(),
         locale: currentLocale(),
         settings: deps.settings(),
+        ...(deps.proxy ? { proxy: deps.proxy() } : {}),
         projects: this.projects,
         authCommands: this.authCommands,
       }),
@@ -116,6 +125,11 @@ export class TerminalHost {
 
   pushSettings(settings: TerminalSettings): void {
     this.host.post({ type: 'terminal-host:settings', settings })
+  }
+
+  /** 将最新代理设置同步给终端宿主，供 Agent 登录终端使用。 */
+  pushProxy(proxy: ProxySettings): void {
+    this.host.post({ type: 'terminal-host:proxy', proxy })
   }
 
   /** Tells the process the interface language changed, for the text it writes. */

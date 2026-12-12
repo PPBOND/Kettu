@@ -6,10 +6,10 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { ThreadEntry } from '@shared/thread'
 import { inThreadWorker } from '../testing/thread-worker'
 import { ThreadDb } from './db'
-import type { ThreadWrite } from './model'
+import { EMPTY_SESSION, type ThreadWrite } from './model'
 import type { ThreadReply, ThreadWorkerData } from './protocol'
 import { startThreadService } from './service'
-import { ThreadStore, type ThreadWorker } from './store'
+import { decodeThreadLoad, ThreadStore, type ThreadWorker } from './store'
 import { detachableBuffer, prepareTransferable, TRANSFER_THRESHOLD_BYTES } from './transfer'
 
 const dirs: string[] = []
@@ -117,6 +117,38 @@ it('answers a page read while a full load is still running', async () => {
   expect((await load)?.entries).toHaveLength(1)
 })
 
+it('lets the event loop run between the chunks of a thread it decodes', async () => {
+  const chunk = (from: number): Uint8Array =>
+    new TextEncoder().encode(
+      JSON.stringify([0, 1].map((i) => ({ pos: from + i, entry: user(`u${from + i}`) }))),
+    )
+  const order: string[] = []
+  const decoded = decodeThreadLoad(
+    {
+      sessionId: 's1',
+      head: { agentId: 'fake-agent', acpSessionId: 'acp' },
+      session: EMPTY_SESSION,
+      entryChunks: [chunk(0), chunk(2), chunk(4)],
+      entryCount: 6,
+      setAside: [],
+    },
+    () => {},
+  ).then((thread) => {
+    order.push('decoded')
+    return thread
+  })
+  setImmediate(() => order.push('other work'))
+  expect((await decoded)?.entries.map((item) => item.entry.id)).toEqual([
+    'u0',
+    'u1',
+    'u2',
+    'u3',
+    'u4',
+    'u5',
+  ])
+  expect(order).toEqual(['other work', 'decoded'])
+})
+
 it('reads what a write of the same session sent before it stored', async () => {
   const store = open((data) => inThreadWorker(data))
   await store.ready
@@ -171,8 +203,54 @@ it('reads stored usages after pending writes for those sessions settle', async (
     },
   })
   expect(await store.usages(['s1', 's-missing'])).toEqual({
-    s1: usage,
+    s1: { ...usage, cost: { amount: 0.15, currency: 'USD', source: 'reported' } },
     's-missing': null,
+  })
+  // 缺失协议层费用时通过 worker 通道聚合 turn_end.usage.costUsd 兜底
+  void store.write('s2', {
+    head: { agentId: 'antigravity', acpSessionId: 'acp-2' },
+    session: {
+      title: null,
+      config: [],
+      commands: [],
+      usage: { ...usage, cost: null },
+      subagent: null,
+      context: null,
+      sideChat: null,
+      speed: null,
+      lastRequest: null,
+    },
+    entries: [
+      { pos: 0, entry: { kind: 'user', id: 'u0', content: [{ type: 'text', text: 'hi' }] } },
+      {
+        pos: 1,
+        entry: {
+          kind: 'turn_end',
+          id: 'e1',
+          stopReason: 'end_turn',
+          durationMs: 500,
+          usage: {
+            models: [
+              {
+                model: 'gemini-4-neon',
+                input: 1000,
+                output: 500,
+                cacheRead: 0,
+                cacheWrite: 0,
+                costUsd: 0.32,
+              },
+            ],
+            costUsd: 0.32,
+          },
+        },
+      },
+    ],
+  })
+  expect(await store.usages(['s2'])).toEqual({
+    s2: {
+      ...usage,
+      cost: { amount: 0.32, currency: 'USD', source: 'estimated' },
+    },
   })
   expect(await store.usages([])).toEqual({})
 })
@@ -559,5 +637,72 @@ describe('Transferable 零拷贝辅助与大线程/Blob 回传', () => {
       rawSql.close()
     }
     expect(await store.load('big-session')).toBeNull()
+  })
+
+  it('只读 artifact.list 在 writer 被长 load 阻塞时走 reader 立即返回，且写后读保持强一致', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'kettu-thread-store-art-'))
+    dirs.push(dir)
+    let releaseLoad = (): void => {}
+    const heldLoad = new Promise<void>((resolve) => {
+      releaseLoad = resolve
+    })
+    const store = new ThreadStore({
+      file: path.join(dir, 'threads.db'),
+      contentDir: path.join(dir, 'content'),
+      createWorker: (data) => busy(inThreadWorker(data), heldLoad),
+      log: () => {},
+    })
+    stores.push(store)
+    await store.ready
+
+    await store.write('s-big', change('u0'))
+    await store.artifact('create', {
+      id: 'art_read_split_1',
+      project: '/p',
+      sessionId: 's-big',
+      title: 'Demo',
+      files: [{ path: 'index.html', data: new TextEncoder().encode('<h1>ok</h1>') }],
+      pages: 1,
+      note: null,
+      at: 1_000,
+      type: null,
+    })
+
+    // 写后立即读必须看到刚创建的 artifact（域级写后读屏障）。
+    const before = await store.artifact('list', { project: null, deleted: false })
+    expect(before.map((item) => item.id)).toContain('art_read_split_1')
+
+    // 占住 writer 执行长 load，期间 artifact.list 走 reader 必须立即返回而不被阻塞。
+    const slowLoad = store.load('s-big')
+    const listed = await Promise.race([
+      store.artifact('list', { project: null, deleted: false }),
+      new Promise<'waited'>((resolve) => setTimeout(() => resolve('waited'), 2_000)),
+    ])
+    expect(listed).not.toBe('waited')
+    expect(Array.isArray(listed) && listed.some((item) => item.id === 'art_read_split_1')).toBe(
+      true,
+    )
+
+    releaseLoad()
+    expect((await slowLoad)?.entries).toHaveLength(1)
+  })
+
+  it('rebuilds the derived search index online across writer and reader workers without losing search', async () => {
+    const store = open((data) => inThreadWorker(data, { startDelayMs: 5, sliceRestMs: 0 }))
+    await store.ready
+
+    await store.write('s-keep', change('alpha-searchable-token'))
+    await store.write('s-temp', change('beta-removed-token'))
+    await store.remove(['s-temp'])
+
+    // Trigger reader search first so IndexReads holds an open read-only handle on search-3.db.
+    const before = await store.search(['alpha-searchable-token'])
+    expect(before.candidates.map((c) => c.sessionId)).toEqual(['s-keep'])
+
+    await store.rebuildSearchIndex()
+
+    const after = await store.search(['alpha-searchable-token'])
+    expect(after.candidates.map((c) => c.sessionId)).toEqual(['s-keep'])
+    expect((await store.search(['beta-removed-token'])).candidates).toEqual([])
   })
 })

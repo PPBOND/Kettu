@@ -193,6 +193,11 @@ export interface HostStatus extends KnownHost {
   connection: HostConnection
 }
 
+/** 判断远端主机当前是否处于已连接在线状态（用于「在线电脑」动态筛选）。 */
+export function isHostOnline(connection: HostConnection | null | undefined): boolean {
+  return connection?.state === 'online'
+}
+
 /**
  * Why the relay did not reach a host that has one: every relay said it is not signed in, none
  * answered, this computer is signed in to another account than the host's, or to none.
@@ -461,6 +466,73 @@ export function normalizeHostDisplayName(value: unknown): string | null {
 /** Effective UI display name for a host: its local alias when set, otherwise its hostname. */
 export function hostDisplayName(host: Pick<KnownHost, 'name' | 'displayName'>): string {
   return host.displayName ?? host.name
+}
+
+/** Minimal hosts snapshot needed to resolve a live UI label for any host id. */
+export interface HostLabelSource {
+  self?: Pick<HostsStatus['self'], 'name'> | null
+  hosts?: readonly Pick<KnownHost, 'id' | 'name' | 'displayName'>[] | null
+  kept?: readonly { id: string; name: string }[] | null
+}
+
+/**
+ * Resolves the live UI label for `hostId` from a hosts snapshot:
+ * - When `hostId` is `undefined` (for example, an SSH endpoint or legacy entry without a host id),
+ *   preserves `fallback` without substituting `self.name` or `homeHostId`.
+ * - When `homeHostId` is non-null, a null `hostId` refers to that remote home host itself (such as
+ *   a remote-hosted Bot's `selfTarget` or home-host grant/request) and resolves through
+ *   `homeHostId`'s live `hostDisplayName`.
+ * - When both `hostId` and `homeHostId` are null, resolves this computer's live `self.name`.
+ * - For a non-null effective host id, uses live `hostDisplayName` from `hosts` once loaded,
+ *   falling back to cached `kept` entries only before initial status loads.
+ * - Falls back to `fallback` (trimmed) or `''` when the host is unknown or unnamed.
+ */
+export function resolveHostDisplayLabel(
+  source: HostLabelSource | null | undefined,
+  hostId: string | null | undefined,
+  fallback?: string | null,
+  homeHostId: string | null = null,
+): string {
+  if (hostId === undefined) return fallback?.trim() || ''
+  const effectiveHostId = hostId ?? homeHostId ?? null
+  if (effectiveHostId === null) {
+    const selfName = source?.self?.name?.trim()
+    if (selfName) return selfName
+    return fallback?.trim() || ''
+  }
+  if (Array.isArray(source?.hosts)) {
+    const live = source.hosts.find((entry) => entry.id === effectiveHostId)
+    if (live) {
+      const name = hostDisplayName(live).trim()
+      if (name) return name
+    }
+    return fallback?.trim() || ''
+  }
+  const kept = source?.kept?.find((entry) => entry.id === effectiveHostId)
+  if (kept) {
+    const name = kept.name.trim()
+    if (name) return name
+  }
+  return fallback?.trim() || ''
+}
+
+/**
+ * Returns paired hosts whose effective `hostDisplayName` changed relative to `previous`
+ * (ignoring newly added or removed hosts).
+ */
+export function diffHostDisplayNames(
+  previous: ReadonlyMap<string, string>,
+  current: readonly Pick<KnownHost, 'id' | 'name' | 'displayName'>[],
+): { hostId: string; hostName: string }[] {
+  const renamed: { hostId: string; hostName: string }[] = []
+  for (const host of current) {
+    const nextName = hostDisplayName(host)
+    const prevName = previous.get(host.id)
+    if (prevName !== undefined && prevName !== nextName) {
+      renamed.push({ hostId: host.id, hostName: nextName })
+    }
+  }
+  return renamed
 }
 
 /**

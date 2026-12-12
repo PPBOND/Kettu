@@ -15,7 +15,12 @@ import {
   type McpSpec,
 } from '@shared/marketplace'
 import type { TFunction } from 'i18next'
-import { listingIdOf, type CommunityItem, type CommunityStanding } from '@shared/market-community'
+import {
+  communityName,
+  listingIdOf,
+  type CommunityItem,
+  type CommunityStanding,
+} from '@shared/market-community'
 import { compareVersions } from '@shared/market-publish'
 import { basename } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
@@ -91,21 +96,7 @@ export function fromKept(server: MarketServer): Listing {
   }
 }
 
-/**
- * A path with the home folder as `~`, for showing only. The renderer is not told the home folder,
- * so this knows the usual places of macOS, Linux and Windows.
- */
-export function homeShort(path: string): string {
-  return path.replace(
-    /^(\/Users\/[^/]+|\/home\/[^/]+|\/root|[A-Za-z]:\\Users\\[^\\]+)(?=[\\/]|$)/,
-    '~',
-  )
-}
-
-/** The folder a file or folder is in, by either separator. */
-export function parentPath(path: string): string {
-  return path.slice(0, Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')))
-}
+export { homeShort, parentPath } from '@shared/marketplace-import'
 
 /** The catalog's entry for a server, from its sections or the last search. */
 export function catalogEntry(scope: HostScope, id: string): CatalogServer | null {
@@ -178,7 +169,10 @@ export function listingTitle(scope: HostScope, key: string): string | null {
     return entry ? workflowName(entry, currentLocale()) : null
   }
   const { mcp, skills } = scope.useSettingsStore.getState().settings.marketplace
-  if (ref.kind === 'community') return communityItem(scope, ref.id)?.name ?? null
+  if (ref.kind === 'community') {
+    const item = communityItem(scope, ref.id)
+    return item ? communityName(item, currentLocale()) : null
+  }
   if (ref.kind === 'mcp') return findListing(scope, ref.id, mcp)?.title ?? null
   const name = catalogSkill(scope, ref.id)?.name ?? skills.find((s) => s.id === ref.id)?.name
   return name ? displayTitle(name) : null
@@ -188,7 +182,7 @@ export function listingTitle(scope: HostScope, key: string): string | null {
 export function communityItem(
   scope: HostScope,
   id: string,
-): Pick<CommunityItem, 'name' | 'kind'> | null {
+): Pick<CommunityItem, 'name' | 'kind' | 'locales'> | null {
   const { communityPages, communityListings } = scope.useMarketplaceStore.getState()
   const page = communityListings[id]?.listing
   if (page?.state === 'listed') return page.listing

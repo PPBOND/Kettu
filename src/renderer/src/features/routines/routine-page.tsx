@@ -1,7 +1,7 @@
 // A routine's page, and New routine, which uses the same fields before the routine exists: a bar
 // like the screens' heads, the settings cards on the left and its runs on the right.
 
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import {
   Alert02Icon,
   ArrowLeft01Icon,
@@ -76,9 +76,23 @@ import { agentName, useAgentsStore } from '@renderer/stores/agents'
 import { sortedBots, useBotsStore } from '@renderer/stores/bots'
 import { useHostDefaultAgent } from '@renderer/stores/host-scope'
 import { useProjectsStore } from '@renderer/stores/projects'
-import { loadRoutinePage, routinesRead, useRoutinesStore } from '@renderer/stores/routines'
+import {
+  clearNewRoutineDraft,
+  clearRoutineEditingDraft,
+  loadRoutinePage,
+  routinesRead,
+  setNewRoutineDraft,
+  setRoutineEditingDraft,
+  useRoutinesStore,
+} from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { openRoutine, openRoutines, useViewStore } from '@renderer/stores/view'
+import {
+  openRoutine,
+  openRoutines,
+  returnedTo,
+  useViewStore,
+  type RoutinesSectionView,
+} from '@renderer/stores/view'
 import { useWindowHost, useWindowHostAway } from '@renderer/stores/window-host'
 import { duplicateRoutine, openActiveRun } from './actions'
 import { DeleteRoutineDialog } from './delete-routine-dialog'
@@ -96,10 +110,23 @@ import {
   type RoutineDuplicateDraft,
 } from './model'
 import { PermissionField } from './permission-field'
+import { PromptField } from './prompt-field'
 import { routineMenu } from './menu-items'
 import { RunAnnouncements, RunHistory, RunsCard, RunsEmpty } from './run-history'
 import { RunningBadge } from './run-mark'
 import { ScheduleField } from './schedule-field'
+
+/** 最多记住多少个例程详情/新建页的滚动位置。 */
+const REMEMBERED_SCROLL = 30
+const routineScroll = new Map<string, number>()
+
+function rememberRoutineScroll(key: string, top: number): void {
+  routineScroll.delete(key)
+  routineScroll.set(key, top)
+  if (routineScroll.size > REMEMBERED_SCROLL) {
+    routineScroll.delete(routineScroll.keys().next().value!)
+  }
+}
 
 export default function RoutinePage({
   routineId,
@@ -182,11 +209,26 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
   const [deleting, setDeleting] = useState(false)
   const [stoppingRunId, setStoppingRunId] = useState<string | null>(null)
   const [openingRun, setOpeningRun] = useState(false)
-  const [name, setName] = useState(routine.name)
-  const [prompt, setPrompt] = useState(routine.prompt)
+  const [initialDraft] = useState(
+    () => useRoutinesStore.getState().editingDrafts[routine.id] ?? null,
+  )
+  const [name, setName] = useState(initialDraft?.name ?? routine.name)
+  const [promptDraft, setPromptDraft] = useState<string | null>(() =>
+    initialDraft && initialDraft.prompt !== routine.prompt ? initialDraft.prompt : null,
+  )
+  const prompt = promptDraft ?? routine.prompt
   // A lower number of kept run sessions that would remove some, until it is confirmed.
   const [trimming, setTrimming] = useState<KeptRunSessions | null>(null)
   const nameCancelled = useRef(false)
+
+  // 同步尚未失焦保存的临时名称或提示词，切去其他会话再切回时不丢失未提交编辑。
+  useEffect(() => {
+    if (name === routine.name && prompt === routine.prompt) {
+      clearRoutineEditingDraft(routine.id)
+    } else {
+      setRoutineEditingDraft(routine.id, { name, prompt })
+    }
+  }, [routine.id, routine.name, routine.prompt, name, prompt])
 
   const save = (changes: RoutineChanges) => {
     setError(null)
@@ -211,7 +253,10 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
     useRoutinesStore
       .getState()
       .update(routine.id, { name: next })
-      .then((view) => setName(view.name))
+      .then((view) => {
+        setName(view.name)
+        if (prompt === routine.prompt) clearRoutineEditingDraft(routine.id)
+      })
       .catch((failure: unknown) => {
         setName(routine.name)
         setError(errorMessage(failure))
@@ -220,16 +265,36 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
 
   const savePrompt = () => {
     if (!prompt.trim()) {
-      setPrompt(routine.prompt)
+      setPromptDraft(null)
       return
     }
-    if (prompt === routine.prompt) return
+    if (prompt === routine.prompt) {
+      setPromptDraft(null)
+      return
+    }
     setError(null)
     useRoutinesStore
       .getState()
       .update(routine.id, { prompt })
+      .then(() => {
+        setPromptDraft(null)
+        if (name === routine.name) clearRoutineEditingDraft(routine.id)
+      })
       .catch((failure: unknown) => {
-        setPrompt(routine.prompt)
+        setPromptDraft(null)
+        setError(errorMessage(failure))
+      })
+  }
+
+  const revertPrompt = (previousValue: string) => {
+    setPromptDraft(null)
+    if (name === routine.name) clearRoutineEditingDraft(routine.id)
+    if (previousValue === routine.prompt) return
+    setError(null)
+    useRoutinesStore
+      .getState()
+      .update(routine.id, { prompt: previousValue })
+      .catch((failure: unknown) => {
         setError(errorMessage(failure))
       })
   }
@@ -321,6 +386,8 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
 
   return (
     <RoutineShell
+      scrollKey={routine.id}
+      currentView={{ kind: 'routine', routineId: routine.id }}
       bar={
         <>
           <span inert={away} className={cn('k-routine__title', away && 'opacity-50')}>
@@ -446,11 +513,15 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
       <AwayContent away={away}>
         <div className="k-routine__grid">
           <RoutineFields
+            isNew={false}
             hostId={hostId}
             projectHost={hostId}
             prompt={prompt}
-            onPrompt={setPrompt}
+            savedPrompt={routine.prompt}
+            initialEditingPrompt={initialDraft !== null && initialDraft.prompt !== routine.prompt}
+            onPrompt={setPromptDraft}
             onPromptBlur={savePrompt}
+            onPromptRevert={revertPrompt}
             projectPath={routine.projectPath}
             noProject={routine.projectPath === null}
             onProject={(projectPath) => save({ projectPath })}
@@ -490,6 +561,9 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
             onKept={saveKept}
             scope={routine.scope}
             onScope={(scope) => save({ scope })}
+            readRoots={routine.readRoots ?? []}
+            onReadRoots={(readRoots) => save({ readRoots })}
+            onReadRootsError={setError}
             permissionMode={routine.permissionMode ?? null}
             onPermissionMode={(permissionMode) => save({ permissionMode })}
             allowSubsessions={routine.allowSubsessions === true}
@@ -512,7 +586,10 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
           onOpenChange={(open) => {
             if (!open) setDeleting(false)
           }}
-          onDeleted={openRoutines}
+          onDeleted={() => {
+            clearRoutineEditingDraft(routine.id)
+            openRoutines({ toList: true, restoreScroll: true })
+          }}
         />
       )}
       <AlertDialog
@@ -566,16 +643,25 @@ function NewRoutine({
   // host shown, the chosen project's.
   const fixedHost = windowHost.kind === 'one' ? windowHost.hostId : undefined
   const away = useWindowHostAway() !== null
+  const draftKey = `new:${example ?? ''}:${duplicate?.sourceId ?? ''}:${bot ?? ''}`
+  const [restoredDraft] = useState(() => {
+    const keptDraft = useRoutinesStore.getState().newDraft
+    return keptDraft?.key === draftKey ? keptDraft : null
+  })
   const [seed] = useState(() => (example ? routineExample(example) : null))
   const [copy] = useState(() => duplicate)
-  const [name, setName] = useState(copy?.draft.name ?? seed?.name ?? '')
-  const [prompt, setPrompt] = useState(copy?.draft.prompt ?? seed?.prompt ?? '')
+  const [name, setName] = useState(restoredDraft?.name ?? copy?.draft.name ?? seed?.name ?? '')
+  const [prompt, setPrompt] = useState(
+    restoredDraft?.prompt ?? copy?.draft.prompt ?? seed?.prompt ?? '',
+  )
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const nameField = useRef<HTMLInputElement>(null)
   const promptField = useRef<HTMLTextAreaElement>(null)
-  const userPickedAgentRef = useRef(copy !== null)
+  const discardingRef = useRef(false)
+  const userPickedAgentRef = useRef(restoredDraft ? restoredDraft.userPickedAgent : copy !== null)
   const [projectPath, setProjectPath] = useState<string | null>(() => {
+    if (restoredDraft) return restoredDraft.projectPath
     if (copy) {
       const path = copy.draft.projectPath
       if (path === null) return null
@@ -594,7 +680,9 @@ function NewRoutine({
     if (shown && !shown.scratch && inProject(shown.projectPath)) return shown.projectPath
     return inProject(view.projectPath) ? view.projectPath : null
   })
-  const [projectChosen, setProjectChosen] = useState(copy !== null || projectPath !== null)
+  const [projectChosen, setProjectChosen] = useState(
+    restoredDraft ? restoredDraft.projectChosen : copy !== null || projectPath !== null,
+  )
   const defaultHostId = fixedHost !== undefined ? fixedHost : (copy?.hostId ?? null)
   const hostOf = (path: string | null): string | null =>
     fixedHost !== undefined ? fixedHost : path === null ? defaultHostId : hostOfPath(path)
@@ -604,10 +692,18 @@ function NewRoutine({
     resolveHostDefaultAgent(hostId, s, hostDefault),
   )
   const [agentId, setAgentId] = useState<AgentId | null>(() =>
-    copy ? copy.draft.agentId : readHostDefaultAgent(hostId, useAgentsStore.getState()),
+    restoredDraft
+      ? restoredDraft.agentId
+      : copy
+        ? copy.draft.agentId
+        : readHostDefaultAgent(hostId, useAgentsStore.getState()),
   )
   const [values, setValues] = useState<OptionValues>(() =>
-    copy ? optionValues(copy.draft.options) : initialValues(agentId, hostId),
+    restoredDraft
+      ? restoredDraft.values
+      : copy
+        ? optionValues(copy.draft.options)
+        : initialValues(agentId, hostId),
   )
   useEffect(() => {
     if (userPickedAgentRef.current || agentId !== null || resolvedDefaultAgent === null) return
@@ -615,24 +711,82 @@ function NewRoutine({
     setValues(initialValues(resolvedDefaultAgent, hostId))
   }, [agentId, hostId, resolvedDefaultAgent])
   const [timeLimit, setTimeLimit] = useState<TimeLimitMinutes>(
-    copy?.draft.timeLimitMinutes ?? DEFAULT_TIME_LIMIT,
+    restoredDraft?.timeLimit ?? copy?.draft.timeLimitMinutes ?? DEFAULT_TIME_LIMIT,
   )
   const [kept, setKept] = useState<KeptRunSessions>(
-    copy?.draft.keptRunSessions ?? DEFAULT_KEPT_RUN_SESSIONS,
+    restoredDraft?.kept ?? copy?.draft.keptRunSessions ?? DEFAULT_KEPT_RUN_SESSIONS,
   )
   const [scope, setScope] = useState<PermissionScope>(() =>
-    copy ? { ...copy.draft.scope } : (seed?.scope ?? DEFAULT_SCOPE),
+    restoredDraft
+      ? { ...restoredDraft.scope }
+      : copy
+        ? { ...copy.draft.scope }
+        : (seed?.scope ?? DEFAULT_SCOPE),
+  )
+  const [readRoots, setReadRoots] = useState<string[]>(() =>
+    restoredDraft
+      ? [...restoredDraft.readRoots]
+      : copy?.draft.readRoots
+        ? [...copy.draft.readRoots]
+        : [],
   )
   const [permissionMode, setPermissionMode] = useState<WorkflowPermissionMode | null>(
-    copy?.draft.permissionMode ?? null,
+    restoredDraft ? restoredDraft.permissionMode : (copy?.draft.permissionMode ?? null),
   )
-  const [allowSubsessions, setAllowSubsessions] = useState(copy?.draft.allowSubsessions === true)
-  const [botId, setBotId] = useState<string | null>(copy?.draft.botId ?? bot)
+  const [allowSubsessions, setAllowSubsessions] = useState(
+    restoredDraft ? restoredDraft.allowSubsessions : copy?.draft.allowSubsessions === true,
+  )
+  const [botId, setBotId] = useState<string | null>(
+    restoredDraft ? restoredDraft.botId : (copy?.draft.botId ?? bot),
+  )
   const [schedule, setSchedule] = useState<Schedule>(() =>
-    copy ? cloneSchedule(copy.draft.trigger.schedule) : (seed?.schedule ?? DEFAULT_SCHEDULE),
+    restoredDraft
+      ? cloneSchedule(restoredDraft.schedule)
+      : copy
+        ? cloneSchedule(copy.draft.trigger.schedule)
+        : (seed?.schedule ?? DEFAULT_SCHEDULE),
   )
   const [scheduleProblem, setScheduleProblem] = useState<ScheduleProblem | null>(null)
   const now = useNow()
+
+  // 持续同步未提交的新建例程表单草稿，切去其他会话再返回时保留已填内容。
+  useEffect(() => {
+    if (discardingRef.current) return
+    setNewRoutineDraft({
+      key: draftKey,
+      name,
+      prompt,
+      projectPath,
+      projectChosen,
+      agentId,
+      userPickedAgent: userPickedAgentRef.current,
+      values,
+      timeLimit,
+      kept,
+      scope,
+      readRoots,
+      permissionMode,
+      allowSubsessions,
+      botId,
+      schedule,
+    })
+  }, [
+    draftKey,
+    name,
+    prompt,
+    projectPath,
+    projectChosen,
+    agentId,
+    values,
+    timeLimit,
+    kept,
+    scope,
+    readRoots,
+    permissionMode,
+    allowSubsessions,
+    botId,
+    schedule,
+  ])
 
   useBackOnEscape()
   useEffect(() => {
@@ -673,6 +827,7 @@ function NewRoutine({
           prompt,
           agentId,
           projectPath,
+          ...(readRoots.length > 0 ? { readRoots } : {}),
           options: entry ? routineOptions(entry, values) : optionsFrom(values),
           trigger: { kind: 'schedule', schedule },
           scope,
@@ -684,6 +839,8 @@ function NewRoutine({
         },
         hostId,
       )
+      discardingRef.current = true
+      clearNewRoutineDraft()
       openRoutine(routine.id, { replace: true })
     } catch (failure) {
       setError(errorMessage(failure))
@@ -692,8 +849,22 @@ function NewRoutine({
     }
   }
 
+  const cancelNew = () => {
+    discardingRef.current = true
+    clearNewRoutineDraft()
+    openRoutines({ toList: true, restoreScroll: true })
+  }
+
   return (
     <RoutineShell
+      scrollKey={draftKey}
+      currentView={{
+        kind: 'routine',
+        routineId: null,
+        ...(example ? { example } : {}),
+        ...(duplicate ? { duplicate } : {}),
+        ...(bot ? { botId: bot } : {}),
+      }}
       bar={
         <>
           <span className="k-routine__title">
@@ -714,7 +885,7 @@ function NewRoutine({
             <span>{t('routine.notSaved')}</span>
           </span>
           <span className="k-routine__acts">
-            <Button size="md" variant="secondary" onClick={openRoutines}>
+            <Button size="md" variant="secondary" onClick={cancelNew}>
               {t('routine.cancel')}
             </Button>
             {/* Says what is missing; once nothing is, the button needs no words of its own. */}
@@ -746,6 +917,7 @@ function NewRoutine({
       <AwayContent away={away}>
         <div className="k-routine__grid">
           <RoutineFields
+            isNew
             hostId={hostId}
             projectHost={fixedHost}
             prompt={prompt}
@@ -763,6 +935,7 @@ function NewRoutine({
                 const start = readHostDefaultAgent(on, useAgentsStore.getState())
                 setAgentId(start)
                 setValues(initialValues(start, on))
+                setReadRoots([])
               }
             }}
             onProjectError={setError}
@@ -792,6 +965,9 @@ function NewRoutine({
             onKept={setKept}
             scope={scope}
             onScope={setScope}
+            readRoots={readRoots}
+            onReadRoots={setReadRoots}
+            onReadRootsError={setError}
             permissionMode={permissionMode}
             onPermissionMode={setPermissionMode}
             allowSubsessions={allowSubsessions}
@@ -813,12 +989,39 @@ function NewRoutine({
 }
 
 /** The page: its bar with Back, then the body under it. */
-function RoutineShell({ bar, children }: { bar: ReactNode; children: ReactNode }) {
+function RoutineShell({
+  bar,
+  children,
+  scrollKey,
+  currentView,
+}: {
+  bar: ReactNode
+  children: ReactNode
+  scrollKey?: string
+  currentView?: RoutinesSectionView
+}) {
   const { t } = useTranslation('routines')
   // The corner's controls sit where Back would.
   const cornered = useCornered()
+  const scroller = useRef<HTMLDivElement>(null)
+
+  useLayoutEffect(() => {
+    const view = scroller.current
+    if (!view || !scrollKey || !currentView) return
+    const saved = returnedTo(currentView) ? (routineScroll.get(scrollKey) ?? 0) : 0
+    view.scrollTo({ top: saved })
+    // 仅在切换例程或重新挂载时恢复滚动位置。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scrollKey])
+
   return (
-    <div className="k-scroll">
+    <div
+      ref={scroller}
+      className="k-scroll"
+      onScroll={(event) => {
+        if (scrollKey) rememberRoutineScroll(scrollKey, event.currentTarget.scrollTop)
+      }}
+    >
       <SettingsStyles />
       <div className="k-routine">
         <header className="k-routine__bar app-region-drag" data-cornered={cornered || undefined}>
@@ -845,11 +1048,15 @@ function RoutineMark({ agent, hostId }: { agent: AgentId | null; hostId: string 
 }
 
 function RoutineFields({
+  isNew,
   hostId,
   projectHost,
   prompt,
+  savedPrompt,
+  initialEditingPrompt = false,
   onPrompt,
   onPromptBlur,
+  onPromptRevert,
   promptField,
   projectPath,
   noProject,
@@ -865,6 +1072,9 @@ function RoutineFields({
   onKept,
   scope,
   onScope,
+  readRoots,
+  onReadRoots,
+  onReadRootsError,
   permissionMode,
   onPermissionMode,
   allowSubsessions,
@@ -877,13 +1087,18 @@ function RoutineFields({
   onSchedule,
   onScheduleProblem,
 }: {
+  /** Whether the form belongs to New routine (prompt starts in edit mode). */
+  isNew: boolean
   /** The host the routine is on, whose agents it runs, null being this computer. */
   hostId: string | null
   /** The host whose projects the menu lists; undefined lists every host's. */
   projectHost: string | null | undefined
   prompt: string
+  savedPrompt?: string
+  initialEditingPrompt?: boolean
   onPrompt: (prompt: string) => void
   onPromptBlur?: () => void
+  onPromptRevert?: (previousValue: string) => void
   promptField?: RefObject<HTMLTextAreaElement | null>
   projectPath: string | null
   /** Whether the project row says No project now. */
@@ -900,6 +1115,9 @@ function RoutineFields({
   onKept: (kept: KeptRunSessions) => void
   scope: PermissionScope
   onScope: (scope: PermissionScope) => void
+  readRoots: readonly string[]
+  onReadRoots: (roots: string[]) => void
+  onReadRootsError: (message: string | null) => void
   permissionMode: WorkflowPermissionMode | null
   onPermissionMode: (mode: WorkflowPermissionMode | null) => void
   allowSubsessions: boolean
@@ -940,20 +1158,16 @@ function RoutineFields({
     <div className="k-routine__form">
       <Head title={t('routine.task')} />
       <div className="ui-sg-card">
-        <label className="k-prompt">
-          <span className="ui-sg-label">
-            <b>{t('routine.prompt')}</b>
-            <small>{t('routine.promptDescription')}</small>
-          </span>
-          <textarea
-            ref={promptField}
-            className="ui-sg-textarea"
-            value={prompt}
-            placeholder={t('routine.promptPlaceholder')}
-            onChange={(event) => onPrompt(event.target.value)}
-            onBlur={onPromptBlur}
-          />
-        </label>
+        <PromptField
+          isNew={isNew}
+          value={prompt}
+          {...(savedPrompt !== undefined ? { savedValue: savedPrompt } : {})}
+          initialEditing={initialEditingPrompt}
+          {...(promptField !== undefined ? { textareaRef: promptField } : {})}
+          onChange={onPrompt}
+          {...(onPromptBlur !== undefined ? { onCommit: onPromptBlur } : {})}
+          {...(onPromptRevert !== undefined ? { onRevert: onPromptRevert } : {})}
+        />
         <Row title={t('routine.project')} note={t('routine.projectDescription')}>
           <span className="k-frame">
             <ProjectMenu
@@ -1009,6 +1223,10 @@ function RoutineFields({
         scope={scope}
         agentId={agentId}
         onChange={onScope}
+        readRoots={readRoots}
+        onReadRoots={onReadRoots}
+        onReadRootsError={onReadRootsError}
+        hostId={hostId}
         permissionMode={permissionMode}
         onPermissionMode={onPermissionMode}
         allowSubsessions={allowSubsessions}
@@ -1040,7 +1258,7 @@ function RoutineFields({
 
 /** The page's Back: to the Routines list. */
 function leaveRoutine(): void {
-  backTo({ kind: 'routines' }, openRoutines)
+  backTo({ kind: 'routines' }, () => openRoutines({ toList: true, restoreScroll: true }))
 }
 
 /** Esc leaves the page for the Routines list, as the back link does. */

@@ -7,10 +7,11 @@ import { ALREADY_ANSWERED, type HostEvent } from '@shared/agent-host'
 import { attentionTarget, attentionText } from '@shared/attention'
 import type { HostAttention } from '@shared/remote/host-admin'
 import type { IslandState } from '@shared/island'
+import { shownPercent, type LimitView } from '@shared/plan-limits'
 import { limitReaders } from '@shared/session-groups'
 import { harnessOf, type AgentId } from '@shared/thread'
 import type { UpdateStatus } from '@shared/updates'
-import { t } from '../i18n'
+import { islandT, t } from '../i18n'
 import {
   errorLog,
   errorText,
@@ -23,7 +24,7 @@ import {
   ISLAND_PROTOCOL,
   islandLine,
   LineReader,
-  parseIslandLine,
+  parseIslandLineResult,
   type AnswerResult,
   type ColorMode,
   type IslandHost,
@@ -35,6 +36,7 @@ import {
 } from './protocol'
 import type { NoticeAction } from './notices'
 import { buildView, diffView, type BuiltView, type HostState } from './view'
+import { limitPhrase } from './windows'
 
 /** Changes this close together go as one message. */
 export const COALESCE_MS = 50
@@ -106,6 +108,8 @@ export interface IslandBridgeDeps {
   open(target: IslandTarget | null): void
   /** Kettu's update now, for its notice. */
   updateStatus(): UpdateStatus | null
+  /** Plan limit percentage display mode; defaults to `'used'` when omitted. */
+  limitView?: () => LimitView
   /** A notice was clicked: restart into the update, or open the page it is about. */
   noticeAction(action: NoticeAction): void
   status(state: IslandState): void
@@ -114,7 +118,8 @@ export interface IslandBridgeDeps {
 }
 
 export type IslandTarget =
-  | { kind: 'session'; hostKey: string; sessionId: string }
+  | { kind: 'session'; hostKey: string; sessionId: string; entryId?: string }
+  | { kind: 'overview-request'; hostKey: string; sessionId: string; entryId: string }
   | { kind: 'task'; hostKey: string; taskId: string }
   | { kind: 'new-session' }
 
@@ -179,12 +184,14 @@ export class IslandBridge {
   private local: IslandConnection | null = null
   private locale: string
   private colorMode: ColorMode
+  private limitView: LimitView
   /** The other hosts this computer knows, by id, with their names. */
   private known = new Map<string, string>()
 
   constructor(private readonly deps: IslandBridgeDeps) {
     this.locale = deps.locale()
     this.colorMode = deps.colorMode()
+    this.limitView = deps.limitView?.() ?? 'used'
   }
 
   private now(): number {
@@ -224,16 +231,21 @@ export class IslandBridge {
     this.apply()
   }
 
-  /** The settings changed: the switch, the language or the color mode. */
+  /** The settings changed: the switch, the language, the limit view, or the color mode. */
   settingsChanged(): void {
     this.apply()
     const locale = this.deps.locale()
+    const limitView = this.deps.limitView?.() ?? 'used'
+    const limitViewChanged = limitView !== this.limitView
+    this.limitView = limitView
     if (locale !== this.locale) {
       this.locale = locale
       if (this.phase === 'running') {
         this.send({ type: 'strings', locale, strings: this.deps.strings() })
         this.sendView()
       }
+    } else if (limitViewChanged) {
+      this.changed()
     }
     this.appearanceChanged()
   }
@@ -336,21 +348,50 @@ export class IslandBridge {
         : sessionId
           ? { kind: 'open', target: { kind: 'session', hostKey, sessionId } }
           : { kind: 'notice', action: 'usage' }
+      const percent =
+        typeof message.usedPercent === 'number' && Number.isFinite(message.usedPercent)
+          ? shownPercent(
+              Math.min(100, Math.max(0, Math.round(message.usedPercent))),
+              this.limitView,
+            )
+          : null
+      const popTitle = this.limitPopTitle(message, hostKey, title, percent)
       this.send({
         type: 'pop',
         row,
         kind: LIMIT_POP[message.level],
-        title,
+        title: popTitle,
         body,
         mark: row ? null : this.markOf(hostKey, message.agentId),
-        percent: message.usedPercent,
+        percent,
         action: action ? this.popAction(action) : null,
       })
       return
     }
     if ('taskId' in message) return
-    const row = message.kind === 'routine-paused' ? null : this.rowKeyOf(hostKey, message.sessionId)
-    this.send({ type: 'pop', row, kind: message.kind, title, body })
+    let row = message.kind === 'routine-paused' ? null : this.rowKeyOf(hostKey, message.sessionId)
+    // session.summary 往往先于 attention 几毫秒进入 50ms 合批队列：若此时尚未刷出该行，立即同步 flush 再查一次，避免弹窗丢失 row。
+    if (row === null && message.kind !== 'routine-paused' && this.flushTimer !== null) {
+      clearTimeout(this.flushTimer)
+      this.flushTimer = null
+      this.flush()
+      row = this.rowKeyOf(hostKey, message.sessionId)
+    }
+    const fallbackAction =
+      row === null && message.kind !== 'routine-paused'
+        ? this.popAction({
+            kind: 'open',
+            target: { kind: 'session', hostKey, sessionId: message.sessionId },
+          })
+        : null
+    this.send({
+      type: 'pop',
+      row,
+      kind: message.kind,
+      title,
+      body,
+      ...(fallbackAction ? { action: fallbackAction } : {}),
+    })
   }
 
   /** Kettu's update changed: its notice follows. */
@@ -402,6 +443,29 @@ export class IslandBridge {
     const waiters = this.stopWaiters
     this.stopWaiters = []
     for (const resolve of waiters) resolve()
+  }
+
+  /** Formats a near-limit pop title using this device's limit view when the window is known. */
+  private limitPopTitle(
+    message: Extract<HostAttention, { kind: 'plan-limit' }>,
+    hostKey: string,
+    fallbackTitle: string,
+    percent: number | null,
+  ): string {
+    if (message.level !== 'near' || percent === null) return fallbackTitle
+    const limits = this.hosts.get(hostKey)?.feed.agents.get(message.agentId)?.limits
+    if (!limits?.length) return fallbackTitle
+    let matched: (typeof limits)[number] | null = null
+    for (const limit of limits) {
+      if (!message.key.endsWith(`:${limit.window}`)) continue
+      if (!matched || limit.window.length > matched.window.length) matched = limit
+    }
+    if (!matched) return fallbackTitle
+    const formatted = islandT(
+      this.limitView === 'left' ? 'pop.limitNearLeft' : 'pop.limitNearUsed',
+      { limit: limitPhrase(matched), percent },
+    )
+    return attentionText({ ...message, title: formatted }).title
   }
 
   /** An agent's mark on a host, with its color when it is an added agent. */
@@ -581,13 +645,22 @@ export class IslandBridge {
 
   private receive(helper: HelperProcess, line: string): void {
     if (this.helper !== helper) return
-    const message = parseIslandLine(line)
-    if (!message) {
-      this.badLine(helper, 'not a message main takes')
+    const parsed = parseIslandLineResult(line)
+    if (!parsed.ok) {
+      if (this.phase === 'running' && parsed.answerId) {
+        // Release the helper's pending lock when a malformed/oversized answer is rejected.
+        this.send({
+          type: 'answered',
+          id: parsed.answerId,
+          result: 'failed',
+          message: t('island.notWaiting'),
+        })
+      }
+      this.badLine(helper, parsed.reason)
       return
     }
     this.badLines = 0
-    this.handle(message)
+    this.handle(parsed.message)
   }
 
   private handle(message: IslandToMain): void {
@@ -678,7 +751,19 @@ export class IslandBridge {
     this.deps.open(
       owner.taskId !== undefined
         ? { kind: 'task', hostKey: owner.hostKey, taskId: owner.taskId }
-        : { kind: 'session', hostKey: owner.hostKey, sessionId: owner.sessionId },
+        : owner.decisionEntryId !== undefined
+          ? {
+              kind: 'overview-request',
+              hostKey: owner.hostKey,
+              sessionId: owner.sessionId,
+              entryId: owner.decisionEntryId,
+            }
+          : {
+              kind: 'session',
+              hostKey: owner.hostKey,
+              sessionId: owner.sessionId,
+              ...(owner.entryId !== undefined ? { entryId: owner.entryId } : {}),
+            },
     )
   }
 
@@ -705,15 +790,18 @@ export class IslandBridge {
     const sent = this.sent.requests.get(requestKey)
     const call = sent?.answers.get(optionId)
     if (!sent || !call) {
-      this.deps.log.warn('The island answered a request or option it was not sent')
+      this.deps.log.warn(
+        !sent
+          ? `The island answered a request it was not sent (key length ${requestKey.length})`
+          : `The island answered an option it was not sent (option "${optionId.slice(0, 32)}")`,
+      )
       reply({ result: 'failed', message: t('island.notWaiting') })
       return
     }
     const host = this.hosts.get(sent.hostKey)
-    const entryId = requestKey.slice(requestKey.lastIndexOf('#') + 1)
     const waiting = host?.feed.requests
       .get(sent.sessionId)
-      ?.requests.some((request) => request.entryId === entryId)
+      ?.requests.some((request) => request.entryId === sent.entryId)
     if (!host || !waiting) {
       reply({ result: 'elsewhere' })
       return
@@ -732,6 +820,7 @@ export class IslandBridge {
         host.feed.reread(sent.sessionId)
         reply({ result: 'elsewhere' })
       } else {
+        this.deps.log.warn(`Could not answer the island request: ${errorLog(error)}`)
         reply({ result: 'failed', message: errorText(error) })
       }
     } finally {
@@ -821,6 +910,7 @@ export class IslandBridge {
       options: feed.options,
       requests: feed.requests,
       tasks: feed.tasks,
+      botNames: feed.botNames,
     }))
   }
 
@@ -835,7 +925,7 @@ export class IslandBridge {
   /** The view now; null when what a host sent could not be read into one. */
   private build(): BuiltView | null {
     try {
-      return buildView(this.hostStates(), this.now(), this.deps.updateStatus())
+      return buildView(this.hostStates(), this.now(), this.deps.updateStatus(), this.limitView)
     } catch (error) {
       this.deps.log.error(`Could not build the island's view: ${errorText(error)}`)
       return null

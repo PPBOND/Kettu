@@ -339,20 +339,101 @@ describe('unified cross-host session dispatch (end-to-end two hosts)', () => {
       )
     })
 
+    // Host A 消费完远端后台启动的会话结果后，通过 mark_session_read 跨机清除 Host B 上的未读提醒并验证幂等。
+    const listBeforeMark = await portB.request('sessions.list', {})
+    expect(listBeforeMark.find((s) => s.id === startedData.id)?.attention).toBe('unread')
+    const markedB = await callSessionMcpTool(
+      hostA,
+      originA.id,
+      hostA.project,
+      'mark_session_read',
+      {
+        host: REMOTE_HOST_ID,
+        id: startedData.id,
+      },
+    )
+    expect(markedB.isError).toBeUndefined()
+    expect(markedB.structuredContent).toEqual({
+      id: startedData.id,
+      cleared: true,
+      attention: 'none',
+      when: 'now',
+    })
+    const listAfterMark = await portB.request('sessions.list', {})
+    expect(listAfterMark.find((s) => s.id === startedData.id)?.attention).toBe('none')
+
+    const markedBAgain = await callSessionMcpTool(
+      hostA,
+      originA.id,
+      hostA.project,
+      'mark_session_read',
+      { host: REMOTE_HOST_ID, id: startedData.id },
+    )
+    expect(markedBAgain.isError).toBeUndefined()
+    expect(markedBAgain.structuredContent).toEqual({
+      id: startedData.id,
+      cleared: false,
+      attention: 'none',
+      when: 'now',
+    })
+
     const stoppedB = await callSessionMcpTool(hostA, originA.id, hostA.project, 'stop_session', {
       host: REMOTE_HOST_ID,
       id: existingB.id,
     })
     expect(stoppedB.isError).toBeUndefined()
 
-    const archivedB = await callSessionMcpTool(
+    // 默认关闭自动归档顶层用户会话时，跨机 archive_session 必须拒绝归档 Host B 上已有的顶层用户会话 (#4923)。
+    const blockedExistingB = await callSessionMcpTool(
       hostA,
       originA.id,
       hostA.project,
       'archive_session',
       { host: REMOTE_HOST_ID, id: existingB.id },
     )
+    expect(blockedExistingB.isError).toBe(true)
+    const listAfterBlockedArchive = await portB.request('sessions.list', {})
+    expect(listAfterBlockedArchive.find((s) => s.id === existingB.id)?.archivedAt).toBeNull()
+
+    // 跨机归档并取消归档由 Host A 发起的远端派生子会话并验证幂等 (#4647 / #4923)。
+    const archivedB = await callSessionMcpTool(
+      hostA,
+      originA.id,
+      hostA.project,
+      'archive_session',
+      { host: REMOTE_HOST_ID, id: startedData.id },
+    )
     expect(archivedB.isError).toBeUndefined()
+    const listAfterArchive = await portB.request('sessions.list', {})
+    expect(listAfterArchive.find((s) => s.id === startedData.id)?.archivedAt).not.toBeNull()
+
+    const unarchivedB = await callSessionMcpTool(
+      hostA,
+      originA.id,
+      hostA.project,
+      'unarchive_session',
+      { host: REMOTE_HOST_ID, id: startedData.id },
+    )
+    expect(unarchivedB.isError).toBeUndefined()
+    expect(unarchivedB.structuredContent).toEqual({
+      id: startedData.id,
+      unarchived: true,
+    })
+    const listAfterUnarchive = await portB.request('sessions.list', {})
+    expect(listAfterUnarchive.find((s) => s.id === startedData.id)?.archivedAt).toBeNull()
+
+    const unarchivedBAgain = await callSessionMcpTool(
+      hostA,
+      originA.id,
+      hostA.project,
+      'unarchive_session',
+      { host: REMOTE_HOST_ID, id: startedData.id },
+    )
+    expect(unarchivedBAgain.isError).toBeUndefined()
+    expect(unarchivedBAgain.structuredContent).toEqual({
+      id: startedData.id,
+      unarchived: false,
+    })
   })
 
   it('handles sessions.dispatchRemote (#2581) on the host with Full access and reconciles missed reports on reconnect', async () => {

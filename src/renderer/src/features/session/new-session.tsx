@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
+  Archive02Icon,
+  ArrowTurnBackwardIcon,
   GitBranchIcon,
   GitCommitIcon,
   PlayIcon,
@@ -11,18 +13,40 @@ import { useShallow } from 'zustand/react/shallow'
 import { StarLine } from '@renderer/features/github-star/star-prompts'
 import type { KettuRole, Project, SessionSummary, StartNotice } from '@shared/agent-host'
 import {
-  effectiveModeOf,
+  resolveProviderRoute,
+  routeUpstreamProtocol,
+  supportsModelProviders,
+} from '@shared/agent-providers'
+import {
+  captureTaskPermissionFromConfig,
+  CODEX_COLLABORATION_OPTION_ID,
   explicitTaskPermission,
+  modeOptionIdFor,
   resolveInheritedParentMode,
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
-import type { AgentId, SlashCommand, UserContent } from '@shared/thread'
-import { usableWorkflow, type Workflow, type WireWorkflowEntry } from '@shared/workflow'
+import { harnessOf } from '@shared/agents'
+import type { AgentId, SessionProviderView, SlashCommand, UserContent } from '@shared/thread'
+import {
+  type StepPick,
+  usableWorkflow,
+  type Workflow,
+  type WireWorkflowEntry,
+} from '@shared/workflow'
+import {
+  isWorktreeEligible,
+  normalizeProjectNewSessionWorkspace,
+  resolveDesiredNewSessionWorkspace,
+  resolveNewSessionWorkspace,
+  shouldRememberWorkspaceChoice,
+  type WorkspaceWhere,
+} from '@shared/worktree-workspace'
 import { limitsForModel } from '@shared/plan-limits'
 import { startNewSession } from '@renderer/app/actions'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
 import { Button } from '@renderer/components/ui/button'
+import { showToast, toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { FIX_URLS, reasonLabel } from '@renderer/features/agents/harness-problem'
 import { FixButton } from '@renderer/features/agents/fix-button'
@@ -34,23 +58,29 @@ import { isSelect, onCycleKeys } from '@renderer/features/session/composer/optio
 import { Glyph } from '@renderer/features/shell/glyph'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
-import { ModelMenu, ModelMenuLoading } from '@renderer/features/session/composer/model-menu'
+import {
+  AgentModelPicker,
+  ModelMenuLoading,
+  type ProviderModelSelection,
+  type UnifiedModelPick,
+} from '@renderer/features/agents/agent-model-picker'
 import { SendButton } from '@renderer/features/session/composer/send-button'
 import { dialStops, type SelectOption } from '@renderer/features/session/composer/levels'
 import { tightestLimit } from '@shared/session-groups'
 import { useHostLabel } from '@renderer/features/sidebar/host-label'
-import { ClosePaneButton, HeaderTools } from '@renderer/features/shell/header-tools'
+import { HeaderTools } from '@renderer/features/shell/header-tools'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { usePane } from '@renderer/features/split/pane-context'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { basename, limitPhrase, longAgo, resetTime } from '@renderer/lib/format'
-import { errorMessage, hostAt } from '@renderer/lib/host'
+import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { newestLimits } from '@renderer/lib/plan-readings'
 import { isMod } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { useAccountStore } from '@renderer/stores/account'
+import { draftAttachments } from '@renderer/stores/attachments'
 import {
   agentKey,
   optionsLoaded,
@@ -59,6 +89,7 @@ import {
   preparedFor,
   useAgentOptionsStore,
 } from '@renderer/stores/agent-options'
+import { useAgentProviderConfig } from '@renderer/stores/agent-providers'
 import {
   agentName,
   agentsOn,
@@ -66,9 +97,13 @@ import {
   useAgentsStore,
   usePlanReadings,
 } from '@renderer/stores/agents'
-import { loadProjectRepositories, useGitStore } from '@renderer/stores/git'
-import { needsRepositorySummaries, sameRepoPath } from '@renderer/stores/project-repos'
-import { useHostDefaultAgent } from '@renderer/stores/host-scope'
+import { loadProjectRepositories, receiveGitStatus, useGitStore } from '@renderer/stores/git'
+import {
+  isProjectRepository,
+  needsRepositorySummaries,
+  sameRepoPath,
+} from '@renderer/stores/project-repos'
+import { useHostDefaultAgent, useHostNewSessionWorkspace } from '@renderer/stores/host-scope'
 import { shownHosts, useOtherHosts } from '@renderer/stores/hosts'
 import {
   activeProjects,
@@ -78,15 +113,20 @@ import {
 } from '@renderer/stores/projects'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { useKettuRoles } from '@renderer/stores/kettu-roles'
+import { loadKettuRoles, useKettuRoles } from '@renderer/stores/kettu-roles'
 import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { branchHold, useWorktreeChoice, worktreeRequest } from '@renderer/stores/worktree-choice'
-import { refreshLimits } from '@renderer/stores/usage'
+import {
+  branchHold,
+  chooseWhere,
+  useWorktreeChoice,
+  worktreeRequest,
+} from '@renderer/stores/worktree-choice'
 import {
   chooseNewSessionHost,
   chooseNewSessionProject,
   choosePaneAgent,
+  newSessionNoProjectPanel,
   newSessionPanel,
   openAgentSettings,
   openHarnessSettings,
@@ -101,6 +141,7 @@ import {
   keepHostArtifactAttachments,
 } from './composer/artifact-attachments'
 import { attachmentContent, attachmentsBlock } from './composer/attachments'
+import { formatBrowserAnnotationsPrompt } from './composer/browser-annotations'
 import { mentionResolver, NO_SURFACES, pluginRefs, surfaceRefs } from './composer/chips'
 import { draftMentions } from './composer/plugin-mentions'
 import { mentionSurfacesOf } from './composer/mention-surfaces'
@@ -110,14 +151,25 @@ import {
   readDraft,
   readDraftArtifacts,
   readDraftAttachments,
+  readDraftBrowserAnnotations,
 } from './composer/drafts'
 import { useAddMenu } from './composer/add-menu'
 import { StartStyles, TrayStyles } from './composer/affect-styles'
+import { COMPOSER_EDITOR_SIZE } from './composer/box-height'
 import { PromptBox, type SlashNote } from './composer/prompt-box'
+import { usePromptStash } from './composer/use-prompt-stash'
 import { useBlockedEnter } from './composer/use-blocked-enter'
 import { useSlashCommands } from './composer/use-slash-commands'
 import { useBoxText, usePromptBox } from './composer/use-prompt-box'
-import { AgentPicker } from './new-session/agent-picker'
+import {
+  buildHostTargetChange,
+  buildProjectTargetChange,
+  predictNextNewSessionTarget,
+  transferNewSessionDraft,
+  type DisplacedTargetDraft,
+  type NewSessionTargetChange,
+  type TransferNewSessionDraftResult,
+} from './new-session/draft-transfer'
 import { HostMenu } from './new-session/host-menu'
 import { ProjectMenu } from './new-session/project-menu'
 import { SourceFolderMenu } from './new-session/source-folder-menu'
@@ -148,6 +200,7 @@ import { resolveHostDefaultAgent } from './new-session/default-agent'
 import {
   agentNeed,
   canStart,
+  menuAgents,
   noAgentCanStart,
   startValues,
   type NoAgentReason,
@@ -162,8 +215,8 @@ import {
   useWorkflowChoice,
 } from './new-session/workflow-choice'
 import { TaskWorktreeNote, TaskWorktreeTag } from './new-session/workflow-menu'
+import { WorkflowComposerCap } from './new-session/workflow-composer-cap'
 import { WorkflowLaunchCard } from './new-session/workflow-launch-card'
-import { WorkflowModelPicker } from './new-session/workflow-model-picker'
 import { ModeSwitch } from './new-session/mode-switch'
 import { runsSteps, startsWithAgent, workflowName } from './new-session/workflow-picks'
 import { WorktreeTrayTag } from './worktree/worktree-tag'
@@ -218,9 +271,10 @@ export function NewSessionView({
   const startPath = parent?.projectPath ?? (noProject ? null : (folder ?? project?.path ?? null))
   const folderMissing =
     !parent && !noProject && !!project && !!startPath && isFolderMissing(project, startPath)
-  // Side panel tools require an existing project folder (or the parent session's folder).
+  // Side panel project tools require an existing project folder (or the parent session's folder).
   const toolsPath = startPath && (parent || !folderMissing) ? startPath : null
   const hostId = startPath === null ? chosenHost : hostOfPath(startPath)
+  const panel = toolsPath ? newSessionPanel(toolsPath) : newSessionNoProjectPanel(hostId)
   const installed = useAgentsStore((s) => {
     // This computer's agents are read after launch; until then the chosen agent stands.
     if (hostId === null && !s.loaded) return !!chosenId
@@ -234,25 +288,24 @@ export function NewSessionView({
     hostId,
     parentId,
   })
+  const draftHoldsMessage = (key: string) => {
+    const live = draftAttachments(key)
+    return hasMessage(
+      readDraft(key),
+      live.length > 0 ? live : readDraftAttachments(key),
+      readDraftArtifacts(key),
+      readDraftBrowserAnnotations(key),
+    )
+  }
   // From the kept draft, so a draft left on an earlier visit hides Pick up from the start.
   const [holdsMessageState, setHoldsMessageState] = useState<{ key: string; holds: boolean }>(
     () => ({
       key: draftKey,
-      holds: hasMessage(
-        readDraft(draftKey),
-        readDraftAttachments(draftKey),
-        readDraftArtifacts(draftKey),
-      ),
+      holds: draftHoldsMessage(draftKey),
     }),
   )
   const holdsMessage =
-    holdsMessageState.key === draftKey
-      ? holdsMessageState.holds
-      : hasMessage(
-          readDraft(draftKey),
-          readDraftAttachments(draftKey),
-          readDraftArtifacts(draftKey),
-        )
+    holdsMessageState.key === draftKey ? holdsMessageState.holds : draftHoldsMessage(draftKey)
   const handleInput = useCallback(
     (holds: boolean) => setHoldsMessageState({ key: draftKey, holds }),
     [draftKey],
@@ -290,22 +343,17 @@ export function NewSessionView({
           </NoDrag>
         )}
         <span className="flex-1" />
-        {toolsPath ? (
-          <HeaderTools projectPath={toolsPath} panel={newSessionPanel(toolsPath)} />
-        ) : (
-          <NoDrag className="kp-bar-tools">
-            <ClosePaneButton />
-          </NoDrag>
-        )}
+        <HeaderTools projectPath={toolsPath} panel={panel} />
       </TopBar>
       <ColumnScroller className="flex flex-col pb-(--top-bar)">
         <section className="ui-as-start kettu-start" data-phase="start">
           <StartStyles />
           <WelcomeHeading />
           <DraftComposer
-            key={draftKey}
+            key={parent?.id ?? 'root'}
             draftKey={draftKey}
             paneId={paneId}
+            sidePanel={panel}
             agentId={agentId}
             hostId={hostId}
             project={project}
@@ -366,6 +414,7 @@ const NO_COMMANDS: SlashCommand[] = []
 function DraftComposer({
   draftKey,
   paneId,
+  sidePanel,
   agentId,
   hostId,
   project,
@@ -377,6 +426,7 @@ function DraftComposer({
 }: {
   draftKey: string
   paneId: string | null
+  sidePanel: string
   agentId: AgentId | null
   /** The other host the session will be on, null for this computer. */
   hostId: string | null
@@ -390,7 +440,13 @@ function DraftComposer({
 }) {
   const { t } = useTranslation('session')
   const { t: tc } = useTranslation('composer')
-  const [projectError, setProjectError] = useState<string | null>(null)
+  const [projectErrorState, setProjectErrorState] = useState<{
+    key: string
+    message: string | null
+  } | null>(null)
+  const projectError = projectErrorState?.key === draftKey ? projectErrorState.message : null
+  const setProjectError = (message: string | null) =>
+    setProjectErrorState(message ? { key: draftKey, message } : null)
   const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
   const status = useAgentsStore((s) => (agentId ? agentsOn(s, hostId).byId[agentId] : undefined))
   const readings = usePlanReadings()
@@ -405,6 +461,13 @@ function DraftComposer({
     if (!paneId || agentId || parent) return
     if (resolvedDefaultAgent) choosePaneAgent(paneId, resolvedDefaultAgent)
   }, [paneId, agentId, parent, resolvedDefaultAgent])
+  // The agents listed in the unified picker rail (startable plus signed-out/needs-action).
+  const railAgents = useAgentsStore(
+    useShallow((s) => {
+      const { order, byId } = agentsOn(s, hostId)
+      return menuAgents(usableAgents(order, byId), true)
+    }),
+  )
   // The agents that are on, once they are read.
   const onAgents = useAgentsStore(
     useShallow((s) => {
@@ -431,13 +494,14 @@ function DraftComposer({
   const box = usePromptBox({
     draft: draftKey,
     sessionId: null,
+    sidePanel,
     projectPath,
     noProject: inScratch,
     hostId,
     disabled: submitting,
     onActivity: noteActivity,
   })
-  const { attachments, artifacts, editor } = box
+  const { attachments, artifacts, browserAnnotations, editor } = box
   useEffect(() => {
     keepHostArtifactAttachments(draftKey, hostId)
   }, [draftKey, hostId])
@@ -445,7 +509,9 @@ function DraftComposer({
   // Read as values, so typing renders New session only when one of them changes.
   const heldBy = useBoxText(box, (text) => attachmentsBlock(attachments, text)?.message ?? null)
   const held = heldBy === null ? null : attachmentsBlock(attachments, box.source.text)
-  const holdsMessage = useBoxText(box, (text) => hasMessage(text, attachments, artifacts))
+  const holdsMessage = useBoxText(box, (text) =>
+    hasMessage(text, attachments, artifacts, browserAnnotations),
+  )
   // A sub-session works in its parent's worktree, so only a top-level session in a repository
   // with a commit (or a multi-repo project with at least one valid repository) chooses one.
   const workingPath = !parent && !inScratch && project ? (projectPath ?? project.path) : null
@@ -476,7 +542,6 @@ function DraftComposer({
     [workingPath, multiRepoWorktree, selectedWorktreeRepos],
   )
   const worktreeBaseStatus = useWorktreeStatus(worktreeBaseRepo ?? '')
-  const canUseWorktree = !!gitStatus || (multiRepoWorktree && repoCandidates.length > 0)
   const plainProjectRoot =
     multiRepoWorktree &&
     !!project?.repositories?.some((repo) => repo.source === 'root' && !repo.git)
@@ -488,19 +553,6 @@ function DraftComposer({
     }
   }, [shouldLoadProjectRepos, project])
 
-  const whereWorktree = useWorktreeChoice((s) =>
-    workingPath ? s.where[workingPath] === 'worktree' : false,
-  )
-  const noWorktreeRepos =
-    canUseWorktree && multiRepoWorktree && whereWorktree && selectedWorktreeRepos.length === 0
-  const branchHeld = useWorktreeChoice((s) =>
-    canUseWorktree && workingPath && s.where[workingPath] === 'worktree'
-      ? branchHold(s, workingPath)
-      : null,
-  )
-  const templateError = useWorktreeChoice((s) =>
-    workingPath ? (s.templateError[workingPath] ?? null) : null,
-  )
   // A task runs in a project of its own host, never as a sub-session or with No project.
   const taskProject = !parent && !inScratch && project && !folderMissing ? project : null
   const taskPath = taskProject ? (workingPath ?? taskProject.path) : null
@@ -508,10 +560,62 @@ function DraftComposer({
   const workflows = useHostWorkflows(hostId)
   const sessionMode = useWorkflowChoice((s) => (taskPath ? (s.modes[taskPath] ?? 'chat') : 'chat'))
   const storedSelection = useWorkflowChoice((s) => (taskPath ? s.selections[taskPath] : undefined))
-  const modelPolicy = useWorkflowChoice((s) => s.modelPolicy)
+  const modelPolicy = useWorkflowChoice((s) => (s.stepModelMode === 'auto' ? 'auto' : 'manual'))
   const draftStepPins = useWorkflowChoice((s) => (taskPath ? s.stepPins[taskPath] : undefined))
   const aiPrefs = useWorkflowChoice((s) => s.aiPrefs)
   const workflowMode = workflowEnabled && !!taskPath && sessionMode === 'workflow'
+
+  const globalWorkspacePolicy = useHostNewSessionWorkspace(hostId)
+  const projectWorkspaceOverride = normalizeProjectNewSessionWorkspace(project?.worktreeDefault)
+  const manualWhere = useWorktreeChoice((s) =>
+    workingPath ? (s.manual[workingPath] ?? null) : null,
+  )
+  const rememberedWhere = useWorktreeChoice((s) =>
+    workingPath ? (s.remembered[workingPath] ?? null) : null,
+  )
+  const worktreeEligible = isWorktreeEligible({
+    noProject: inScratch,
+    isSubSession: !!parent,
+    workflowMode,
+    workingPath,
+    hasValidGitStatus: !!gitStatus,
+    multiRepoWorktree,
+    repoCandidateCount: repoCandidates.length,
+  })
+  const desiredWhere = resolveDesiredNewSessionWorkspace({
+    manualSelection: manualWhere,
+    projectOverride: projectWorkspaceOverride,
+    globalPolicy: globalWorkspacePolicy,
+    rememberedChoice: rememberedWhere,
+  })
+  const effectiveWhere = resolveNewSessionWorkspace({
+    eligible: worktreeEligible,
+    manualSelection: manualWhere,
+    projectOverride: projectWorkspaceOverride,
+    globalPolicy: globalWorkspacePolicy,
+    rememberedChoice: rememberedWhere,
+  })
+  const whereWorktree = effectiveWhere === 'worktree'
+  const handleChangeWhere = useCallback(
+    (next: WorkspaceWhere) => {
+      if (!workingPath) return
+      chooseWhere(workingPath, next, {
+        remember: shouldRememberWorkspaceChoice({
+          projectOverride: projectWorkspaceOverride,
+          globalPolicy: globalWorkspacePolicy,
+        }),
+      })
+    },
+    [workingPath, projectWorkspaceOverride, globalWorkspacePolicy],
+  )
+  const noWorktreeRepos =
+    worktreeEligible && multiRepoWorktree && whereWorktree && selectedWorktreeRepos.length === 0
+  const branchHeld = useWorktreeChoice((s) =>
+    worktreeEligible && workingPath && whereWorktree ? branchHold(s, workingPath) : null,
+  )
+  const templateError = useWorktreeChoice((s) =>
+    workingPath ? (s.templateError[workingPath] ?? null) : null,
+  )
   const selection = useMemo(
     () => (workflowMode ? resolveWorkflowSelection(storedSelection, workflows.entries) : null),
     [workflowMode, storedSelection, workflows.entries],
@@ -524,15 +628,16 @@ function DraftComposer({
         )
       : undefined
   const marketTarget = selection?.kind === 'market' ? selection : null
-  const aiGenerateMode = selection?.kind === 'ai'
+  // 态①画廊态（selection === null）下若用户直接输入需求发送，平滑走 AI 规划流程图分支。
+  const aiGenerateMode = workflowMode && (selection === null || selection.kind === 'ai')
   const fallbackStepAgent = useMemo(() => {
     const startable = (onAgents ?? []).filter((a) => canStart(a) && runsSteps(a))
     if (agentId && startable.some((a) => a.id === agentId)) return agentId
     return startable[0]?.id ?? agentId
   }, [onAgents, agentId])
   const effectiveWorkflowAgentId = modelPolicy === 'auto' ? fallbackStepAgent : agentId
-  const startingTask = workflowMode && !aiGenerateMode
-  // The first step goes to the chosen/auto step agent, which must support workflow steps.
+  const startingTask = workflowMode && selection !== null && selection.kind !== 'ai'
+  // 首步若为智能体步骤，要求当前所选智能体支持工作流步骤执行。
   const firstOff =
     startingTask &&
     modelPolicy === 'manual' &&
@@ -573,15 +678,76 @@ function DraftComposer({
     [parent, agentId, parentConfig, cachedEntry?.config],
   )
   const config = useStartConfig(agentId, undefined, hostId, inheritedMode)
+  const { providers: hostProviders, config: agentProviderConfig } = useAgentProviderConfig(
+    hostId,
+    agentId,
+  )
+  // 记录用户在当前 (hostId, agentId) 下显式选中的服务商或官方登录；未选时为 undefined。
+  const providerScopeKey = `${hostId ?? ''}:${agentId ?? ''}`
+  const [draftProviderState, setDraftProviderState] = useState<{
+    key: string
+    value: SessionProviderView | null
+  } | null>(null)
+  const draftProvider =
+    draftProviderState?.key === providerScopeKey ? draftProviderState.value : undefined
+  const defaultProviderView = useMemo<SessionProviderView | null>(() => {
+    if (!agentId) return null
+    const harnessId = harnessOf(agentId)
+    if (!supportsModelProviders(harnessId)) return null
+    const def = agentProviderConfig.defaultSelection
+    if (!def || def.kind !== 'provider') return null
+    const binding = agentProviderConfig.bindings.find((b) => b.providerId === def.providerId)
+    const provider = hostProviders.find((p) => p.id === def.providerId)
+    if (!binding || !provider) return null
+    const protocol = routeUpstreamProtocol(resolveProviderRoute(harnessId, provider, binding))
+    if (!protocol) return null
+    const chosenModel =
+      def.model ??
+      binding.mainModel ??
+      provider.models.find((m) => m.enabled)?.id ??
+      provider.models[0]?.id ??
+      ''
+    if (!chosenModel) return null
+    return {
+      providerId: provider.id,
+      protocol,
+      model: chosenModel,
+    }
+  }, [agentId, agentProviderConfig, hostProviders])
+  // 用于界面高亮展示的当前来源；提交给后端时，未手选且无默认第三方服务商须传 undefined 而非 null。
+  const displayProvider = draftProvider !== undefined ? draftProvider : defaultProviderView
+  const providerArg: SessionProviderView | null | undefined =
+    draftProvider !== undefined ? draftProvider : (defaultProviderView ?? undefined)
   // The role chosen for the next session, which a workflow's steps replace with their own.
   const roles = useKettuRoles(hostId)
+  useEffect(() => {
+    void loadKettuRoles(hostId)
+  }, [hostId])
   const roleRef = useRoleChoice((s) => s.ref)
   const role = workflowMode ? null : (roles.find((r) => r.ref === roleRef) ?? null)
   const roleAgents = useMemo(() => (onAgents ?? []).filter(canStart), [onAgents])
   useEffect(() => {
     if (role) applyRole(role, agentId, roleAgents, hostId, config)
   }, [role, agentId, roleAgents, hostId, config])
-  const model = config?.find((o) => o.category === 'model' && isSelect(o))
+  const model = config?.find((o): o is SelectOption => o.category === 'model' && isSelect(o))
+  const effort =
+    agentId && !(workflowMode && modelPolicy === 'auto')
+      ? config?.find((o): o is SelectOption => o.category === 'thought_level' && isSelect(o))
+      : undefined
+  const sessionPick = useMemo<StepPick | null>(() => {
+    if (!agentId) return null
+    const modelVal =
+      model?.pending?.value ??
+      (typeof model?.value === 'string' && model.value ? model.value : null)
+    const effortVal =
+      effort?.pending?.value ??
+      (typeof effort?.value === 'string' && effort.value ? effort.value : null)
+    return {
+      agentId,
+      model: modelVal ? String(modelVal) : null,
+      effort: effortVal ? String(effortVal) : null,
+    }
+  }, [agentId, model, effort])
   // A used-up window of another model does not hold the picked one back.
   const tightest = limits ? tightestLimit(limitsForModel(limits, model), now) : null
   const reached = tightest?.state === 'reached' ? tightest : null
@@ -617,10 +783,24 @@ function DraftComposer({
   const commands = task ? NO_COMMANDS : slashCommands
   const commandsNote: SlashNote | null =
     !agentId || signIn || task ? null : !ready ? 'chooseProject' : opening ? 'loading' : null
+  const stash = usePromptStash({ box, hostId, disabled: submitting })
+  const displacedRef = useRef<DisplacedTargetDraft | null>(null)
+  const restoreStashedRef = useRef(stash.restoreEntry)
+  useEffect(() => {
+    restoreStashedRef.current = stash.restoreEntry
+  }, [stash.restoreEntry])
+  useEffect(
+    () => () => {
+      displacedRef.current = null
+    },
+    [],
+  )
   const add = useAddMenu({
     box,
     agentName: name ?? tc('attachments.theAgent'),
     commands,
+    onStash: stash.stashCurrent,
+    canStash: stash.canStash,
   })
 
   // The session the first message will use opens while it is written, so the menu shows what the
@@ -647,30 +827,48 @@ function DraftComposer({
 
   useEffect(() => onInput(holdsMessage), [holdsMessage, onInput])
 
-  // With a workflow the message starts a task, using Auto pool selection or the manual agent.
+  // 选中工作流后，按用户当前所选模型（及单步 Pin 覆盖）直接启动任务，关闭前台自动选模型。
   const startTask = async (
     entry: WireWorkflowEntry,
     options: Record<string, string | boolean>,
     permissionMode?: WorkflowPermissionMode | 'inherit',
   ) => {
-    const startAgentId = effectiveWorkflowAgentId
-    if (!startAgentId || !taskPath) return
+    if (!effectiveWorkflowAgentId || !taskPath) return
+    displacedRef.current = null
     const taken = box.take()
     const base = gitStatus ? currentBase(gitStatus) : null
     const pins = draftStepPins && Object.keys(draftStepPins).length > 0 ? draftStepPins : undefined
     const placement = useWorkflowChoice.getState().placement[taskPath]
+    const { maxRounds, maxDurationMinutes, stepModelMode, autoPoolOverride } =
+      useWorkflowChoice.getState()
+    const defaultStepAgent = useSettingsStore.getState().settings.workflow.defaultStepAgent
+    const usesAutoOverride = stepModelMode === 'auto' || autoPoolOverride !== undefined
+    const usesAutoMode = usesAutoOverride || defaultStepAgent?.mode === 'auto'
+    const stepModel = usesAutoOverride
+      ? ({
+          mode: 'auto',
+          ...(autoPoolOverride !== undefined ? { pool: autoPoolOverride } : {}),
+        } as const)
+      : undefined
     try {
       const view = await useTasksStore.getState().start(
         {
           projectPath: taskPath,
           workflowId: entry.id,
-          text: formatAttachedArtifactsPrompt(taken.prompt, taken.artifacts),
-          agentId: startAgentId,
-          autoAgent: modelPolicy === 'auto',
+          text: formatAttachedArtifactsPrompt(
+            formatBrowserAnnotationsPrompt(taken.prompt, taken.browserAnnotations),
+            taken.artifacts,
+          ),
+          agentId: effectiveWorkflowAgentId,
+          autoAgent: usesAutoMode,
           options: modelPolicy === 'auto' ? {} : options,
+          ...(parent ? { from: { sessionId: parent.id } } : {}),
           ...(pins ? { pins } : {}),
           ...(placement ? { placement } : {}),
+          ...(stepModel ? { stepModel } : {}),
           ...(permissionMode ? { permissionMode } : {}),
+          ...(maxRounds !== undefined ? { maxRounds } : {}),
+          ...(maxDurationMinutes !== undefined ? { maxDurationMinutes } : {}),
           ...(base ? { worktree: { base } } : {}),
         },
         hostId,
@@ -711,23 +909,26 @@ function DraftComposer({
             })
           : null
       if (startingTask && (workflow || marketTarget)) {
-        const sourceConfig = preparedList ?? entry?.config
-        // This run's choice, else the default saved on the workflow, else what it inherits.
-        const choice =
-          useWorkflowChoice.getState().permissionMode ?? workflow?.permission ?? 'inherit'
-        const effective =
-          choice === 'inherit' && sourceConfig ? effectiveModeOf(activeAgentId, sourceConfig) : null
-        const level =
-          choice !== 'inherit' ? choice : effective?.planning ? ('ask' as const) : undefined
-        // Inheriting past a saved default says so, or the host would apply that default.
-        const permissionMode = level ?? (workflow?.permission ? ('inherit' as const) : undefined)
+        const sourceConfig = preparedList ?? entry?.config ?? config ?? undefined
+        const settledConfig = sourceConfig
+          ? sourceConfig.map((opt) =>
+              options && opt.id in options ? { ...opt, value: options[opt.id]! } : opt,
+            )
+          : undefined
+        const explicitPermission = useWorkflowChoice.getState().permissionMode
+        const derivedLevel = settledConfig
+          ? (captureTaskPermissionFromConfig(activeAgentId, settledConfig)?.level ?? undefined)
+          : (inheritedWorkflowLevel ?? undefined)
+        const resolvedPermission: WorkflowPermissionMode | 'inherit' | undefined =
+          explicitPermission ?? workflow?.permission ?? (parent ? 'inherit' : derivedLevel)
         const kept = Object.fromEntries(
-          Object.entries(options ?? {}).filter(
-            ([id]) =>
-              level === undefined || sourceConfig?.find((o) => o.id === id)?.category !== 'mode',
-          ),
+          Object.entries(options ?? {}).filter(([id]) => {
+            if (resolvedPermission === undefined) return true
+            if (id === CODEX_COLLABORATION_OPTION_ID) return false
+            return sourceConfig?.find((o) => o.id === id)?.category !== 'mode'
+          }),
         )
-        if (level === undefined && rawMode && !(rawMode.id in kept)) {
+        if (resolvedPermission === undefined && rawMode && !(rawMode.id in kept)) {
           kept[rawMode.id] = rawMode.value
         }
         let targetEntry: WireWorkflowEntry | undefined = workflow
@@ -747,13 +948,14 @@ function DraftComposer({
           }
         }
         if (targetEntry) {
-          await startTask(targetEntry, kept, permissionMode)
+          await startTask(targetEntry, kept, resolvedPermission)
         }
         return
       }
       const preparedId = prepared?.summary?.id ?? null
       const rawText = editor.current?.text() ?? box.source.text
-      const baseText = formatAttachedArtifactsPrompt(rawText, artifacts)
+      const withBrowser = formatBrowserAnnotationsPrompt(rawText, browserAnnotations)
+      const baseText = formatAttachedArtifactsPrompt(withBrowser, artifacts)
       const text = aiGenerateMode
         ? [
             t('newSession.workflow.aiGeneratePromptHeader'),
@@ -766,7 +968,7 @@ function DraftComposer({
             .filter((line) => line !== null)
             .join('\n')
         : baseText
-      const surfaces = projectPath ? mentionSurfacesOf(newSessionPanel(projectPath)) : NO_SURFACES
+      const surfaces = mentionSurfacesOf(sidePanel)
       const content: UserContent[] = [
         ...(text.trim() ? [{ type: 'text' as const, text }] : []),
         ...attachmentContent(attachments),
@@ -778,10 +980,44 @@ function DraftComposer({
           (ref) => ({ type: 'ref' as const, ref: { kind: 'plugin' as const, ...ref } }),
         ),
       ]
-      // A worktree chosen before the project's status is read is still a worktree.
+      let resolvedGitStatus = gitStatus
+      let resolvedEligible = worktreeEligible
+      // Avoid racing an unread git.status when the desired workspace is worktree: probe once so
+      // a valid Git repo still starts in a worktree while non-Git or unborn repos stay local.
+      if (
+        workingPath &&
+        !inScratch &&
+        !parent &&
+        !workflowMode &&
+        !resolvedEligible &&
+        !multiRepoWorktree &&
+        desiredWhere === 'worktree'
+      ) {
+        const knownStatus = useGitStore.getState().status[workingPath]
+        const knownNonGit =
+          project?.repositories !== undefined &&
+          !project.repositories.some((repo) => repo.git && !repo.missing)
+        if (knownStatus === undefined && !knownNonGit) {
+          const live = await host('git.status', { projectPath: workingPath }).catch(() => null)
+          if (live) {
+            receiveGitStatus(live)
+            if (live.repo && live.head.oid) {
+              resolvedGitStatus = live
+              resolvedEligible = true
+            }
+          }
+        }
+      }
+      const sendWhere = resolveNewSessionWorkspace({
+        eligible: resolvedEligible,
+        manualSelection: manualWhere,
+        projectOverride: projectWorkspaceOverride,
+        globalPolicy: globalWorkspacePolicy,
+        rememberedChoice: rememberedWhere,
+      })
       const resolvedBaseStatus =
         worktreeBaseRepo && sameRepoPath(worktreeBaseRepo, workingPath)
-          ? (gitStatus ?? worktreeBaseStatus)
+          ? (resolvedGitStatus ?? worktreeBaseStatus)
           : worktreeBaseStatus
       const defaultWorktreeBase = multiRepoWorktree
         ? resolveWorktreeBaseInfo({
@@ -789,18 +1025,20 @@ function DraftComposer({
             status: resolvedBaseStatus,
             candidates: repoCandidates,
           }).current
-        : gitStatus
-          ? currentBase(gitStatus)
+        : resolvedGitStatus
+          ? currentBase(resolvedGitStatus)
           : null
       const worktree =
-        workingPath && !inScratch
+        workingPath && !inScratch && sendWhere === 'worktree'
           ? worktreeRequest(
               workingPath,
+              sendWhere,
               defaultWorktreeBase,
               multiRepoWorktree ? selectedWorktreeRepos : undefined,
               worktreeBaseRepo,
             )
           : null
+      displacedRef.current = null
       void startNewSession(
         activeAgentId,
         projectPath,
@@ -812,6 +1050,7 @@ function DraftComposer({
         hostId,
         paneId,
         { draft: draftKey, text: baseText },
+        providerArg,
       )
     } finally {
       sending.current = false
@@ -819,7 +1058,7 @@ function DraftComposer({
     }
   }
 
-  const blocked = !(workflowMode ? effectiveWorkflowAgentId : agentId)
+  const blocked = !agentId
     ? t('newSession.chooseAgentFirst')
     : !inScratch && !project
       ? t('newSession.chooseProjectFirst')
@@ -867,23 +1106,107 @@ function DraftComposer({
 
   // The host's most recent project comes with it, as the first project does when none is chosen.
   const projects = useProjectsStore((s) => s.projects)
-  const chooseHost = (next: string | null) => {
-    const first = activeProjects(projects).find((p) => hostOfPath(p.path) === next && !p.missing)
-    chooseNewSessionHost(next, first?.path ?? null)
+  const switchTarget = (change: NewSessionTargetChange, applyTarget: () => void) => {
+    const nextTarget = predictNextNewSessionTarget(change)
+    let result: TransferNewSessionDraftResult | null = null
+    if (nextTarget && nextTarget.draftKey !== draftKey) {
+      result = transferNewSessionDraft({
+        fromDraftKey: draftKey,
+        fromHostId: hostId,
+        toDraftKey: nextTarget.draftKey,
+        toHostId: nextTarget.hostId,
+        liveText: editor.current?.text() ?? box.source.text,
+        displaced: displacedRef.current,
+      })
+      displacedRef.current = result.displaced
+    }
+    applyTarget()
+    if (result) {
+      const {
+        stashedTargetEntryId,
+        stashedTargetPersisted,
+        skippedOtherHostCount,
+        keptInOriginForOtherHost,
+      } = result
+      const skippedLine =
+        skippedOtherHostCount > 0
+          ? tc(
+              keptInOriginForOtherHost ? 'stash.crossHostKeptInOrigin' : 'stash.crossHostSkipped',
+              { count: skippedOtherHostCount },
+            )
+          : undefined
+      if (stashedTargetEntryId) {
+        const entryId = stashedTargetEntryId
+        const toastId = showToast(
+          tc(
+            stashedTargetPersisted
+              ? 'stash.targetDraftStashed'
+              : 'stash.targetDraftStashedMemoryOnly',
+          ),
+          {
+            label: tc('stash.switchToTargetDraft'),
+            icon: ArrowTurnBackwardIcon,
+            onClick: () => {
+              if (displacedRef.current?.stashEntryId === entryId) {
+                displacedRef.current = null
+              }
+              restoreStashedRef.current(entryId)
+            },
+          },
+          skippedLine ? { description: skippedLine, tone: 'warning' } : { icon: Archive02Icon },
+        )
+        if (displacedRef.current?.stashEntryId === entryId) {
+          displacedRef.current = { ...displacedRef.current, toastId }
+        }
+      } else if (skippedLine) {
+        toast(skippedLine, undefined, { tone: 'warning' })
+      }
+    }
     requestAnimationFrame(() => editor.current?.focus())
   }
 
+  const chooseHost = (next: string | null) => {
+    const first = activeProjects(projects).find((p) => hostOfPath(p.path) === next && !p.missing)
+    const nextPath = first?.path ?? null
+    switchTarget(buildHostTargetChange(next, nextPath), () => chooseNewSessionHost(next, nextPath))
+  }
+
+  const chooseProject = (nextPath: string | null, nextHost?: string | null) => {
+    switchTarget(buildProjectTargetChange(nextPath, nextHost), () =>
+      chooseNewSessionProject(nextPath, nextHost),
+    )
+  }
+
+  const inheritedWorkflowLevel: WorkflowPermissionMode | null = (() => {
+    if (parent && parentConfig) {
+      const fromParent = captureTaskPermissionFromConfig(parent.agentId, parentConfig)?.level
+      if (fromParent) return fromParent
+    }
+    if (!agentId) return null
+    if (config) {
+      const fromConfig = captureTaskPermissionFromConfig(agentId, config)?.level
+      if (fromConfig) return fromConfig
+    }
+    if (cachedEntry?.startMode) {
+      const fromStart = explicitTaskPermission({ agentId, mode: cachedEntry.startMode })?.level
+      if (fromStart) return fromStart
+    }
+    const modeId = modeOptionIdFor(agentId) ?? 'mode'
+    const remembered = cachedEntry?.remembered[modeId]
+    if (typeof remembered === 'string' && remembered !== 'plan') {
+      return explicitTaskPermission({ agentId, mode: remembered })?.level ?? null
+    }
+    return null
+  })()
   // New session's picks only change what the session starts with, which the send reads.
   const pick = (optionId: string, value: string | boolean) => {
     if (agentId) setOption(hostId, agentId, optionId, value)
     return Promise.resolve(true)
   }
   const rawMode = config?.find((o): o is SelectOption => o.category === 'mode' && isSelect(o))
-  // A workflow task's permission is chosen once on its launch card, beside its computer and
-  // project, so the tray shows no second mode menu for it.
+  // Workflow launches use the permission field alongside placement, including saved defaults.
   const mode = agentId && !startingTask ? rawMode : undefined
   const modeControl = useModeControl(mode, pick)
-  // Shift+Tab still steps the run's permission there, past Full access as the tray's menu does.
   const cycleWorkflowPermission = () => {
     const chosen = useWorkflowChoice.getState().permissionMode ?? workflow?.permission ?? 'inherit'
     const level =
@@ -896,10 +1219,6 @@ function DraftComposer({
     chooseWorkflowPermissionMode(steps[(steps.indexOf(level) + 1) % steps.length]!)
     return true
   }
-  const effort =
-    agentId && !(workflowMode && modelPolicy === 'auto')
-      ? config?.find((o): o is SelectOption => o.category === 'thought_level' && isSelect(o))
-      : undefined
   // Tracks rapid Alt+E presses before React commits the updated effort option.
   const steppedEffort = useRef<{
     optionId: string
@@ -951,15 +1270,54 @@ function DraftComposer({
     else if (holdsMessage) blockedEnter.enter()
   }
 
-  const hasModelMenu =
-    !!agentId &&
-    !!config?.some(
-      (o) =>
-        o.type === 'boolean' ||
-        o.category === 'model' ||
-        o.category === 'model_config' ||
-        o.category === 'thought_level',
-    )
+  const handlePickModel = ({
+    agentId: nextAgentId,
+    modelValue,
+    modelOptionId,
+    pendingOptions,
+  }: UnifiedModelPick): void => {
+    for (const [optId, optVal] of Object.entries(pendingOptions)) {
+      setOption(hostId, nextAgentId, optId, optVal)
+    }
+    if (modelOptionId && modelValue !== null) {
+      setOption(hostId, nextAgentId, modelOptionId, modelValue)
+    }
+    if (nextAgentId !== agentId) {
+      choose(nextAgentId)
+    }
+  }
+
+  const handleSelectProvider = (
+    targetAgentId: AgentId,
+    selection: ProviderModelSelection,
+    pendingOptions: Record<string, string | boolean>,
+  ): void => {
+    for (const [optId, optVal] of Object.entries(pendingOptions)) {
+      setOption(hostId, targetAgentId, optId, optVal)
+    }
+    const targetKey = `${hostId ?? ''}:${targetAgentId}`
+    if (selection.provider && selection.protocol) {
+      setDraftProviderState({
+        key: targetKey,
+        value: {
+          providerId: selection.provider.id,
+          protocol: selection.protocol,
+          model: selection.modelId,
+        },
+      })
+      if (targetAgentId !== agentId) choose(targetAgentId)
+      return
+    }
+    setDraftProviderState({ key: targetKey, value: null })
+    const targetModelOptId =
+      targetAgentId === agentId
+        ? model?.id
+        : optionsOn(useAgentOptionsStore.getState(), hostId)[targetAgentId]?.config.find(
+            (o) => o.category === 'model',
+          )?.id
+    if (targetModelOptId) setOption(hostId, targetAgentId, targetModelOptId, selection.modelId)
+    if (targetAgentId !== agentId) choose(targetAgentId)
+  }
 
   return (
     <>
@@ -971,6 +1329,16 @@ function DraftComposer({
         data-variant="new"
       >
         <ChatComposer
+          top={
+            workflowMode && taskPath && selection ? (
+              <WorkflowComposerCap
+                hostId={hostId}
+                projectPath={taskPath}
+                selection={selection}
+                onSelectChange={() => requestAnimationFrame(() => editor.current?.focus())}
+              />
+            ) : undefined
+          }
           field={
             <PromptBox
               box={box}
@@ -988,19 +1356,17 @@ function DraftComposer({
                       { limit: limitPhrase(reached), time: resetTime(reached.resetsAt) },
                     )
                   : workflowMode
-                    ? aiGenerateMode
-                      ? t('newSession.workflow.aiPromptPlaceholder')
-                      : t('newSession.workflow.promptPlaceholder', {
-                          name: marketTarget?.name ?? (workflow ? workflowName(workflow) : ''),
-                        })
+                    ? selection === null
+                      ? t('newSession.workflow.galleryPromptPlaceholder')
+                      : aiGenerateMode
+                        ? t('newSession.workflow.aiPromptPlaceholder')
+                        : t('newSession.workflow.promptPlaceholder', {
+                            name: marketTarget?.name ?? (workflow ? workflowName(workflow) : ''),
+                          })
                     : t('newSession.describeTask')
               }
               label={name ? t('newSession.messageAgent', { agent: name }) : t('newSession.message')}
-              size={{
-                minHeight: 'calc(2 * var(--prose-size) + 14px)',
-                padding: '0',
-                lineHeight: 'calc(var(--prose-size) + 7px)',
-              }}
+              size={COMPOSER_EDITOR_SIZE}
               onKeyDown={onKeyDown}
             />
           }
@@ -1012,27 +1378,32 @@ function DraftComposer({
           {...modeControl}
           models={[]}
           modelSlot={
-            (workflowMode && modelPolicy === 'auto') || !hasModelMenu || !agentId ? (
-              !(workflowMode && modelPolicy === 'auto') &&
-              config === null &&
-              readingOptions && <ModelMenuLoading />
+            railAgents.length === 0 ? (
+              (!agentsRead || (config === null && readingOptions)) && <ModelMenuLoading />
             ) : (
-              <ModelMenu
-                agentId={agentId}
+              <AgentModelPicker
+                surface="newSession"
                 hostId={hostId}
-                harness={status?.harnessName ?? name ?? ''}
-                config={config ?? []}
-                onSelect={pick}
+                agentId={agentId}
+                agents={railAgents}
+                config={config}
+                readingCurrent={config === null && readingOptions}
+                roles={workflowMode ? undefined : roles}
+                activeRoleRef={role?.ref ?? null}
+                onChooseRole={chooseRole}
+                activeProvider={displayProvider}
+                hasTurns={false}
+                onChangeOption={pick}
+                onPickModel={handlePickModel}
+                onPickProvider={handleSelectProvider}
                 onOpenChange={(open) => {
-                  if (!open || !status) return
-                  if (status.state === 'ready' && status.capabilities.reports) {
-                    refreshLimits(agentId, hostId).catch((error: unknown) =>
-                      console.warn(`Could not read the plan limits: ${errorMessage(error)}`),
-                    )
-                  }
-                  if (status.state === 'ready') refreshOnMenu(hostId, [agentId])
+                  if (!open) return
+                  void loadKettuRoles(hostId)
+                  refreshOnMenu(
+                    hostId,
+                    railAgents.filter((s) => s.state === 'ready').map((s) => s.id),
+                  )
                 }}
-                source={status?.version ? `${status.harnessName} ${status.version}` : null}
               />
             )
           }
@@ -1046,12 +1417,7 @@ function DraftComposer({
                     disabled={!canSend}
                     aria-busy={submitting || undefined}
                     onClick={() => void send()}
-                    className={cn(
-                      'kettu-workflow-send inline-flex h-7 items-center gap-1.5 rounded-full text-meta font-medium transition-colors',
-                      canSend
-                        ? 'bg-(--control-on-tint) text-(--control-on) hover:bg-[color-mix(in_srgb,var(--control-on)_14%,transparent)]'
-                        : 'bg-subtle text-tertiary opacity-60',
-                    )}
+                    className="kettu-workflow-send inline-flex h-7 items-center gap-1.5 rounded-full"
                   >
                     {submitting ? (
                       <TurnDots phase="working" />
@@ -1116,6 +1482,7 @@ function DraftComposer({
                       project={project}
                       noProject={noProject}
                       onError={setProjectError}
+                      onChoose={chooseProject}
                       chip
                       host={hostId}
                     />
@@ -1123,34 +1490,19 @@ function DraftComposer({
                       <SourceFolderMenu
                         project={project}
                         folder={projectPath}
-                        onChoose={(nextFolder) => {
-                          chooseNewSessionProject(nextFolder)
-                          requestAnimationFrame(() => editor.current?.focus())
-                        }}
+                        onChoose={(nextFolder) => chooseProject(nextFolder)}
                       />
                     )}
                   </>
                 )}
-                {/* Workflow 模式下始终保留统一双栏模型选择器（含自定义模型输入），旁侧附策略胶囊。 */}
-                <AgentPicker
-                  agentId={agentId}
-                  onChoose={choose}
-                  onChooseRole={chooseRole}
-                  hostId={hostId}
-                />
-                {workflowMode && (
-                  <WorkflowModelPicker
-                    hostId={hostId}
-                    agentId={effectiveWorkflowAgentId}
-                    onChooseManual={choose}
-                  />
-                )}
                 {startingTask && gitStatus ? (
                   <TaskWorktreeTag base={currentBase(gitStatus)} />
-                ) : canUseWorktree && workingPath ? (
+                ) : worktreeEligible && workingPath ? (
                   <WorktreeMenu
                     projectPath={workingPath}
                     status={gitStatus}
+                    where={effectiveWhere}
+                    onChangeWhere={handleChangeWhere}
                     ownerProjectPath={project?.path}
                     multiRepo={multiRepoWorktree}
                     plainRoot={plainProjectRoot}
@@ -1178,10 +1530,11 @@ function DraftComposer({
         />
       </div>
       {workflowMode && taskPath && (
-        <div className="w-full max-w-[var(--composer-width,46rem)]">
+        <div className="w-full">
           <WorkflowLaunchCard
             hostId={hostId}
             projectPath={taskPath}
+            sessionPick={sessionPick}
             firstAgentId={effectiveWorkflowAgentId}
             inheritFrom={modelPolicy === 'manual' && agentId && config ? { agentId, config } : null}
             onSelectChange={() => requestAnimationFrame(() => editor.current?.focus())}
@@ -1215,12 +1568,12 @@ function DraftComposer({
         {startingTask && gitStatus ? (
           <TaskWorktreeNote base={currentBase(gitStatus)} />
         ) : (
-          !workflowMode &&
-          canUseWorktree &&
+          worktreeEligible &&
           workingPath && (
             <WorktreeNote
               projectPath={workingPath}
               status={gitStatus}
+              where={effectiveWhere}
               multiRepo={multiRepoWorktree}
               selectedRepoCount={selectedWorktreeRepos.length}
             />
@@ -1416,7 +1769,12 @@ function ParentProject({ project, scratch }: { project: Project | null; scratch:
         {scratch ? (
           <Glyph icon={NO_PROJECT_ICON} size={14} />
         ) : (
-          <ProjectMark icon={project?.icon} open />
+          <ProjectMark
+            icon={project?.icon}
+            open
+            repo={isProjectRepository(project)}
+            folderSize={17}
+          />
         )}
         <span className="kettu-tray-link__text">
           {scratch ? t('newSession.noProject') : project?.name}

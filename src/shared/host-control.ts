@@ -17,6 +17,8 @@ import type {
   SessionBrowserTab,
 } from './browser'
 import type { ComputerApp, ComputerFrame, ComputerHold } from './computer-use'
+import type { FileAccessCopiedFile, FileAccessMode, FileAccessStatus } from './file-access'
+import type { ExternalMcpStatus } from './external-mcp'
 import type { ControlOutcome } from './control'
 import type { SshAuditRecord, SshSecretsPush, SshVaultSnapshot } from './ssh-vault'
 import type { Locale } from './locale'
@@ -26,6 +28,7 @@ import type { NotificationSoundScenario } from './notification-sounds'
 import type { Platform } from './platform'
 import type { PlanLimitNoticeLevel } from './plan-limits'
 import type { PortError } from './port-rpc'
+import type { ProtocolBridgeFailureCode } from './protocol-bridge'
 import type { DeviceActivity, PairedVia } from './remote/activity'
 import type { DeviceProjectAccess, NewDevice, PairedDevice, PortDevice } from './remote/device'
 import type {
@@ -45,6 +48,21 @@ import type {
   SshManageAction,
   SshManageResult,
 } from './remote/hosts'
+import type { ConfigSyncDomain, SyncKeyHandoffEnvelope } from './config-sync'
+import type {
+  HostSyncApplyRequest,
+  HostSyncApplyResult,
+  HostSyncSnapshot,
+} from './config-sync-bridge'
+import type { PluginRemoteAnswer, PluginRemoteCall } from './plugin-remote'
+import type {
+  PluginSyncBackendAnswer,
+  PluginSyncBackendCall,
+  PluginSyncBackendInfo,
+} from './plugin-sync'
+import type { ClientForwardTunnel, RemoteTransferItem } from './remote/transfers'
+import type { ActiveUserForwardTunnel, DiscoveredLoopbackPort } from './remote/user-forwards'
+import type { InboxRecentItem } from './remote/inbox'
 import type { DaemonDelegationMode } from './account-api'
 import type { PairingState } from './remote/pairing'
 import type { DirectAddress, WelcomeDaemonClientInfo } from './remote/protocol'
@@ -54,6 +72,8 @@ import type { RelayConnection, RelayRegionStatus, RelayStatus } from './remote/r
 import type {
   DirectSettings,
   HostSettings,
+  ProxySettings,
+  RemoteInboxSettings,
   SettingsFile,
   SettingsPatch,
   TerminalSettings,
@@ -107,7 +127,12 @@ export interface NodeRuntime {
 export interface BusyTerminal {
   id: string
   projectPath: string
-  title: string // the foreground command
+  /** 前台命令或后台进程摘要。 */
+  title: string
+  /** 进程 PID（当检测到独立后台进程或残留于服务 cgroup 内的脱离进程时提供）。 */
+  pid?: number
+  /** 是否为已脱离前台（如 nohup/setsid/后台作业或关闭标签页后仍留在服务 cgroup 内）的进程。 */
+  background?: boolean
 }
 
 /** What the floating label and the stop shortcut ask of the session holding the computer. */
@@ -143,8 +168,10 @@ export type MainToHost =
       accountId?: string | null
       // Whether the parent process answers `host:resolve-proxy` for OS system proxy lookups.
       canResolveSystemProxy?: boolean
-      // 当前宿主主进程是否自带内置浏览器（桌面应用为 true，无头 daemon 为 false），用于远端桌面端断线后回退本机浏览器
+      // Whether the host runs inside the desktop app (true) rather than the headless daemon.
       hasMainBrowser?: boolean
+      /** True when hosted by the Electron desktop app; false/absent under the headless daemon. */
+      isDesktopApp?: boolean
     }
   // The port travels in the transfer list. `events` names the only events the port takes, as the
   // menu bar panel's takes its agents and routines alone; without it the port takes every event.
@@ -170,6 +197,10 @@ export type MainToHost =
       botChannelSecrets?: Record<string, Record<string, string>>
       // The key that seals the backups of agents' MCP files, once host:mcp-backup-key made one.
       backupKey?: string
+      // 模型服务商 API Key 映射（按服务商 ID 索引），仅驻留 agent-host 内存。
+      providerKeys?: Record<string, string>
+      // 为 true 表示密钥保存在仅本人可读的明文文件中（如 daemon 模式）。
+      providerKeysPlainText?: boolean
     }
   // Host-local Managed SSH Servers metadata and secret pushes (secrets go to agent-host memory only).
   | { type: 'host:ssh-vault'; vault: SshVaultSnapshot }
@@ -177,6 +208,8 @@ export type MainToHost =
   | { type: 'mcp-install-result'; callId: number; error: string | null }
   | { type: 'mcp-backup-key-result'; callId: number; error: string | null }
   | { type: 'host:busy-request'; requestId: number }
+  // Daemon CLI 查询对外开放 Kettu MCP 的实时状态，或轮换本地 HTTP 令牌。
+  | { type: 'host:external-mcp-status-request'; requestId: number; rotateToken?: boolean }
   // User sessions currently interrupted by an immediate update restart; answered by host:update-resume.
   | { type: 'host:update-resume-request'; requestId: number }
   // A problem report's bundle, answered by host:report. The parent adds its own part; the host
@@ -249,8 +282,19 @@ export type MainToHost =
   | { type: 'trash-result'; callId: number; error: string | null }
   // The answer to a host:reveal-path: whether the parent revealed or opened the path.
   | { type: 'reveal-path-result'; callId: number; ok: boolean }
+  // `host:open-browser` 的应答：主进程是否成功在宿主机系统默认浏览器中打开链接。
+  | { type: 'open-browser-result'; callId: number; ok: boolean }
   // The answer to a host:resolve-proxy: PAC proxy string from the OS/Chromium proxy stack, or null.
   | { type: 'proxy-result'; callId: number; proxy: string | null }
+  // How far the download a host:protocol-bridge started has come, 0 to 100.
+  | { type: 'protocol-bridge-progress'; callId: number; percent: number }
+  // The answer to a host:protocol-bridge: the installed binary, or why it could not be installed.
+  | {
+      type: 'protocol-bridge-result'
+      callId: number
+      path: string | null
+      error: { code: ProtocolBridgeFailureCode; message: string } | null
+    }
   // The answer to a host:settings-call.
   | { type: 'settings-result'; callId: number; answer: SettingsCallAnswer }
   // The answer to a host:plugin-secret: null once the key store holds the change, else why not.
@@ -259,6 +303,8 @@ export type MainToHost =
   | { type: 'bot-webhook-secret-result'; callId: number; error: string | null }
   // The answer to a host:bot-channel-secret: null once the key store holds the change, else why not.
   | { type: 'bot-channel-secret-result'; callId: number; error: string | null }
+  // 对 host:provider-key 的应答：成功落盘返回 null，否则返回错误原因。
+  | { type: 'provider-key-result'; callId: number; error: string | null }
   // A browser call now waits for the user to answer a new origin, so its limit grows to that wait.
   | { type: 'host:browser-waiting'; callId: number; waiting: boolean }
   // A page waits for a new origin: the session's thread shows it, waiting for the user.
@@ -291,6 +337,47 @@ export type MainToHost =
   // 通用跨机调度桥的远端主机与会话事件（主进程推送给 AgentHost）。
   | { type: 'host:bridge-event'; event: HostBridgeEvent }
   | { type: 'host:window-pace'; windowId: number; paceMs: number }
+  // Offscreen PNG render result for a `request_decision` HTML or artifact frame preview.
+  | {
+      type: 'decision-render-result'
+      callId: number
+      pngBase64: string | null
+      width?: number
+      height?: number
+    }
+  // 主进程请求读取 agent-host 托管的 5 个配置同步域真实快照，由 host:sync-snapshot 应答。
+  | { type: 'host:sync-snapshot-request'; requestId: number }
+  // 主进程下发 5 个配置同步域的远端增量落盘与内存态刷新请求，由 host:sync-apply 应答。
+  | { type: 'host:sync-apply-request'; requestId: number; request: HostSyncApplyRequest }
+  // 主进程调用 agent-host 执行已启用第三方同步后端插件的 `sync.*` 事件，由 host:sync-backend-result 应答。
+  | { type: 'host:sync-backend-call'; requestId: number; call: PluginSyncBackendCall }
+  // 主进程向 agent-host 返回插件远程数据原语调用结果。
+  | { type: 'plugin-remote-result'; callId: number; answer: PluginRemoteAnswer }
+  // 主进程将来自远端配对主机的同插件 Tier 2 轻量消息派发给 agent-host。
+  | {
+      type: 'host:plugin-remote-message'
+      pluginId: string
+      fromHostId: string
+      channel: string
+      payload: unknown
+    }
+  | { type: 'file-access-probe-result'; callId: number; status: FileAccessStatus }
+  | {
+      type: 'file-access-pick-copy-result'
+      callId: number
+      copied?: FileAccessCopiedFile
+      cancelled?: boolean
+      error?: string
+    }
+  | {
+      type: 'file-access-copy-protected-result'
+      callId: number
+      copiedPath: string | null
+      error?: string
+    }
+  | { type: 'file-access-reopen-result'; callId: number; ok: boolean; error?: string }
+  // Ask agent-host to safely rebuild and compact the derived search index online (threads.db stays read-only).
+  | { type: 'host:storage-rebuild-search-request'; requestId: number }
   | { type: 'host:shutdown' }
 
 /**
@@ -537,6 +624,8 @@ export type HostToMain =
   // Bot work runs on this host, which keeps the computer from idle sleep.
   | { type: 'host:bot-work-working'; working: boolean }
   | { type: 'host:busy'; requestId: number; sessions: BusySession[] }
+  // 回传对外开放 Kettu MCP 的最新实时状态给 daemon CLI。
+  | { type: 'host:external-mcp-status'; requestId: number; status: ExternalMcpStatus }
   | { type: 'host:update-resume'; requestId: number; sessions: UpdateResumeSession[] }
   | { type: 'host:report'; requestId: number; result: ReportBuildResult }
   | { type: 'host:granted'; requestId: number }
@@ -565,6 +654,12 @@ export type HostToMain =
       projectPath: string
       /** A tab of the user's they just allowed the agent. */
       allowTab?: string
+      /** 用户刚刚批准切换的外部浏览器目标 ID。 */
+      allowTarget?: string
+      /** 用户刚刚批准的单次本地文件上传审批令牌。 */
+      allowUpload?: string
+      /** 是否为隔离 Bot 工作会话（强制锁定内置浏览器）。 */
+      isolated?: boolean
     }
   // The last running turn that used the session's page ended: the page is nobody's now.
   | { type: 'host:browser-turn-ended'; sessionId: string }
@@ -593,8 +688,13 @@ export type HostToMain =
   | { type: 'host:trash-call'; callId: number; paths: string[] }
   // Ask main to reveal or open a local path in the system file manager; answered by reveal-path-result.
   | { type: 'host:reveal-path'; callId: number; path: string; isDirectory: boolean }
+  // 请求主进程在宿主机系统默认浏览器中打开受信任的 http(s) 登录链接；由 open-browser-result 应答。
+  | { type: 'host:open-browser'; callId: number; url: string }
   // Ask main or the daemon to resolve the OS system proxy for an http(s) URL; answered by proxy-result.
   | { type: 'host:resolve-proxy'; callId: number; url: string }
+  // Ask main or the daemon for the installed protocol converter, downloading it first when missing;
+  // answered by protocol-bridge-result, after protocol-bridge-progress while it downloads.
+  | { type: 'host:protocol-bridge'; callId: number }
   // Keeps a plugin's secret in the key store, or with a null value clears it; with a null key it
   // clears every secret of the plugin. Answered by plugin-secret-result, after host:market-keys.
   | {
@@ -615,11 +715,18 @@ export type HostToMain =
       connectionId: string
       values: Record<string, string> | null
     }
+  // 保存或清除（null）某个模型服务商的 API Key；写盘并下发 host:market-keys 后以 provider-key-result 应答。
+  | {
+      type: 'host:provider-key'
+      callId: number
+      providerId: string
+      value: string | null
+    }
   // An agent's settings tool reads the settings, or changes them through the same checks as the
   // Settings page, from whoever keeps the file: main or the daemon. Answered by settings-result.
   | { type: 'host:settings-call'; callId: number; call: SettingsCall }
-  // The artifacts service's port, which the browser's pages must never reach; null when it is down.
-  | { type: 'host:service-port'; port: number | null }
+  // The artifacts service's port (and optional external HTTP MCP port), which browser pages must never reach.
+  | { type: 'host:service-port'; port: number | null; externalPort?: number | null }
   // A session's card allowed an app always: main keeps it in the settings, which come back.
   | { type: 'host:computer-app-allow'; app: ComputerApp }
   // The session holding the computer took it, changed app, window or control, acted, or let go.
@@ -632,6 +739,70 @@ export type HostToMain =
   | { type: 'host:plugin-themes' }
   // Append one host-local Managed SSH audit record to ssh-audit.jsonl.
   | { type: 'host:ssh-audit'; record: SshAuditRecord }
+  // Ask main to render an HTML preview or artifact canvas frame to PNG for a decision card.
+  | {
+      type: 'host:decision-render'
+      callId: number
+      target:
+        | { kind: 'html'; html: string; width: number; height: number }
+        | { kind: 'artifact'; artifactId: string; version: number; frame: string }
+    }
+  // agent-host 回传 5 个配置同步域的真实状态快照给主进程。
+  | {
+      type: 'host:sync-snapshot'
+      requestId: number
+      snapshot: HostSyncSnapshot | null
+      error?: string
+    }
+  // agent-host 回传 5 个配置同步域的应用结果与非致命告警给主进程。
+  | {
+      type: 'host:sync-apply'
+      requestId: number
+      result: HostSyncApplyResult | null
+      error?: string
+    }
+  // agent-host 推送当前已启用插件的同步后端列表与权限快照（插件启停/增删或语言变化时触发）。
+  | {
+      type: 'host:plugin-state'
+      syncBackends: PluginSyncBackendInfo[]
+      permissions: Record<string, string[]>
+      titles?: Record<string, string>
+    }
+  // agent-host 回传第三方同步后端插件执行 `sync.*` 事件的校验结果。
+  | { type: 'host:sync-backend-result'; requestId: number; answer: PluginSyncBackendAnswer }
+  // Answer to host:storage-rebuild-search-request after the thread workers finish rebuilding search.db.
+  | { type: 'host:storage-rebuild-search'; requestId: number; ok: boolean; error?: string }
+  // agent-host 向主进程发起插件远程数据原语调用（`remote.*`），由 plugin-remote-result 应答。
+  | { type: 'host:plugin-remote-call'; callId: number; pluginId: string; call: PluginRemoteCall }
+  // 插件被禁用或卸载时，通知主进程关闭该插件在 remote-host 中残留的全部端口隧道。
+  | { type: 'host:plugin-tunnels-close'; pluginId: string }
+  // Ask main to probe macOS Full Disk Access from a fresh child process.
+  | { type: 'host:file-access-probe'; callId: number }
+  // Ask main to open the single-file picker and copy the picked file into session attachment storage.
+  | {
+      type: 'host:file-access-pick-copy'
+      callId: number
+      sessionId: string
+      defaultPath: string
+      destDir: string
+    }
+  // Ask main to copy a protected path-only attachment into session attachment storage before sending.
+  | {
+      type: 'host:file-access-copy-protected'
+      callId: number
+      sourcePath: string
+      destDir: string
+    }
+  // Ask main to relaunch Kettu after recording a pending Full Disk Access continuation.
+  | {
+      type: 'host:file-access-reopen'
+      callId: number
+      sessionId: string
+      entryId: string
+      paths: string[]
+      access: FileAccessMode
+      source: 'tool' | 'fallback'
+    }
   | { type: 'host:stopped' }
 
 export type MainToTerminalHost =
@@ -642,6 +813,7 @@ export type MainToTerminalHost =
       /** The language of the text the host writes for the user and for devices. */
       locale: Locale
       settings: TerminalSettings
+      proxy?: ProxySettings
       projects: string[]
       authCommands: string[]
       // Under Node.js, the local socket the host takes its ports on; the desktop app hands them over.
@@ -650,11 +822,12 @@ export type MainToTerminalHost =
   // The port travels in the transfer list; `device` names the paired device it serves, if any.
   | { type: 'terminal-host:connect'; windowId: number; device?: PortDevice }
   | { type: 'terminal-host:settings'; settings: TerminalSettings }
+  | { type: 'terminal-host:proxy'; proxy: ProxySettings }
   | { type: 'terminal-host:locale'; locale: Locale }
   | { type: 'terminal-host:projects'; paths: string[] }
   | { type: 'terminal-host:sessions-ended'; sessionIds: string[] }
   | { type: 'terminal-host:auth-commands'; commands: string[] }
-  | { type: 'terminal-host:busy-request'; requestId: number }
+  | { type: 'terminal-host:busy-request'; requestId: number; excludePids?: number[] }
   // An agent's terminal tool call; answered by terminal-host:answer.
   | { type: 'terminal-host:call'; callId: number; call: TerminalCall }
   // The turn of a session whose agent used a terminal ended; null: every turn of the host.
@@ -814,6 +987,14 @@ export type MainToRemoteHost =
       directWindowEvents?: boolean
       /** 仅 daemon 提供：系统与运行用户元数据，供 remote-host 在 Welcome 中上报。 */
       daemonInfo?: DaemonClientMeta
+      /** 是否允许已配对设备通过数据面转发本机回环端口与探测回环监听端口；缺省开启。 */
+      allowUserForwards?: boolean
+      /** 是否允许已配对设备通过主机转发局域网内其他地址；缺省关闭。 */
+      allowLanForwards?: boolean
+      /** 主机内置流式文件收件箱配置；缺省使用默认值。 */
+      inbox?: RemoteInboxSettings
+      /** 禁止受控回环端口转发访问的 Kettu 内部端口列表（如内部 MCP 服务端口）。 */
+      blockedForwardPorts?: number[]
     }
   // The answer to remote-host:open-port: the agent host's port travels in the transfer list, and
   // none comes while the agent host is not running. It answers remote-host:open-terminal-port the
@@ -826,6 +1007,38 @@ export type MainToRemoteHost =
   | { type: 'remote-host:device-socket'; requestId: number; socketPath: string | null }
   // The owner allowed devices the terminal or stopped allowing it.
   | { type: 'remote-host:terminal'; allowed: boolean }
+  // 主机切换受控端口转发开关、局域网转发开关或更新内部屏蔽端口列表。
+  | {
+      type: 'remote-host:user-forwards'
+      allowed: boolean
+      allowLan?: boolean
+      blockedPorts?: number[]
+    }
+  // 一键断开当前所有活跃的受控回环端口转发隧道（不改变开关状态）。
+  | { type: 'remote-host:user-forwards-drop' }
+  // 主进程请求探测本机回环监听端口列表；由 remote-host:ports-list 应答。
+  | { type: 'remote-host:list-ports'; requestId: number }
+  // 主机更新内置流式文件收件箱配置。
+  | { type: 'remote-host:inbox'; inbox: RemoteInboxSettings }
+  // 主进程向在线配对主机广播配置同步热推通知。
+  | { type: 'remote-host:sync-notify'; notification: RemoteSyncPeerNotificationWire }
+  // 主进程请求经 Noise 数据面向在线源主机拉取同步主密钥交接信封；由 remote-host:sync-handoff-result 应答。
+  | {
+      type: 'remote-host:sync-handoff-request'
+      requestId: number
+      hostId: string
+      accountId: string
+      targetDeviceId: string
+      nonce: string
+      ttlMs?: number
+    }
+  // 主进程回答入站密钥交接确认请求（批准时附带临时主密钥 base64；拒绝时仅传 approved: false）。
+  | {
+      type: 'remote-host:sync-handoff-confirm-answer'
+      confirmId: number
+      approved: boolean
+      masterKeyBase64?: string
+    }
   | { type: 'remote-host:locale'; locale: Locale }
   // Adds a device the parent vouches for: one that set up this host over SSH, or a computer this
   // computer was just added to; every other device hears it joined.
@@ -941,7 +1154,8 @@ export type MainToRemoteHost =
   // The computer woke from sleep, maybe on another network: the direct addresses are read again
   // and the hosts not connected are tried at once.
   | { type: 'remote-host:resume' }
-  | { type: 'remote-host:rename-device'; id: string; name: string }
+  // Renames a paired device; answered by remote-host:device-renamed when requestId is given.
+  | { type: 'remote-host:rename-device'; requestId?: number; id: string; name: string }
   | {
       type: 'remote-host:device-project-access'
       requestId: number
@@ -966,6 +1180,26 @@ export type MainToRemoteHost =
   | { type: 'remote-host:host-name'; name: string }
   // Removes every device and voids the code, before main makes a new identity; answered by
   // remote-host:reset.
+  // 受控回环端口转发活跃隧道列表发生变动时推送给主进程。
+  | { type: 'remote-host:user-forwards-changed'; tunnels: ActiveUserForwardTunnel[] }
+  // 收件箱成功校验并原子落盘一个新文件后上报给主进程。
+  | { type: 'remote-host:inbox-received'; item: InboxRecentItem }
+  // 收到同账号其他在线配对主机推送的配置同步变更通知。
+  | { type: 'remote-host:sync-peer-notify'; notification: RemoteSyncPeerNotificationWire }
+  // 源主机收到新设备的 Noise 密钥交接请求，等待主进程主人确认 6 位安全码。
+  | { type: 'remote-host:sync-handoff-confirm'; prompt: RemoteSyncHandoffConfirmPrompt }
+  // 对出向 `remote-host:sync-handoff-request` 的应答。
+  | { type: 'remote-host:sync-handoff-result'; requestId: number; result: RemoteSyncHandoffResult }
+  // 对 `remote-host:plugin-remote-call` 的应答。
+  | { type: 'remote-host:plugin-remote-result'; requestId: number; answer: PluginRemoteAnswer }
+  // 收到对端已配对主机发往本机同 ID 插件的 Tier 2 轻量消息。
+  | {
+      type: 'remote-host:plugin-remote-message'
+      pluginId: string
+      fromHostId: string
+      channel: string
+      payload: unknown
+    }
   | { type: 'remote-host:reset'; requestId: number }
   // The answer to remote-host:admin-call under the same id.
   | ({ type: 'remote-host:admin-result'; requestId: number } & AdminAnswer)
@@ -997,6 +1231,59 @@ export type MainToRemoteHost =
   | { type: 'remote-host:window-pace'; windowId: number; paceMs: number }
   // 回答 remote-host:delegate-daemon：返回代签发的 daemon 凭证或失败原因。
   | ({ type: 'remote-host:daemon-delegated'; requestId: number } & DelegateDaemonAnswer)
+  // 主进程向 remote-host 同步已启用插件的权限快照与标题（用于 PluginStreamBus 鉴权与活跃隧道展示）。
+  | {
+      type: 'remote-host:plugin-permissions'
+      permissions: Record<string, string[]>
+      titles?: Record<string, string>
+    }
+  // 主进程向 remote-host 转发插件远程数据原语调用，由 remote-host:plugin-remote-result 应答。
+  | {
+      type: 'remote-host:plugin-remote-call'
+      requestId: number
+      pluginId: string
+      call: PluginRemoteCall
+    }
+  // 插件被禁用或卸载时，要求 remote-host 立即关闭该插件归属的全部端口隧道。
+  | { type: 'remote-host:plugin-tunnels-close'; pluginId: string }
+  // 内置客户端端口隧道：打开、关闭、列举与探测远端主机监听端口。
+  | {
+      type: 'remote-host:client-tunnel-open'
+      requestId: number
+      hostId: string
+      remoteHost?: string
+      remotePort: number
+      localPort?: number
+    }
+  | { type: 'remote-host:client-tunnel-close'; requestId: number; tunnelId: string }
+  | { type: 'remote-host:client-tunnel-list'; requestId: number; hostId?: string }
+  | { type: 'remote-host:client-ports-discover'; requestId: number; hostId: string }
+  // 内置双向文件/目录流式传输（pull-file / pull-archive / push-file）与取消。
+  | {
+      type: 'remote-host:file-transfer-start'
+      transferId: string
+      hostId: string
+      op:
+        | { kind: 'pull-file'; path: string; projectPath?: string; destPath: string; name: string }
+        | {
+            kind: 'pull-archive'
+            paths: string[]
+            projectPath?: string
+            archiveName?: string
+            destPath: string
+            name: string
+          }
+        | {
+            kind: 'push-file'
+            localPath: string
+            filename?: string
+            targetDir?: string
+            projectPath?: string
+            overwrite?: 'rename' | 'replace'
+            name: string
+          }
+    }
+  | { type: 'remote-host:file-transfer-cancel'; transferId: string }
   // Tells every device why, then stops.
   | { type: 'remote-host:shutdown'; reason: RemoteHostStopReason }
 
@@ -1081,6 +1368,45 @@ export type DirectStatus =
   /** The port could not be opened; it is tried again only when the settings change. */
   | { state: 'failed'; port: number; reason: 'port_in_use' | 'not_permitted' | 'other' }
 
+/** 跨进程 JSON 安全的配置同步在线热推变更条目载荷。 */
+export interface RemoteSyncPeerChangeWire {
+  domain: ConfigSyncDomain
+  itemId: string
+  revision: number
+  deleted: boolean
+  etag?: string | null
+  schemaVersion?: number
+  ciphertextBase64?: string
+  updatedAt: number
+}
+
+/** 跨进程 JSON 安全的配置同步在线热推通知载荷。 */
+export interface RemoteSyncPeerNotificationWire {
+  accountId: string
+  sourceDeviceId: string
+  vaultGeneration: number
+  changes: RemoteSyncPeerChangeWire[]
+  sentAt: number
+}
+
+/** remote-host 上报给主进程的入站 Noise 密钥交接确认请求上下文。 */
+export interface RemoteSyncHandoffConfirmPrompt {
+  confirmId: number
+  accountId: string
+  targetDeviceId: string
+  requestingDeviceId: string
+  requestingDeviceName: string
+  via: 'direct' | 'relay'
+  sasCode: string
+  createdAt: number
+  expiresAt: number
+}
+
+/** remote-host 响应出向密钥交接拉取的结果。 */
+export type RemoteSyncHandoffResult =
+  | { ok: true; masterKeyBase64: string; envelope: SyncKeyHandoffEnvelope }
+  | { ok: false; code: string; message: string }
+
 export type RemoteHostToMain =
   | { type: 'remote-host:ready' }
   | { type: 'remote-host:status'; status: RemoteHostStatus }
@@ -1098,6 +1424,8 @@ export type RemoteHostToMain =
   | { type: 'remote-host:discovered'; requestId: number; result: DiscoveredHosts }
   // Whether the answer to remote-host:discovery-answer was the first and counted.
   | { type: 'remote-host:discovery-answer'; requestId: number; counted: boolean }
+  // Whether remote-host:rename-device persisted the new name (sent after the updated status).
+  | { type: 'remote-host:device-renamed'; requestId: number; renamed: boolean }
   // A device was added, by any path.
   | { type: 'remote-host:device-joined'; device: JoinedDevice; via: JoinedVia }
   // The answer to remote-host:add-reverse-host: this computer's device, or null when it could not.
@@ -1139,6 +1467,50 @@ export type RemoteHostToMain =
   // An official relay refused the active credential (4401); parent refreshes if still current.
   // Never logged.
   | { type: 'remote-host:relay-unauthorized'; token: string }
+  // 受控回环端口转发活跃隧道列表发生变动时推送给主进程。
+  | { type: 'remote-host:user-forwards-changed'; tunnels: ActiveUserForwardTunnel[] }
+  // 应答主进程的本机回环监听端口探测请求。
+  | { type: 'remote-host:ports-list'; requestId: number; ports: DiscoveredLoopbackPort[] }
+  // 应答内置客户端端口隧道打开/关闭/列举与远端端口探测。
+  | {
+      type: 'remote-host:client-tunnel-result'
+      requestId: number
+      ok: boolean
+      tunnel?: ClientForwardTunnel
+      error?: string
+    }
+  | {
+      type: 'remote-host:client-tunnels-list'
+      requestId: number
+      tunnels: ClientForwardTunnel[]
+    }
+  | {
+      type: 'remote-host:client-ports-result'
+      requestId: number
+      ok: boolean
+      ports?: DiscoveredLoopbackPort[]
+      error?: string
+    }
+  // 内置文件/目录传输的实时进度与终态事件。
+  | { type: 'remote-host:file-transfer-event'; item: RemoteTransferItem }
+  // 收件箱成功校验并原子落盘一个新文件后上报给主进程。
+  | { type: 'remote-host:inbox-received'; item: InboxRecentItem }
+  // 收到同账号其他在线配对主机推送的配置同步变更通知。
+  | { type: 'remote-host:sync-peer-notify'; notification: RemoteSyncPeerNotificationWire }
+  // 源主机收到新设备的 Noise 密钥交接请求，等待主进程主人确认 6 位安全码。
+  | { type: 'remote-host:sync-handoff-confirm'; prompt: RemoteSyncHandoffConfirmPrompt }
+  // 对出向 `remote-host:sync-handoff-request` 的应答。
+  | { type: 'remote-host:sync-handoff-result'; requestId: number; result: RemoteSyncHandoffResult }
+  // 对 `remote-host:plugin-remote-call` 的应答。
+  | { type: 'remote-host:plugin-remote-result'; requestId: number; answer: PluginRemoteAnswer }
+  // 收到对端已配对主机发往本机同 ID 插件的 Tier 2 轻量消息。
+  | {
+      type: 'remote-host:plugin-remote-message'
+      pluginId: string
+      fromHostId: string
+      channel: string
+      payload: unknown
+    }
   | { type: 'remote-host:reset'; requestId: number }
   | { type: 'remote-host:stop-serving'; requestId: number }
   | { type: 'remote-host:stopped' }

@@ -1079,6 +1079,52 @@ describe('session-level updates', () => {
     ])
   })
 
+  it('忽略空货币码或非有限金额的 usage_update.cost，并保留非 ISO 计费单位与已有费用', () => {
+    // 首次收到空货币码时不写入脏 cost；随后收到 credits 正常保存；再收到空白货币码或 NaN 时保留原值。
+    const { thread } = run([
+      {
+        sessionUpdate: 'usage_update',
+        used: 1000,
+        size: 200_000,
+        cost: { amount: 0.1, currency: '' },
+      },
+      {
+        sessionUpdate: 'usage_update',
+        used: 1200,
+        size: 200_000,
+        cost: { amount: 0.25, currency: ' credits ' },
+      },
+      {
+        sessionUpdate: 'usage_update',
+        used: 1500,
+        size: 200_000,
+        cost: { amount: 0.5, currency: '   ' },
+      },
+      {
+        sessionUpdate: 'usage_update',
+        used: 1800,
+        size: 200_000,
+        cost: { amount: Number.NaN, currency: 'USD' },
+      },
+    ])
+    expect(thread.session.usage).toMatchObject({
+      used: 1800,
+      size: 200_000,
+      cost: { amount: 0.25, currency: 'credits' },
+    })
+
+    // 若此前无费用且仅收到空货币码，cost 保持为 null。
+    const emptyOnly = run([
+      {
+        sessionUpdate: 'usage_update',
+        used: 500,
+        size: 200_000,
+        cost: { amount: 0, currency: '' },
+      },
+    ])
+    expect(emptyOnly.thread.session.usage?.cost).toBeNull()
+  })
+
   it('lists each command name once, the first the agent sent', () => {
     // agy 1.5.17 sends a skill once for each folder it found it in.
     const { thread } = run([
@@ -1171,6 +1217,26 @@ describe("Kettu's memory in an agent's title", () => {
   it('still takes a plain title and a cleared one', () => {
     expect(titled('Fix the build errors').thread.session.title).toBe('Fix the build errors')
     expect(titled(null).effects).toEqual([{ kind: 'title', title: null }])
+  })
+
+  it('ignores LLM-summarized preamble titles like "Kettu Memory Guide" (#4276)', () => {
+    const { thread, effects } = titled('Kettu Memory Guide')
+    expect(thread.session.title).toBeNull()
+    expect(effects).toEqual([])
+
+    // 若用户本人的第一条消息提到了 Kettu，则不误杀。
+    const genuine = run(
+      [
+        {
+          sessionUpdate: 'user_message_chunk',
+          content: { type: 'text', text: 'Revise Kettu memory guide' },
+        },
+        { sessionUpdate: 'session_info_update', title: 'Kettu Memory Guide' },
+      ],
+      { replaying: true },
+    )
+    expect(genuine.thread.session.title).toBe('Kettu Memory Guide')
+    expect(genuine.effects).toEqual([{ kind: 'title', title: 'Kettu Memory Guide' }])
   })
 })
 
@@ -1495,6 +1561,15 @@ describe('extensions and helpers', () => {
     expect(mapReportedAuthStatus({ state: 'unauthenticated', accounts: [] })).toEqual({
       state: 'unauthenticated',
       account: null,
+    })
+    expect(
+      mapReportedAuthStatus({
+        state: 'authenticated',
+        accounts: [{ login: 'octocat', email: 'octocat@github.com', active: true }],
+      }),
+    ).toEqual({
+      state: 'authenticated',
+      account: { kind: 'account', label: 'octocat', email: 'octocat@github.com' },
     })
     expect(mapReportedAuthStatus({ state: 'unexpected' })).toBeNull()
   })
@@ -1988,5 +2063,167 @@ describe('extensions and helpers', () => {
       { type: 'image', mimeType: 'image/png', data: 'AA' },
       { type: 'resource_link', uri: 'file:///a', name: 'a' },
     ])
+  })
+
+  it('maps _meta.antigravity.autoReview onto ToolEntry and preserves it across updates', () => {
+    const { entries } = run([
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'auto-1',
+        title: 'Edit app.ts',
+        kind: 'edit',
+        status: 'in_progress',
+        _meta: {
+          antigravity: {
+            autoReview: {
+              decision: 'approved',
+              mode: 'accept-edits',
+              trigger: { type: 'default_grant' },
+            },
+          },
+        },
+      } as SessionUpdate,
+      {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'auto-1',
+        status: 'completed',
+      },
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'auto-bad',
+        title: 'Read foo.ts',
+        kind: 'read',
+        status: 'completed',
+        _meta: {
+          antigravity: {
+            autoReview: {
+              decision: 'unknown',
+            },
+          },
+        },
+      } as SessionUpdate,
+    ])
+
+    const approved = entries.find((e) => e.id === 't:auto-1')
+    expect(approved?.kind).toBe('tool')
+    if (approved?.kind === 'tool') {
+      expect(approved.autoReview).toEqual({
+        decision: 'approved',
+        mode: 'accept-edits',
+        trigger: { type: 'default_grant' },
+      })
+    }
+    const invalid = entries.find((e) => e.id === 't:auto-bad')
+    expect(invalid?.kind).toBe('tool')
+    if (invalid?.kind === 'tool') {
+      expect(invalid.autoReview).toBeUndefined()
+    }
+  })
+
+  it('compacts large whole-file edit diffs while preserving valid structured fields and skipping deletes', () => {
+    const lines = Array.from({ length: 600 }, (_, i) => `const value_${i + 1} = ${i + 1};`)
+    const before = `${lines.join('\n')}\n`
+    const after = `${lines.map((line, i) => (i === 400 ? 'const value_401 = 9999;' : line)).join('\n')}\n`
+    const { entries } = run([
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'big-edit',
+        title: 'Edit big.ts',
+        kind: 'edit',
+        status: 'completed',
+        content: [{ type: 'diff', path: '/repo/big.ts', oldText: before, newText: after }],
+      },
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'big-delete',
+        title: 'Delete big.ts',
+        kind: 'delete',
+        status: 'completed',
+        content: [{ type: 'diff', path: '/repo/big.ts', oldText: before, newText: '' }],
+      },
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'pre-structured',
+        title: 'Pre-structured edit',
+        kind: 'edit',
+        status: 'completed',
+        content: [
+          {
+            type: 'diff',
+            path: '/repo/struct.ts',
+            oldText: 'a\r\nb\r\n',
+            newText: 'a\r\nc\r\n',
+            oldStart: 42,
+            newStart: 42,
+            oldLineCount: 100,
+            newLineCount: 100,
+          } as unknown as { type: 'diff'; path: string; oldText: string; newText: string },
+        ],
+      },
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'bad-structured',
+        title: 'Bad structured edit',
+        kind: 'edit',
+        status: 'completed',
+        content: [
+          {
+            type: 'diff',
+            path: '/repo/bad.ts',
+            oldText: 'a\n',
+            newText: 'b\n',
+            oldStart: 0,
+            newStart: 1,
+          } as unknown as { type: 'diff'; path: string; oldText: string; newText: string },
+        ],
+      },
+    ])
+
+    const edited = entries.find((e) => e.id === 't:big-edit')
+    expect(edited?.kind).toBe('tool')
+    if (edited?.kind === 'tool') {
+      const diff = edited.content[0]
+      expect(diff?.type).toBe('diff')
+      if (diff?.type === 'diff') {
+        expect(diff.oldStart).toBeGreaterThan(390)
+        expect(diff.newStart).toBe(diff.oldStart)
+        expect(diff.oldLineCount).toBe(600)
+        expect(diff.newLineCount).toBe(600)
+        expect(diff.oldText!.length + diff.newText.length).toBeLessThan(1024)
+      }
+    }
+
+    const deleted = entries.find((e) => e.id === 't:big-delete')
+    expect(deleted?.kind).toBe('tool')
+    if (deleted?.kind === 'tool') {
+      expect(deleted.content).toEqual([
+        { type: 'diff', path: '/repo/big.ts', oldText: before, newText: '' },
+      ])
+    }
+
+    const preStructured = entries.find((e) => e.id === 't:pre-structured')
+    expect(preStructured?.kind).toBe('tool')
+    if (preStructured?.kind === 'tool') {
+      expect(preStructured.content).toEqual([
+        {
+          type: 'diff',
+          path: '/repo/struct.ts',
+          oldText: 'a\nb\n',
+          newText: 'a\nc\n',
+          oldStart: 42,
+          newStart: 42,
+          oldLineCount: 100,
+          newLineCount: 100,
+        },
+      ])
+    }
+
+    const badStructured = entries.find((e) => e.id === 't:bad-structured')
+    expect(badStructured?.kind).toBe('tool')
+    if (badStructured?.kind === 'tool') {
+      expect(badStructured.content).toEqual([
+        { type: 'diff', path: '/repo/bad.ts', oldText: 'a\n', newText: 'b\n' },
+      ])
+    }
   })
 })

@@ -129,7 +129,7 @@ export const Flag = ({ code }: { code: "gb" | "de" | "fr" | "es" }) => (
   </svg>
 );
 
-export type ShellNavItem = { label: string; icon: IconSvgElement; /** Small number at the end, e.g. unread items */ count?: number; /** Your own mark at the row's end, in place of the count */ end?: ReactNode; /** The row's name for screen readers, when its end says more than the label */ ariaLabel?: string; /** Your own element around the row's button, e.g. a context menu whose trigger renders it */ wrap?: (row: ReactElement) => ReactNode };
+export type ShellNavItem = { label: string; icon: IconSvgElement; /** Small number at the end, e.g. unread items */ count?: number; /** Your own mark at the row's end, in place of the count */ end?: ReactNode; /** The row's name for screen readers, when its end says more than the label */ ariaLabel?: string; /** Skip shell navigation click when `wrap` handles clicks (e.g. a dropdown menu trigger) */ noNavigate?: boolean; /** Your own element around the row's button, e.g. a context menu whose trigger renders it */ wrap?: (row: ReactElement) => ReactNode };
 /** A labelled list under the menu – replaces Projects when given */
 export type ShellGroup = { label: string; items: ShellNavItem[]; /** Text shown while the list is empty */ empty?: string };
 
@@ -266,6 +266,8 @@ export type AppShellProps = {
   corner?: ReactNode;
   /** With chrome="mac": false leaves the traffic lights' room empty, for a window that draws its own */
   lights?: boolean;
+  /** With chrome="mac": your own control in the workspace's place under the head, such as a switcher of what the app works on */
+  switcher?: ReactNode;
   /** Words the shell shows, for translation */
   labels?: { search?: string; searchKey?: string; menu?: string; resize?: string; account?: string; openSidebar?: string };
   /** Tasks behind "Getting started" */
@@ -330,6 +332,7 @@ export function AppShell({
   sidebarActions,
   corner,
   lights = true,
+  switcher,
   labels,
   chrome,
   workspacePlacement = "head",
@@ -359,16 +362,34 @@ export function AppShell({
   const side = { default: 272, min: 220, max: 380, ...sidebarWidth };
   const pane = { default: 360, min: 280, max: 560, ...panelWidth };
   const [sideW, setSideWOwn] = useState(side.initial ?? side.default);
+  const liveSideW = useRef(sideW);
+  const [paneW, setPaneWOwn] = useState(pane.default);
+  const livePaneW = useRef(paneW);
+  const [paneOpen, setPaneOpen] = useState(defaultPanelOpen);
+  // Narrow (tablet, phone): the sidebar waits off screen and slides in as a drawer over the main area
+  const root = useRef<HTMLDivElement>(null);
+  const previewSideW = (width: number) => {
+    liveSideW.current = width;
+    root.current?.style.setProperty("--side-w", `${width}px`);
+  };
   const setSideW = (width: number) => {
+    previewSideW(width);
     setSideWOwn(width);
     onSidebarWidthChange?.(width);
   };
-  const [paneW, setPaneW] = useState(pane.default);
-  const [paneOpen, setPaneOpen] = useState(defaultPanelOpen);
-  // While an edge is dragged the columns follow the pointer directly, without their glide
-  const [resizing, setResizing] = useState(false);
-  // Narrow (tablet, phone): the sidebar waits off screen and slides in as a drawer over the main area
-  const root = useRef<HTMLDivElement>(null);
+  const previewPaneW = (width: number) => {
+    livePaneW.current = width;
+    root.current?.style.setProperty("--panel-w", `${width}px`);
+  };
+  const setPaneW = (width: number) => {
+    previewPaneW(width);
+    setPaneWOwn(width);
+  };
+  // While an edge is dragged, mark data-resizing directly on the shell root so toggling drag state
+  // does not re-render AppShell and downstream observers see the state transition synchronously.
+  const setResizing = (dragging: boolean) => {
+    root.current?.toggleAttribute("data-resizing", dragging);
+  };
   const sideRef = useRef<HTMLElement>(null);
   const [narrow, setNarrow] = useState(false);
   const narrowNow = useRef(false);
@@ -659,7 +680,7 @@ export function AppShell({
     <div
       ref={root}
       className={["ui-as", "ui-as-app", className].filter(Boolean).join(" ")}
-      style={{ "--side-w": `${sideW}px`, "--panel-w": `${paneW}px` } as CSSProperties}
+      style={{ "--side-w": `${liveSideW.current}px`, "--panel-w": `${livePaneW.current}px` } as CSSProperties}
       data-collapsed={(collapsed && !narrow && !peek) || undefined}
       data-peek={(collapsed && !narrow && peek) || undefined}
       data-chrome={chrome}
@@ -667,7 +688,6 @@ export function AppShell({
       data-overlay={overlay ?? undefined}
       data-overlay-closing={overlayClosing || undefined}
       data-panel={panel ? (paneOpen ? "open" : "closed") : undefined}
-      data-resizing={resizing || undefined}
       data-header={header ? "" : undefined}
       data-layout={layout}
       onKeyDown={(e) => {
@@ -786,7 +806,7 @@ export function AppShell({
             <header className="ui-as-side__head" data-chrome="mac" data-has-actions={sidebarActions ? "" : undefined}>
               {sidebarActions}
             </header>
-            {backLink && <div className="ui-as-side__ws">{backLink}</div>}
+            {(backLink || switcher) && <div className="ui-as-side__ws">{backLink || switcher}</div>}
           </>
         ) : (
           <header className="ui-as-side__head" data-has-actions={sidebarActions ? "" : undefined}>
@@ -820,7 +840,7 @@ export function AppShell({
                   aria-current={active === item.label ? "page" : undefined}
                   aria-label={item.ariaLabel}
                   title={rail ? item.label : undefined}
-                  onClick={() => go(item.label)}
+                  onClick={item.noNavigate ? undefined : () => go(item.label)}
                 >
                   <Icon icon={item.icon} size={16} />
                   <span className="ui-as-side__text" title={item.label}>
@@ -1039,13 +1059,13 @@ export function AppShell({
       </aside>
       {/* Drag handles on the edges of the main area – wide screens only; in the tab order after the sidebar and before the work area */}
       {!sideHidden && !narrow && !rail && (
-        <Resizer edge="left" label={labels?.resize ?? "Resize sidebar"} value={sideW} {...side} onChange={setSideW} onDrag={setResizing} root={root} onCollapse={onCollapsedChange && (() => setCollapsed(true))} />
+        <Resizer edge="left" label={labels?.resize ?? "Resize sidebar"} value={sideW} {...side} onPreview={previewSideW} onChange={setSideW} onDrag={setResizing} root={root} onCollapse={onCollapsedChange && (() => setCollapsed(true))} />
       )}
       <main className="ui-as-main" inert={!!overlay || overlayClosing}>
         {children}
       </main>
       {panel && paneOpen && !narrow && (
-        <Resizer edge="right" label={`Resize ${panelTitle.toLowerCase()}`} value={paneW} {...pane} onChange={setPaneW} onDrag={setResizing} root={root} />
+        <Resizer edge="right" label={`Resize ${panelTitle.toLowerCase()}`} value={paneW} {...pane} onPreview={previewPaneW} onChange={setPaneW} onDrag={setResizing} root={root} />
       )}
       {panel && (
         <aside className="ui-as-panel" aria-label={panelTitle} inert={!paneOpen || overlay === "side"}>
@@ -1076,6 +1096,7 @@ function Resizer({
   default: initial,
   min,
   max,
+  onPreview,
   onChange,
   onDrag,
   root,
@@ -1087,20 +1108,48 @@ function Resizer({
   default: number;
   min: number;
   max: number;
+  onPreview?: (width: number) => void;
   onChange: (width: number) => void;
   onDrag: (dragging: boolean) => void;
   root: RefObject<HTMLDivElement | null>;
   /** Dragged well past the minimum, the sidebar folds away */
   onCollapse?: () => void;
 }) {
+  const elRef = useRef<HTMLDivElement>(null);
   const start = useRef<{ x: number; width: number; scale: number } | null>(null);
+  const raf = useRef(0);
+  const pending = useRef<number | null>(null);
+  const lastCommitted = useRef<number | null>(null);
+  const onDragRef = useRef(onDrag);
+  onDragRef.current = onDrag;
   const [dragging, setDragging] = useState(false);
   const sign = edge === "left" ? 1 : -1;
+
+  const cancelFrame = () => {
+    if (raf.current !== 0) {
+      cancelAnimationFrame(raf.current);
+      raf.current = 0;
+    }
+    pending.current = null;
+  };
+
+  useEffect(() => {
+    return () => {
+      cancelFrame();
+      if (start.current) {
+        start.current = null;
+        onDragRef.current(false);
+      }
+    };
+  }, []);
+
   const down = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     const el = root.current;
     const scale = el && el.offsetWidth ? el.getBoundingClientRect().width / el.offsetWidth : 1;
     start.current = { x: e.clientX, width: value, scale: scale || 1 };
+    lastCommitted.current = value;
+    cancelFrame();
     e.currentTarget.setPointerCapture(e.pointerId);
     e.preventDefault();
     setDragging(true);
@@ -1111,19 +1160,49 @@ function Resizer({
     if (!s) return;
     const width = Math.round(s.width + ((e.clientX - s.x) / s.scale) * sign);
     if (onCollapse && width < min / 2) {
+      const committed = lastCommitted.current;
+      cancelFrame();
       start.current = null;
       setDragging(false);
       onDrag(false);
+      if (committed !== null && committed !== s.width) onChange(committed);
       onCollapse();
       return;
     }
-    onChange(clamp(width, min, max));
+    const clamped = clamp(width, min, max);
+    if (clamped === pending.current || (pending.current === null && clamped === lastCommitted.current)) {
+      return;
+    }
+    pending.current = clamped;
+    if (raf.current === 0) {
+      raf.current = requestAnimationFrame(() => {
+        raf.current = 0;
+        const next = pending.current;
+        pending.current = null;
+        if (next === null || next === lastCommitted.current) return;
+        lastCommitted.current = next;
+        elRef.current?.setAttribute("aria-valuenow", String(next));
+        (onPreview ?? onChange)(next);
+      });
+    }
   };
   const up = () => {
-    if (!start.current) return;
+    const s = start.current;
+    if (!s) return;
+    const queued = pending.current;
+    cancelFrame();
     start.current = null;
+    const finalWidth = queued ?? lastCommitted.current ?? s.width;
+    if (queued !== null && queued !== lastCommitted.current) {
+      lastCommitted.current = queued;
+      elRef.current?.setAttribute("aria-valuenow", String(queued));
+      (onPreview ?? onChange)(queued);
+    }
     setDragging(false);
     onDrag(false);
+    if (finalWidth !== s.width) {
+      onChange(finalWidth);
+    }
   };
   const key = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     const step = e.shiftKey ? 48 : 16;
@@ -1136,6 +1215,7 @@ function Resizer({
   };
   return (
     <div
+      ref={elRef}
       className="ui-as-resizer"
       data-edge={edge}
       role="separator"
@@ -2816,9 +2896,9 @@ export const css = /* css */ `
   transition: grid-template-columns 420ms var(--ease);
 }
 .ui-as-app[data-panel="open"] { --panel-col: var(--panel-w, 360px); }
-/* Dragging an edge: the columns follow the pointer at once */
-.ui-as-app[data-resizing] { transition: none; cursor: col-resize; user-select: none; }
-.ui-as-app[data-resizing] :is(.ui-as-main, .ui-as-side, .ui-as-panel) { transition: none; }
+/* Dragging an edge: the columns follow the pointer at once without inherited properties that restyle the whole window */
+.ui-as-app[data-resizing] { transition: none; }
+.ui-as-app[data-resizing] > :is(.ui-as-main, .ui-as-side, .ui-as-panel) { transition: none; }
 
 /* ---------- Sidebar ---------- */
 
@@ -3803,6 +3883,8 @@ a.ui-as-side__item { text-decoration: none; cursor: pointer; }
 .ui-as-app:is([data-layout="flat"], [data-shell="flat"] :not([data-layout="inset"])) > .ui-as-resizer[data-edge="right"]::after { left: 5px; }
 .ui-as-resizer:hover::after { opacity: 1; transition-delay: 100ms; }
 .ui-as-resizer:focus-visible::after, .ui-as-resizer[data-dragging]::after { opacity: 1; transition-delay: 0ms; }
+.ui-as-resizer[data-dragging] { z-index: 9999; }
+.ui-as-resizer[data-dragging]::before { content: ""; position: fixed; inset: 0; cursor: col-resize; user-select: none; }
 
 /* ---------- Work area on the right ---------- */
 

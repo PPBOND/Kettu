@@ -1,19 +1,24 @@
-import { useMemo, useState, type ReactNode } from 'react'
-import { Activity01Icon } from '@hugeicons/core-free-icons'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
+import { formatActivityWorkflowSummary, summarizeActivityWorkflow } from '@shared/activity-workflow'
 import type { SessionSummary } from '@shared/agent-host'
+import { botChatOfSession } from '@shared/bots'
 import type { TaskSummary } from '@shared/workflow'
-import { Button } from '@renderer/components/ui/button'
+import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import { useBotChannels } from '@renderer/features/bots/bot-page-model'
+import { ChannelMark } from '@renderer/features/bots/channel-mark'
 import { TurnDots } from '@renderer/features/session/turn-dots'
-import { Glyph } from '@renderer/features/shell/glyph'
 import { updateTask } from '@renderer/features/tasks/actions'
 import { errorMessage } from '@renderer/lib/host'
+import { useBotsStore } from '@renderer/stores/bots'
+import { useOverlayStore } from '@renderer/stores/overlays'
 import {
   dismissInterruptedSession,
   dismissInterruptedSessions,
   markSessionsRead,
   resumeInterruptedSession,
+  useSessionsStore,
 } from '@renderer/stores/sessions'
 import { setSidebarView, useViewStore } from '@renderer/stores/view'
 import {
@@ -21,6 +26,7 @@ import {
   collectInterruptedSessionIds,
   collectUnreadSessionIds,
   collectUnreadTaskIds,
+  shownBotChatSessionId,
   unreadIdsForOpen,
   type ActivityItem,
   type ActivitySession,
@@ -38,6 +44,22 @@ const ACTIVITY_INTERRUPTED_GROUP = 'activity:interrupted'
 const ACTIVITY_RUNNING_GROUP = 'activity:running'
 const ACTIVITY_COMPLETED_GROUP = 'activity:completed'
 
+const OPEN_POPUP_SELECTOR =
+  '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [aria-haspopup][aria-expanded="true"]'
+
+function isEditableOrInteractiveTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  if (
+    target.tagName === 'INPUT' ||
+    target.tagName === 'TEXTAREA' ||
+    target.tagName === 'SELECT' ||
+    target.isContentEditable
+  ) {
+    return true
+  }
+  return target.closest('.cm-editor, .ProseMirror, .xterm') !== null
+}
+
 /**
  * Focused sidebar list showing non-archived sessions that need attention, were interrupted by a
  * restart/update/crash, are actively running, or finished in the background with unread replies.
@@ -45,15 +67,58 @@ const ACTIVITY_COMPLETED_GROUP = 'activity:completed'
 export function ActivityView() {
   const { t } = useTranslation('sidebar')
   const { items, showHost, activeIds, activeTaskIds } = useActivitySessions()
-  const shownId = useViewStore((s) => {
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.shiftKey
+      ) {
+        return
+      }
+      const view = useViewStore.getState()
+      if (
+        view.sidebarView !== 'activity' ||
+        view.settings.open ||
+        view.searchOpen ||
+        view.renamingIn !== null ||
+        view.sidebarPeek === 'open'
+      ) {
+        return
+      }
+      if (Object.keys(useOverlayStore.getState().holding).length > 0) return
+      if (isEditableOrInteractiveTarget(event.target ?? document.activeElement)) return
+      if (document.querySelector(OPEN_POPUP_SELECTOR) !== null) return
+      setSidebarView('projects')
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+  const shownDirectId = useViewStore((s) => {
     if (s.settings.open) return null
     if (s.main.kind === 'session') return s.main.sessionId
     if (s.main.kind === 'task') return s.main.taskId
     return null
   })
+  const shownBotId = useViewStore((s) =>
+    !s.settings.open && s.main.kind === 'bot' ? s.main.botId : null,
+  )
+  const shownBotSessionId = useBotsStore((s) =>
+    shownBotId ? shownBotChatSessionId(s.byId[shownBotId], s.chatShown) : null,
+  )
+  const shownId = shownDirectId ?? shownBotSessionId
 
   const waiting = useMemo(() => items.filter((item) => item.bucket === 'waiting'), [items])
   const interrupted = useMemo(() => items.filter((item) => item.bucket === 'interrupted'), [items])
+  const dismissibleInterruptedIds = useMemo(
+    () => collectInterruptedSessionIds(interrupted),
+    [interrupted],
+  )
   const running = useMemo(
     () => items.filter((item) => item.bucket === 'running' || item.bucket === 'background'),
     [items],
@@ -76,9 +141,8 @@ export function ActivityView() {
   }
 
   const handleDismissAllInterrupted = () => {
-    const ids = collectInterruptedSessionIds(interrupted)
-    if (ids.length === 0) return
-    void dismissInterruptedSessions(ids)
+    if (dismissibleInterruptedIds.length === 0) return
+    void dismissInterruptedSessions(dismissibleInterruptedIds)
   }
 
   const handleOpenCompletedSession = (item: ActivitySession, opened: SessionSummary) => {
@@ -106,30 +170,12 @@ export function ActivityView() {
           <span>{t('activity.title')}</span>
           {items.length > 0 && <span className="tabular-nums">{items.length}</span>}
         </span>
-        <button
-          type="button"
-          onClick={() => setSidebarView('projects')}
-          className="kettu-activity-head__back"
-        >
-          {t('nav.projects')}
-        </button>
       </div>
 
       {items.length === 0 ? (
         <div className="kettu-activity-empty" data-activity-empty="">
-          <span className="kettu-activity-empty__icon" aria-hidden>
-            <Glyph icon={Activity01Icon} size={18} />
-          </span>
           <p className="kettu-activity-empty__title">{t('activity.emptyTitle')}</p>
           <p className="kettu-activity-empty__body">{t('activity.emptyBody')}</p>
-          <Button
-            variant="outline"
-            size="xs"
-            onClick={() => setSidebarView('projects')}
-            className="mt-1"
-          >
-            {t('activity.backToProjects')}
-          </Button>
         </div>
       ) : (
         <div className="flex flex-col gap-2">
@@ -152,14 +198,16 @@ export function ActivityView() {
               tabStopId={tabStopId}
               showHost={showHost}
               action={
-                <button
-                  type="button"
-                  data-activity-dismiss-all=""
-                  onClick={handleDismissAllInterrupted}
-                  className="kettu-activity-section__action"
-                >
-                  {t('activity.dismissAll')}
-                </button>
+                dismissibleInterruptedIds.length > 0 ? (
+                  <button
+                    type="button"
+                    data-activity-dismiss-all=""
+                    onClick={handleDismissAllInterrupted}
+                    className="kettu-activity-section__action"
+                  >
+                    {t('activity.dismissAll')}
+                  </button>
+                ) : undefined
               }
             />
           )}
@@ -279,8 +327,23 @@ function ActivityTaskItem({
 }) {
   const { t } = useTranslation('sidebar')
   const hostName = useHostLabel(item.hostId)
+  const byId = useSessionsStore((s) => s.byId)
+  const workflowSummary = useMemo(
+    () => summarizeActivityWorkflow(item.task, item.stepSessions, byId),
+    [byId, item.stepSessions, item.task],
+  )
+  const progressText = formatActivityWorkflowSummary(workflowSummary, item.task.status, {
+    needsApproval: t('activity.workflowNeedsApproval'),
+    needsApprovalStep: (step, completed, total) =>
+      t('activity.workflowNeedsApprovalStep', { step, completed, total }),
+    needsApprovalProgress: (completed, total) =>
+      t('activity.workflowNeedsApprovalProgress', { completed, total }),
+    progress: (completed, total) => t('activity.workflowProgress', { completed, total }),
+    completed: (completed, total) => t('activity.workflowCompleted', { completed, total }),
+  })
   const context = activityContextText(item, {
     noProjectLabel: t('project.noProject'),
+    progressText,
     hostName,
     showHost,
     separator: t('activity.separator'),
@@ -297,6 +360,7 @@ function ActivityTaskItem({
       context={context}
       footer={footer}
       onOpen={onOpen}
+      flat
     />
   )
 }
@@ -312,14 +376,61 @@ function ActivitySessionItem({
   showHost: boolean
   onOpen?: (opened: SessionSummary) => void
 }) {
+  if (item.botRole === 'main' && item.botId) {
+    return (
+      <BotMainActivityItem
+        item={item}
+        botId={item.botId}
+        tabStopId={tabStopId}
+        showHost={showHost}
+        onOpen={onOpen}
+      />
+    )
+  }
+  return (
+    <StandardOrBotWorkActivityItem
+      item={item}
+      tabStopId={tabStopId}
+      showHost={showHost}
+      onOpen={onOpen}
+    />
+  )
+}
+
+/** Bot 主对话活动行：左侧展示 Bot 折纸头像，副标题区分外部渠道或内置 Bot 对话。 */
+function BotMainActivityItem({
+  item,
+  botId,
+  tabStopId,
+  showHost,
+  onOpen,
+}: {
+  item: ActivitySession
+  botId: string
+  tabStopId: string | null
+  showHost: boolean
+  onOpen?: (opened: SessionSummary) => void
+}) {
   const { t } = useTranslation('sidebar')
   const hostName = useHostLabel(item.hostId)
+  const bot = useBotsStore((s) => s.byId[botId])
+  const channels = useBotChannels(botId)
+  const chat = bot ? botChatOfSession(bot, item.node.summary.id) : null
+  const channelView = chat?.channel
+    ? channels.find((ch) => ch.channelKey === chat.channel!.channelKey)
+    : undefined
+  const channelLabel = chat?.channel
+    ? channelView?.shortLabel.trim() || chat.channel.channelKey
+    : null
   const context = activityContextText(item, {
     noProjectLabel: t('project.noProject'),
+    botLabel: t('activity.botLabel'),
+    channelLabel,
     hostName,
     showHost,
     separator: t('activity.separator'),
   })
+  const contextIcon = chat?.channel ? <ChannelMark channel={channelView} size={11} /> : undefined
   const footer =
     item.bucket === 'interrupted' && item.node.summary.interrupted ? (
       <InterruptedRowActions summary={item.node.summary} />
@@ -329,6 +440,62 @@ function ActivitySessionItem({
       node={item.node}
       tabStopId={tabStopId}
       context={context}
+      contextIcon={contextIcon}
+      footer={footer}
+      onOpen={onOpen}
+      asBot
+    />
+  )
+}
+
+/** 普通项目会话与 Bot 工作会话活动行：bot_work 左侧保持 Agent 标志，副标题前置 12px 迷你 Bot 头像且遵循只读保护。 */
+function StandardOrBotWorkActivityItem({
+  item,
+  tabStopId,
+  showHost,
+  onOpen,
+}: {
+  item: ActivitySession
+  tabStopId: string | null
+  showHost: boolean
+  onOpen?: (opened: SessionSummary) => void
+}) {
+  const { t } = useTranslation('sidebar')
+  const hostName = useHostLabel(item.hostId)
+  const botOwner = useBotsStore((s) =>
+    item.botRole === 'work' && item.botId ? s.byId[item.botId] : undefined,
+  )
+  const context = activityContextText(item, {
+    noProjectLabel: t('project.noProject'),
+    botLabel: t('activity.botLabel'),
+    hostName,
+    showHost,
+    separator: t('activity.separator'),
+  })
+  const contextIcon =
+    item.botRole === 'work' && botOwner ? (
+      <BotAvatar
+        avatar={botOwner.avatar}
+        name={botOwner.name}
+        botId={botOwner.id}
+        size={12}
+        surface="sidebar"
+      />
+    ) : undefined
+  // bot_work 对用户只读，不展示直接写入主机的「继续执行 / 忽略」按钮。
+  const footer =
+    item.bucket === 'interrupted' &&
+    item.node.summary.interrupted &&
+    item.node.summary.origin !== 'bot_work' ? (
+      <InterruptedRowActions summary={item.node.summary} />
+    ) : undefined
+  return (
+    <SessionRow
+      node={item.node}
+      tabStopId={tabStopId}
+      context={context}
+      contextIcon={contextIcon}
+      statusOverride={item.botRole === 'work' ? item.status : undefined}
       footer={footer}
       onOpen={onOpen}
     />

@@ -1,0 +1,766 @@
+// 协调按智能体维度的纯静态模型服务商绑定、终端配置直写（自动加密备份）、只读配置发现与导入、
+// OpenCode 进程级 `OPENCODE_CONFIG_CONTENT` 注入镜像，以及会话静态直连启动参数装配。
+
+import os from 'node:os'
+import path from 'node:path'
+import type {
+  AgentDefaultProviderChoice,
+  AgentProviderBinding,
+  AgentProviderBindingUpdateInput,
+  AgentProviderSelectionInput,
+  AgentProvidersConfig,
+  DiscoveredConfigProvider,
+} from '@shared/agent-providers'
+import { resolveProviderRoute, supportsModelProviders } from '@shared/agent-providers'
+import type { Platform } from '@shared/platform'
+import type { ModelProvider, ProviderProtocol } from '@shared/providers'
+import type { AgentId, HarnessId } from '@shared/thread'
+import { ProtocolConversionError, type ProtocolBridgeSupervisor } from '../bridge'
+import type { SealedConfigBackups, SealedConfigBackupSummary } from '../config-backup'
+import { getEnv, type Env } from '../find-command'
+import {
+  buildOpenCodeProviderEntry,
+  buildSessionProviderLaunch,
+  clearTerminalProviderConfig,
+  discoverConfigProviders,
+  mergeOpenCodeConfigContent,
+  requireCompatibleProtocol,
+  resolveRequiredProviderRoute,
+  scanDiscoveredProvidersWithSecrets,
+  writeTerminalProviderConfig,
+  type SessionProviderLaunchSpec,
+  type TerminalConfigContext,
+} from './adapters'
+import { geminiProviderHome } from './gemini-home'
+import type { ProviderLibraryPort } from './port'
+
+export interface AgentContextResolver {
+  harnessOf(agentId: AgentId): HarnessId | null
+  nameOf(agentId: AgentId): string
+  envOf(agentId: AgentId): Env
+  configDirOf(agentId: AgentId): string | null
+  listAgentIds(): AgentId[]
+}
+
+export interface AgentProvidersPersistence {
+  read(agentId: AgentId): AgentProvidersConfig
+  write(agentId: AgentId, config: AgentProvidersConfig): Promise<void>
+  readAll(): Partial<Record<AgentId, AgentProvidersConfig>>
+}
+
+export interface AgentProviderManagerDeps {
+  agents: AgentContextResolver
+  persistence: AgentProvidersPersistence
+  platform: Platform
+  home?: string
+  port: ProviderLibraryPort
+  backups: SealedConfigBackups
+  /** Optional local protocol conversion supervisor; started only when a session needs conversion. */
+  bridge?: ProtocolBridgeSupervisor
+  /** Kettu's folder for the homes a harness on a provider runs with instead of the user's. */
+  harnessHomes?: string
+  log?: (level: 'info' | 'warn' | 'error', message: string) => void
+  onChange?: (agentId: AgentId, config: AgentProvidersConfig) => void
+  /** 当 OpenCode 智能体所需的 `OPENCODE_CONFIG_CONTENT` 镜像发生变化时通知宿主刷新进程环境。 */
+  onOpenCodeEnvChanged?: (agentId: AgentId) => void
+}
+
+/** Resolved session launch parameters (direct upstream or via a per-process protocol bridge lease). */
+export interface PreparedSessionProviderLaunch {
+  launch: SessionProviderLaunchSpec
+  providerId: string
+  protocol: ProviderProtocol
+  model: string
+  converted: boolean
+}
+
+interface OpenCodeCachedEntry {
+  providerKey: string
+  config: Record<string, unknown>
+}
+
+export class AgentProviderManager {
+  private port: ProviderLibraryPort
+  private unsubProviders: (() => void) | null = null
+  /** 按 OpenCode AgentId 缓存同步的 `OPENCODE_CONFIG_CONTENT` provider 列表，供同步 launchEnv 使用。 */
+  private readonly openCodeCache = new Map<AgentId, OpenCodeCachedEntry[]>()
+  /** 记录每个 OpenCode AgentId 上一次缓存的序列化摘要，用于检测真实变化。 */
+  private readonly openCodeDigest = new Map<AgentId, string>()
+
+  constructor(private readonly deps: AgentProviderManagerDeps) {
+    this.port = deps.port
+    this.attachPortListeners()
+  }
+
+  /** 替换底层的服务商库端口并重挂变更监听。 */
+  setPort(port: ProviderLibraryPort): void {
+    this.unsubProviders?.()
+    this.port = port
+    this.attachPortListeners()
+  }
+
+  dispose(): void {
+    this.unsubProviders?.()
+    this.unsubProviders = null
+  }
+
+  private attachPortListeners(): void {
+    this.unsubProviders =
+      this.port.onProvidersChanged?.(() => {
+        void this.refreshOpenCodeCache(true).catch((error: unknown) => {
+          this.deps.log?.('warn', `刷新 OpenCode 服务商注入配置失败: ${(error as Error).message}`)
+        })
+      }) ?? null
+  }
+
+  private terminalContext(agentId: AgentId): TerminalConfigContext {
+    const harnessId = this.deps.agents.harnessOf(agentId)
+    if (!harnessId || !supportsModelProviders(harnessId)) {
+      throw new Error(`Model providers are not supported for agent ${agentId}`)
+    }
+    return {
+      agentId,
+      harnessId,
+      env: this.deps.agents.envOf(agentId),
+      platform: this.deps.platform,
+      home: this.deps.home,
+      configDir: this.deps.agents.configDirOf(agentId),
+    }
+  }
+
+  getConfig(agentId: AgentId): AgentProvidersConfig {
+    return this.deps.persistence.read(agentId)
+  }
+
+  private async saveConfig(agentId: AgentId, next: AgentProvidersConfig): Promise<void> {
+    await this.deps.persistence.write(agentId, next)
+    if (this.deps.agents.harnessOf(agentId) === 'opencode') {
+      await this.refreshOpenCodeCacheForAgent(agentId, true)
+    }
+    this.deps.onChange?.(agentId, next)
+  }
+
+  /**
+   * 为启动中的智能体进程附加服务商环境（当前用于将绑定给 OpenCode 的 Kettu 服务商
+   * 无损合并至 `OPENCODE_CONFIG_CONTENT`，与技能目录注入和平共存）。
+   */
+  launchEnv(agentId: AgentId, env: Env): Env {
+    if (this.deps.agents.harnessOf(agentId) !== 'opencode') return env
+    const entries = this.openCodeCache.get(agentId)
+    if (!entries || entries.length === 0) return env
+    return {
+      ...env,
+      OPENCODE_CONFIG_CONTENT: mergeOpenCodeConfigContent(env.OPENCODE_CONFIG_CONTENT, entries),
+    }
+  }
+
+  /** 启动完成或服务商库变动后全量刷新所有 OpenCode 智能体的注入镜像。 */
+  async refreshOpenCodeCache(notify = false): Promise<void> {
+    for (const agentId of this.deps.agents.listAgentIds()) {
+      if (this.deps.agents.harnessOf(agentId) !== 'opencode') continue
+      await this.refreshOpenCodeCacheForAgent(agentId, notify)
+    }
+  }
+
+  private async refreshOpenCodeCacheForAgent(agentId: AgentId, notify: boolean): Promise<void> {
+    const config = this.getConfig(agentId)
+    const entries: OpenCodeCachedEntry[] = []
+    for (const binding of config.bindings) {
+      const provider = await this.port.getProvider(binding.providerId).catch(() => null)
+      if (!provider) continue
+      let protocol: ReturnType<typeof requireCompatibleProtocol>
+      try {
+        protocol = requireCompatibleProtocol('opencode', provider)
+      } catch {
+        continue
+      }
+      const baseUrl = provider.endpoints[protocol]
+      if (!baseUrl) continue
+      const apiKey = await this.port.readProviderKey(provider.id).catch(() => null)
+      if (!provider.isLocal && provider.authKind !== 'none' && !apiKey) continue
+      const model =
+        binding.mainModel ||
+        provider.models.find((m) => m.enabled)?.id ||
+        provider.models[0]?.id ||
+        ''
+      if (!model) continue
+      try {
+        const built = buildOpenCodeProviderEntry({
+          provider,
+          binding,
+          protocol,
+          baseUrl,
+          apiKey,
+          model,
+        })
+        entries.push({ providerKey: built.providerKey, config: built.config })
+      } catch {
+        // 忽略单个非法配置项，避免影响同智能体其它可用服务商。
+      }
+    }
+    const digest = JSON.stringify(entries)
+    const prev = this.openCodeDigest.get(agentId)
+    this.openCodeCache.set(agentId, entries)
+    this.openCodeDigest.set(agentId, digest)
+    if (notify && prev !== undefined && prev !== digest) {
+      this.deps.onOpenCodeEnvChanged?.(agentId)
+    }
+  }
+
+  /**
+   * 替换智能体绑定的服务商集合；既有绑定保留模型与终端配置，被移出的服务商自动清理终端配置。
+   */
+  async setSelectedProviders(
+    agentId: AgentId,
+    selections: readonly AgentProviderSelectionInput[],
+  ): Promise<AgentProvidersConfig> {
+    const ctx = this.terminalContext(agentId)
+    const current = this.getConfig(agentId)
+    const byId = new Map(current.bindings.map((b) => [b.providerId, b]))
+    const nextIds = new Set(selections.map((s) => s.providerId))
+
+    for (const removed of current.bindings) {
+      if (nextIds.has(removed.providerId)) continue
+      await this.disableTerminalForBinding(ctx, removed)
+    }
+
+    const nextBindings: AgentProviderBinding[] = []
+    for (const sel of selections) {
+      const provider = await this.port.getProvider(sel.providerId)
+      if (!provider) continue
+      // Verify the provider is reachable directly or via protocol conversion for this harness.
+      const routeWithConvert = resolveRequiredProviderRoute(ctx.harnessId, provider, {
+        convert: true,
+      })
+      const prev = byId.get(sel.providerId)
+      if (routeWithConvert.kind !== 'direct' && prev?.terminal?.enabled) {
+        await this.disableTerminalForBinding(ctx, prev)
+      }
+      const fallbackModel =
+        provider.models.find((m) => m.enabled)?.id ?? provider.models[0]?.id ?? ''
+      const mainModel = sel.mainModel?.trim() || prev?.mainModel || fallbackModel
+      const nextConvert = sel.convert !== undefined ? sel.convert : prev?.convert
+      nextBindings.push({
+        providerId: sel.providerId,
+        ...(mainModel ? { mainModel } : {}),
+        ...(sel.fastModel !== undefined
+          ? { fastModel: sel.fastModel }
+          : prev?.fastModel !== undefined
+            ? { fastModel: prev.fastModel }
+            : {}),
+        ...(sel.subagentModel !== undefined
+          ? { subagentModel: sel.subagentModel }
+          : prev?.subagentModel !== undefined
+            ? { subagentModel: prev.subagentModel }
+            : {}),
+        ...(sel.contextWindow !== undefined
+          ? { contextWindow: sel.contextWindow }
+          : prev?.contextWindow !== undefined
+            ? { contextWindow: prev.contextWindow }
+            : {}),
+        ...(prev?.terminal && routeWithConvert.kind === 'direct'
+          ? { terminal: prev.terminal }
+          : {}),
+        ...(typeof nextConvert === 'boolean' ? { convert: nextConvert } : {}),
+      })
+    }
+
+    let defaultSelection = current.defaultSelection ?? null
+    if (defaultSelection?.kind === 'provider' && !nextIds.has(defaultSelection.providerId)) {
+      defaultSelection = null
+    }
+
+    const next: AgentProvidersConfig = {
+      bindings: nextBindings,
+      ...(defaultSelection ? { defaultSelection } : {}),
+    }
+    await this.saveConfig(agentId, next)
+    return next
+  }
+
+  /** Updates a single provider binding's model roles, context window, terminal write, and conversion toggle. */
+  async updateBinding(
+    agentId: AgentId,
+    input: AgentProviderBindingUpdateInput,
+  ): Promise<AgentProvidersConfig> {
+    const ctx = this.terminalContext(agentId)
+    const provider = await this.port.getProvider(input.providerId)
+    if (!provider) throw new Error(`Unknown provider: ${input.providerId}`)
+    resolveRequiredProviderRoute(ctx.harnessId, provider, { convert: true })
+
+    const current = this.getConfig(agentId)
+    const existing = current.bindings.find((b) => b.providerId === input.providerId)
+    let nextTerminal = existing?.terminal
+    const nextConvert = input.convert !== undefined ? input.convert : existing?.convert
+
+    const fallbackModel = provider.models.find((m) => m.enabled)?.id ?? provider.models[0]?.id ?? ''
+    const resolvedMainModel =
+      input.mainModel !== undefined ? input.mainModel.trim() : existing?.mainModel || fallbackModel
+
+    const updatedBase: AgentProviderBinding = {
+      providerId: input.providerId,
+      ...(resolvedMainModel ? { mainModel: resolvedMainModel } : {}),
+      fastModel:
+        input.fastModel !== undefined
+          ? input.fastModel?.trim() || null
+          : (existing?.fastModel ?? null),
+      subagentModel:
+        input.subagentModel !== undefined
+          ? input.subagentModel?.trim() || null
+          : (existing?.subagentModel ?? null),
+      contextWindow:
+        input.contextWindow !== undefined
+          ? typeof input.contextWindow === 'number' && input.contextWindow > 0
+            ? input.contextWindow
+            : null
+          : (existing?.contextWindow ?? null),
+      ...(typeof nextConvert === 'boolean' ? { convert: nextConvert } : {}),
+    }
+
+    const effectiveRoute = resolveProviderRoute(ctx.harnessId, provider, updatedBase)
+
+    if (input.terminal) {
+      if (input.terminal.enabled) {
+        if (effectiveRoute.kind !== 'direct') {
+          throw new Error('Converted providers cannot be written to terminal configuration')
+        }
+        // Only one provider binding per agent may own top-level terminal config keys at a time.
+        for (const other of current.bindings) {
+          if (other.providerId !== input.providerId && other.terminal?.enabled) {
+            await this.disableTerminalForBinding(ctx, other)
+          }
+        }
+        nextTerminal = await this.enableTerminalForBinding(
+          ctx,
+          provider,
+          updatedBase,
+          effectiveRoute.protocol,
+          existing?.terminal,
+        )
+      } else if (existing?.terminal?.enabled) {
+        await this.disableTerminalForBinding(ctx, existing)
+        nextTerminal = {
+          enabled: false,
+          backedUp: existing.terminal.backedUp,
+        }
+      } else {
+        nextTerminal = {
+          enabled: false,
+          backedUp: existing?.terminal?.backedUp,
+        }
+      }
+    } else if (effectiveRoute.kind !== 'direct' && existing?.terminal?.enabled) {
+      await this.disableTerminalForBinding(ctx, existing)
+      nextTerminal = {
+        enabled: false,
+        backedUp: existing.terminal.backedUp,
+      }
+    }
+
+    const nextBinding: AgentProviderBinding = {
+      ...updatedBase,
+      ...(nextTerminal ? { terminal: nextTerminal } : {}),
+    }
+
+    const others = current.bindings.map((b) => {
+      if (b.providerId === input.providerId) return nextBinding
+      if (input.terminal?.enabled && b.terminal?.enabled) {
+        return {
+          ...b,
+          terminal: { ...b.terminal, enabled: false },
+        }
+      }
+      return b
+    })
+    const bindings = existing ? others : [...others, nextBinding]
+    const next: AgentProvidersConfig = {
+      bindings,
+      ...(current.defaultSelection ? { defaultSelection: current.defaultSelection } : {}),
+    }
+    await this.saveConfig(agentId, next)
+    return next
+  }
+
+  /** 断开智能体与某个服务商的绑定并清理 Kettu 曾写入的终端配置项。 */
+  async disconnectProvider(agentId: AgentId, providerId: string): Promise<AgentProvidersConfig> {
+    const current = this.getConfig(agentId)
+    return this.setSelectedProviders(
+      agentId,
+      current.bindings.filter((b) => b.providerId !== providerId),
+    )
+  }
+
+  /** 设置智能体新建会话的默认来源（官方账号或某个已绑定的服务商与模型）。 */
+  async setDefaultSelection(
+    agentId: AgentId,
+    choice: AgentDefaultProviderChoice | null,
+  ): Promise<AgentProvidersConfig> {
+    const current = this.getConfig(agentId)
+    if (choice?.kind === 'provider') {
+      if (!current.bindings.some((b) => b.providerId === choice.providerId)) {
+        throw new Error(`Provider ${choice.providerId} is not selected for ${agentId}`)
+      }
+    }
+    const next: AgentProvidersConfig = {
+      bindings: current.bindings,
+      ...(choice ? { defaultSelection: choice } : {}),
+    }
+    await this.saveConfig(agentId, next)
+    return next
+  }
+
+  /** 列出从指定智能体配置文件中只读发现的第三方服务商或本机反代。 */
+  async discoverForAgent(agentId: AgentId): Promise<DiscoveredConfigProvider[]> {
+    const harnessId = this.deps.agents.harnessOf(agentId)
+    if (!harnessId || !supportsModelProviders(harnessId)) return []
+    const [presets, existingProviders] = await Promise.all([
+      this.port.listPresets().catch(() => []),
+      this.port.listProviders().catch(() => []),
+    ])
+    const found = await discoverConfigProviders({
+      ...this.terminalContext(agentId),
+      presets,
+      existingProviders,
+    })
+    const boundIds = new Set(this.getConfig(agentId).bindings.map((b) => b.providerId))
+    return found.filter((item) => !item.matchedProviderId || !boundIds.has(item.matchedProviderId))
+  }
+
+  /** 只读扫描所有支持模型服务商的智能体配置目录并按文件与地址去重。 */
+  async discoverAll(): Promise<DiscoveredConfigProvider[]> {
+    const [presets, existingProviders] = await Promise.all([
+      this.port.listPresets().catch(() => []),
+      this.port.listProviders().catch(() => []),
+    ])
+    const results: DiscoveredConfigProvider[] = []
+    const seen = new Set<string>()
+    for (const agentId of this.deps.agents.listAgentIds()) {
+      const harnessId = this.deps.agents.harnessOf(agentId)
+      if (!harnessId || !supportsModelProviders(harnessId)) continue
+      const boundIds = new Set(this.getConfig(agentId).bindings.map((b) => b.providerId))
+      const found = await discoverConfigProviders({
+        ...this.terminalContext(agentId),
+        presets,
+        existingProviders,
+      }).catch(() => [])
+      for (const item of found) {
+        if (item.matchedProviderId && boundIds.has(item.matchedProviderId)) continue
+        const dedupKey = `${item.sourceFile}\0${item.protocol}\0${item.baseUrl}`
+        if (seen.has(dedupKey)) continue
+        seen.add(dedupKey)
+        results.push(item)
+      }
+    }
+    return results
+  }
+
+  /** 列出某智能体的终端配置加密备份列表（按时间倒序）。 */
+  listTerminalBackups(agentId: AgentId): Promise<SealedConfigBackupSummary[]> {
+    return this.deps.backups.list(agentId)
+  }
+
+  /** 从指定加密备份恢复智能体的终端配置文件。 */
+  restoreTerminalBackup(agentId: AgentId, backupId: string): Promise<void> {
+    return this.deps.backups.restore(agentId, backupId)
+  }
+
+  /**
+   * 将只读发现的配置条目导入到 Kettu 服务商库（并默认绑定至该智能体）。
+   * 绝不修改或删除用户的原始配置文件，同时完整保留本机反代的令牌、authKind 与 headers。
+   */
+  async importDiscoveredProvider(params: {
+    agentId: AgentId
+    discoveredId: string
+    name: string
+    bindAgent?: boolean
+  }): Promise<{ provider: ModelProvider; config: AgentProvidersConfig }> {
+    const ctx = this.terminalContext(params.agentId)
+    const [presets, existingProviders] = await Promise.all([
+      this.port.listPresets().catch(() => []),
+      this.port.listProviders().catch(() => []),
+    ])
+    const found = (
+      await scanDiscoveredProvidersWithSecrets({
+        ...ctx,
+        presets,
+        existingProviders,
+      })
+    ).find((entry) => entry.discovered.id === params.discoveredId)
+    if (!found) {
+      throw new Error('The discovered provider entry is no longer present in the config file')
+    }
+
+    const { discovered, key } = found
+    let provider: ModelProvider
+    if (discovered.matchedProviderId) {
+      const existing = await this.port.getProvider(discovered.matchedProviderId)
+      if (!existing) throw new Error('Matched provider no longer exists')
+      provider = existing
+    } else {
+      provider = await this.port.importProvider({
+        name: params.name.trim() || discovered.matchedPresetName || discovered.hostLabel,
+        ...(discovered.matchedPresetId ? { presetId: discovered.matchedPresetId } : {}),
+        endpoints: { [discovered.protocol]: discovered.baseUrl },
+        ...(key ? { key } : {}),
+        authKind: discovered.authKind,
+        ...(discovered.headers && Object.keys(discovered.headers).length > 0
+          ? { headers: discovered.headers }
+          : {}),
+        ...(discovered.model
+          ? {
+              models: [
+                {
+                  id: discovered.model,
+                  name: discovered.model,
+                  ...(discovered.contextWindow ? { contextWindow: discovered.contextWindow } : {}),
+                },
+                ...(discovered.fastModel && discovered.fastModel !== discovered.model
+                  ? [{ id: discovered.fastModel, name: discovered.fastModel }]
+                  : []),
+              ],
+            }
+          : {}),
+      })
+    }
+
+    const current = this.getConfig(params.agentId)
+    let config = current
+    if (params.bindAgent !== false && !current.bindings.some((b) => b.providerId === provider.id)) {
+      const mainModel = discovered.model ?? provider.models[0]?.id ?? ''
+      config = await this.setSelectedProviders(params.agentId, [
+        ...current.bindings,
+        {
+          providerId: provider.id,
+          mainModel,
+          ...(discovered.fastModel ? { fastModel: discovered.fastModel } : {}),
+          ...(discovered.subagentModel ? { subagentModel: discovered.subagentModel } : {}),
+          ...(discovered.contextWindow ? { contextWindow: discovered.contextWindow } : {}),
+        },
+      ])
+    }
+
+    return { provider, config }
+  }
+
+  /**
+   * Builds per-session launch configuration for a selected model provider:
+   * - Direct connection (unchanged) when the agent and provider share a protocol;
+   * - On-demand local protocol conversion with a per-process session token lease when protocols
+   *   differ and conversion is enabled on the binding.
+   */
+  async prepareSessionLaunch(params: {
+    agentId: AgentId
+    providerId: string
+    model: string
+  }): Promise<PreparedSessionProviderLaunch> {
+    const harnessId = this.deps.agents.harnessOf(params.agentId)
+    if (!harnessId || !supportsModelProviders(harnessId)) {
+      throw new Error(`Model providers are not supported for ${params.agentId}`)
+    }
+    const provider = await this.port.getProvider(params.providerId)
+    if (!provider) throw new Error(`Provider ${params.providerId} not found`)
+
+    const config = this.getConfig(params.agentId)
+    const binding: AgentProviderBinding = config.bindings.find(
+      (b) => b.providerId === params.providerId,
+    ) ?? {
+      providerId: params.providerId,
+      mainModel: params.model,
+    }
+    const resolvedModel =
+      params.model ||
+      binding.mainModel ||
+      provider.models.find((m) => m.enabled)?.id ||
+      provider.models[0]?.id ||
+      ''
+    const modelMeta = provider.models.find((m) => m.id === resolvedModel) ?? null
+    const route = resolveRequiredProviderRoute(harnessId, provider, binding, modelMeta)
+
+    if (route.kind === 'direct') {
+      const protocol = route.protocol
+      const endpoint = provider.endpoints[protocol]
+      if (!endpoint) {
+        throw new Error(`${provider.name} has no ${protocol} endpoint`)
+      }
+      const apiKey = await this.port.readProviderKey(provider.id)
+      if (!provider.isLocal && provider.authKind !== 'none' && !apiKey) {
+        throw new Error(`No API key is stored for ${provider.name}`)
+      }
+
+      const launch = await this.withHarnessHome(
+        params.agentId,
+        harnessId,
+        buildSessionProviderLaunch({
+          harnessId,
+          provider,
+          binding,
+          protocol,
+          model: resolvedModel,
+          baseUrl: endpoint,
+          apiKey,
+        }),
+      )
+
+      // Refresh cached OpenCode provider mirror when a session picks a newly bound provider.
+      if (harnessId === 'opencode' && launch.opencodeProviderEntry) {
+        const currentEntries = this.openCodeCache.get(params.agentId) ?? []
+        if (
+          !currentEntries.some((e) => e.providerKey === launch.opencodeProviderEntry!.providerKey)
+        ) {
+          const nextEntries = [
+            ...currentEntries,
+            {
+              providerKey: launch.opencodeProviderEntry.providerKey,
+              config: launch.opencodeProviderEntry.config,
+            },
+          ]
+          this.openCodeCache.set(params.agentId, nextEntries)
+          this.openCodeDigest.set(params.agentId, JSON.stringify(nextEntries))
+        }
+      }
+
+      return {
+        launch,
+        providerId: params.providerId,
+        protocol,
+        model: resolvedModel,
+        converted: false,
+      }
+    }
+
+    const upstreamEndpoint = provider.endpoints[route.upstreamProtocol]
+    if (!upstreamEndpoint) {
+      throw new Error(`${provider.name} has no ${route.upstreamProtocol} endpoint`)
+    }
+    const apiKey = await this.port.readProviderKey(provider.id)
+    if (!provider.isLocal && provider.authKind !== 'none' && !apiKey) {
+      throw new Error(`No API key is stored for ${provider.name}`)
+    }
+    if (!this.deps.bridge) {
+      throw new ProtocolConversionError('Protocol conversion sidecar is unavailable on this host', {
+        stage: 'startup',
+      })
+    }
+
+    const lease = await this.deps.bridge.acquireLease({
+      agentId: params.agentId,
+      upstreamUrl: upstreamEndpoint,
+      agentProtocol: route.agentProtocol,
+      upstreamProtocol: route.upstreamProtocol,
+      authKind: provider.authKind,
+      apiKey,
+      headers: provider.headers,
+    })
+
+    const bridgeBaseUrl =
+      route.agentProtocol === 'responses'
+        ? `${lease.origin}/v1`
+        : route.agentProtocol === 'gemini'
+          ? `${lease.origin}/v1beta`
+          : lease.origin
+    // Agent talks to the local sidecar with its per-process bearer token; the real key and
+    // upstream custom headers stay inside the sidecar's memory.
+    const bridgeProviderView: ModelProvider = {
+      ...provider,
+      authKind: 'bearer',
+      headers: {},
+    }
+    let launch: SessionProviderLaunchSpec
+    try {
+      launch = await this.withHarnessHome(
+        params.agentId,
+        harnessId,
+        buildSessionProviderLaunch({
+          harnessId,
+          provider: bridgeProviderView,
+          binding,
+          protocol: route.agentProtocol,
+          model: resolvedModel,
+          baseUrl: bridgeBaseUrl,
+          apiKey: lease.token,
+        }),
+      )
+    } catch (error) {
+      lease.release()
+      throw error
+    }
+
+    return {
+      launch: {
+        ...launch,
+        bridgeLease: {
+          token: lease.token,
+          upstreamProtocol: route.upstreamProtocol,
+          release: () => lease.release(),
+        },
+      },
+      providerId: params.providerId,
+      protocol: route.upstreamProtocol,
+      model: resolvedModel,
+      converted: true,
+    }
+  }
+
+  /** Gemini CLI on a provider runs with a home of Kettu's own, so it never writes the user's settings. */
+  private async withHarnessHome(
+    agentId: AgentId,
+    harnessId: HarnessId,
+    launch: SessionProviderLaunchSpec,
+  ): Promise<SessionProviderLaunchSpec> {
+    if (harnessId !== 'gemini') return launch
+    if (!this.deps.harnessHomes) {
+      throw new Error('Gemini CLI cannot use a model provider on this host')
+    }
+    const userHome =
+      getEnv(this.deps.agents.envOf(agentId), 'GEMINI_CLI_HOME', this.deps.platform)?.trim() ||
+      this.deps.home ||
+      os.homedir()
+    const root = path.join(this.deps.harnessHomes, 'gemini', agentId.replace(/[^\w.~-]/g, '_'))
+    const home = await geminiProviderHome(root, userHome)
+    return { ...launch, env: { ...launch.env, GEMINI_CLI_HOME: home } }
+  }
+
+  private async enableTerminalForBinding(
+    ctx: TerminalConfigContext,
+    provider: ModelProvider,
+    binding: AgentProviderBinding,
+    protocol: ReturnType<typeof requireCompatibleProtocol>,
+    previous?: AgentProviderBinding['terminal'],
+  ): Promise<NonNullable<AgentProviderBinding['terminal']>> {
+    const endpoint = provider.endpoints[protocol]
+    if (!endpoint) {
+      throw new Error(`${provider.name} has no ${protocol} endpoint`)
+    }
+    // 始终读取真实密钥，绝不对本机反代强行清空令牌；仅远程且需要鉴权时强制要求存在密钥。
+    const directKey = await this.port.readProviderKey(provider.id)
+    if (!provider.isLocal && provider.authKind !== 'none' && !directKey) {
+      throw new Error(`No API key is stored for ${provider.name}`)
+    }
+    const { backupId } = await writeTerminalProviderConfig({
+      ...ctx,
+      provider,
+      binding,
+      protocol,
+      baseUrl: endpoint,
+      token: directKey,
+      backups: this.deps.backups,
+    })
+    return {
+      enabled: true,
+      backedUp: Boolean(previous?.backedUp || backupId !== null),
+    }
+  }
+
+  private async disableTerminalForBinding(
+    ctx: TerminalConfigContext,
+    binding: AgentProviderBinding,
+  ): Promise<void> {
+    if (binding.terminal?.enabled) {
+      await clearTerminalProviderConfig({
+        ...ctx,
+        providerId: binding.providerId,
+        backups: this.deps.backups,
+      }).catch(() => {})
+    }
+  }
+}

@@ -2,9 +2,17 @@
 // avatars, cross-computer targets, plugin-provided external channels, Routines,
 // 6-step dispatch ledger, confirmation cards and starter templates.
 
-import { isAgentId, type AgentId } from './agents'
+import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from './agents'
 import type { BotDelivery } from './bot-delivery'
-import type { WorkflowPermissionMode } from './permission-modes'
+import type { MediaFile, MediaGrant } from './media'
+import {
+  botModeAllowedByCeiling,
+  isRankedHarness,
+  modeOptionIdFor,
+  normalizeModeAlias,
+  resolveWorkflowStepPermission,
+  type WorkflowPermissionMode,
+} from './permission-modes'
 import type { Platform } from './platform'
 import {
   isBotChannelReplyLength,
@@ -18,12 +26,14 @@ import {
 } from './plugin-bot-channels'
 import type { PluginSetting, PluginTexts } from './plugins'
 import {
+  askingModeForScope,
   isPermissionScope,
   isTimeLimit,
   type PermissionScope,
   type TimeLimitMinutes,
 } from './routines'
 import type {
+  ConfigOption,
   FormValues,
   FromSession,
   QuestionAnswer,
@@ -358,6 +368,8 @@ export type BotTargetAccessOutcome =
       projectMode: BotHostProjectMode
       projectPaths: string[]
       level?: BotGrantLevel
+      /** True when the user explicitly promoted an unregistered local folder to a sidebar project. */
+      promotedProject?: true
     }
   | { decision: 'decline' | 'expired' | 'ended' }
 
@@ -373,7 +385,8 @@ export const BOT_MAX_GRANTS = 200
 
 /**
  * One resource a Bot may touch. A computer grant covers every project on it, including ones
- * added later; hostId null is the Bot's home computer.
+ * added later; hostId null is the Bot's home computer. An `mcp_tool` grant persistently allows
+ * one concrete MCP tool (`server` + exact `tool` name, never a blanket router wildcard).
  */
 export type BotGrant =
   | {
@@ -386,11 +399,44 @@ export type BotGrant =
     }
   | { kind: 'computer'; hostId: string | null; hostName?: string; level: BotGrantLevel }
   | { kind: 'ssh'; serverId: string; name?: string; level: BotSshGrantLevel }
+  | { kind: 'mcp_tool'; server: string; tool: string; grantedAt?: number }
+
+/** A Bot grant referencing a computer, registered project, or extra folder. */
+export type BotPlaceGrant = Extract<BotGrant, { kind: 'project' | 'folder' | 'computer' }>
+
+/** A Bot grant persistently allowing one concrete MCP tool (`server` + exact `tool`). */
+export type BotMcpToolGrant = Extract<BotGrant, { kind: 'mcp_tool' }>
+
+/** Whether `grant` targets a computer, registered project, or folder (as opposed to SSH or MCP tool). */
+export function isBotPlaceGrant(grant: BotGrant): grant is BotPlaceGrant {
+  return grant.kind === 'project' || grant.kind === 'folder' || grant.kind === 'computer'
+}
+
+/** How a webhook entry verifies incoming calls. */
+export const BOT_WEBHOOK_AUTH_MODES = ['signature', 'token', 'none'] as const
+export type BotWebhookAuthMode = (typeof BOT_WEBHOOK_AUTH_MODES)[number]
+
+/** Valid HTTP header name for a custom static-token header (RFC 9110 token subset). */
+export const BOT_WEBHOOK_AUTH_HEADER_RE = /^[A-Za-z0-9-]+$/
+export const BOT_WEBHOOK_AUTH_HEADER_CHARS = 64
+
+export function isBotWebhookAuthMode(value: unknown): value is BotWebhookAuthMode {
+  return typeof value === 'string' && (BOT_WEBHOOK_AUTH_MODES as readonly string[]).includes(value)
+}
+
+/** Lower-cased valid custom auth header name, or null when empty or invalid. */
+export function cleanBotWebhookAuthHeader(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const text = value.trim().toLowerCase()
+  if (!text || text.length > BOT_WEBHOOK_AUTH_HEADER_CHARS) return null
+  if (!BOT_WEBHOOK_AUTH_HEADER_RE.test(text)) return null
+  return text
+}
 
 /**
  * A webhook entry: an address whose every call opens a work session in the Bot's own folder, the
- * instruction as its prompt and the request's body as data. The secret that signs calls stays in
- * the home computer's key store, never here.
+ * instruction as its prompt and the request's parameters/body as data. The secret stays in the
+ * home computer's key store, never here.
  */
 export interface BotWebhook {
   /** The entry id in the address, made at random by the home computer. */
@@ -404,6 +450,10 @@ export interface BotWebhook {
   callbackUrl: string | null
   /** Off: every call is turned down until it is on again. */
   enabled: boolean
+  /** How incoming calls are authenticated; absent stored entries default to `signature`. */
+  authMode: BotWebhookAuthMode
+  /** Optional custom HTTP header name checked in `token` mode (lower-cased). */
+  authHeader?: string
   /** The granted project a call's work runs in; absent: the Bot's own folder. */
   project?: BotChannelProject
   createdAt: number
@@ -418,6 +468,9 @@ export interface BotWebhookInput {
   maxLevel?: BotWebhook['maxLevel']
   callbackUrl?: string | null
   enabled?: boolean
+  authMode?: BotWebhookAuthMode
+  /** Custom HTTP header name for `token` mode; null clears it. */
+  authHeader?: string | null
   /** null clears it, so calls work in the Bot's own folder. */
   project?: BotChannelProject | null
 }
@@ -563,6 +616,7 @@ export function normalizeBotWebhooks(raw: unknown): BotWebhook[] {
     const createdAt =
       typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : 0
     const project = parseBotChannelProject(o.project)
+    const authHeader = cleanBotWebhookAuthHeader(o.authHeader)
     seen.add(o.id)
     out.push({
       id: o.id,
@@ -572,6 +626,9 @@ export function normalizeBotWebhooks(raw: unknown): BotWebhook[] {
       callbackUrl: cleanBotWebhookUrl(o.callbackUrl),
       // Entries saved before the switch were always on.
       enabled: o.enabled !== false,
+      // Entries saved before authMode always enforced HMAC signatures.
+      authMode: isBotWebhookAuthMode(o.authMode) ? o.authMode : 'signature',
+      ...(authHeader ? { authHeader } : {}),
       ...(project ? { project } : {}),
       createdAt,
       secretAt:
@@ -589,31 +646,31 @@ export interface BotTargetRef {
   projectName?: string
 }
 
-/** Per-Bot configurable runtime guardrails. */
+/** 单个 Bot 可选的防跑飞运行限额；各项为 null 表示无限制。 */
 export interface BotLimits {
-  /** Maximum concurrent in-flight work sessions for this Bot. */
-  maxConcurrent: number
-  /** Maximum work sessions this Bot can dispatch per local calendar day. */
-  maxDaily: number
-  /** Single work session timeout in minutes. */
-  timeLimitMinutes: TimeLimitMinutes
-  /** Maximum unattended back-and-forth wakeups before pausing for the user. */
-  maxUnattendedRounds: number
+  /** 该 Bot 最多同时运行的工作会话数；null 表示无限制。 */
+  maxConcurrent: number | null
+  /** 该 Bot 每日最多派发的无人值守工作会话数；null 表示无限制。 */
+  maxDaily: number | null
+  /** 触发类工作会话的单次运行时长上限（分钟）；null 表示无限制。 */
+  timeLimitMinutes: TimeLimitMinutes | null
+  /** 无人值守来回唤醒次数上限；null 表示无限制。 */
+  maxUnattendedRounds: number | null
 }
 
-/** Host-wide Bot settings persisted in SettingsFile.bots. */
+/** 持久化在 SettingsFile.bots 中的整机全局 Bot 配置。 */
 export interface BotGlobalSettings {
-  /** Combined concurrency cap across all Bots on this host. */
-  maxConcurrent: number
-  /** Whether agents inside normal sessions may invoke handoff_to_bot. */
+  /** 本机所有 Bot 合起来最多同时运行的工作会话数；null 表示无限制。 */
+  maxConcurrent: number | null
+  /** 普通会话中的智能体是否允许调用 handoff_to_bot。 */
   allowAgentHandoff: boolean
 }
 
 export const DEFAULT_BOT_LIMITS: Readonly<BotLimits> = {
-  maxConcurrent: 3,
-  maxDaily: 50,
-  timeLimitMinutes: 60,
-  maxUnattendedRounds: 10,
+  maxConcurrent: null,
+  maxDaily: null,
+  timeLimitMinutes: null,
+  maxUnattendedRounds: null,
 }
 
 /** Which of a Bot's moments show a notification: waiting for the user, done, or not done. */
@@ -721,7 +778,7 @@ export function botHandoffTitle(title: string | null | undefined, text: string):
 }
 
 export const DEFAULT_BOT_GLOBAL_SETTINGS: Readonly<BotGlobalSettings> = {
-  maxConcurrent: 6,
+  maxConcurrent: null,
   allowAgentHandoff: true,
 }
 
@@ -813,6 +870,8 @@ export interface BotChat {
   sessionId: string | null
   /** Set from the first message; empty until then. */
   title: string
+  /** 是否由用户手动重命名过；为 true 时派发或返工任务不再自动覆盖对话名称。 */
+  titleManuallySet?: true
   archived: boolean
   createdAt: number
   updatedAt: number
@@ -1018,6 +1077,156 @@ export function botChatLevel(
   return LEVEL_RANK[level] <= LEVEL_RANK[ceiling] ? level : ceiling
 }
 
+/** Harnesses whose every tool call Kettu answers inside a Bot's level; others ask the user. */
+export const BOT_GATED_HARNESSES: ReadonlySet<string> = new Set(['claude-code', 'codex', 'pi'])
+
+/**
+ * 判断该 Bot 对话是否默认继承目标智能体的全局默认权限模式（`settings.startModes[agentId]`）：
+ * 仅当为个人对话（非外部渠道、非外部群聊），且对话自身与 Bot 均未显式固定权限级别时才继承。
+ */
+export function shouldBotChatInheritAgentStartMode(
+  bot: Pick<Bot, 'chatLevel'>,
+  chat: Pick<BotChat, 'kind' | 'level' | 'channel'> | null | undefined,
+): boolean {
+  if (chat?.kind === 'channel' || isBotOutsideChat(chat)) return false
+  return chat?.level === undefined && bot.chatLevel === undefined
+}
+
+function botWorkflowPermissionOfLevel(level: BotGrantLevel): WorkflowPermissionMode {
+  if (level === 'full') return 'full-access'
+  if (level === 'commands') return 'auto'
+  if (level === 'write') return 'accept-edits'
+  return 'ask'
+}
+
+function botScopeLevelOfGrant(level: BotGrantLevel): PermissionScope['level'] {
+  if (level === 'read') return 'read'
+  if (level === 'write') return 'edit'
+  return 'commands'
+}
+
+/**
+ * 解析未启动 Bot 对话输入框中应展示的原生权限模式值，使其与后端 `createBotMainSession` 的实际启动模式完全一致，
+ * 避免首条消息发出后权限胶囊发生跳变：
+ * 1. 用户在空输入框手动选择的 `explicitMode`（受外部群聊上限约束）优先级最高；
+ * 2. 个人对话且未显式固定 `chat.level` / `bot.chatLevel` 时，继承「设置 › 智能体」中的 `agentStartMode`
+ *    （若为分级 Harness 的满权限模式但当前宿主禁用了完全访问选项，则与后端一致安全收口为最高非满权限模式）；
+ * 3. 其余场景按 `botChatLevel(bot, chat)` 与后端 `configureBotLevel` / `botChatLevelPlan` 对齐映射；
+ * 4. 均未命中时回退至 `fallbackValue`。
+ */
+export function resolveBotEmptyPermissionMode(params: {
+  agentId: AgentId
+  bot: Pick<Bot, 'chatLevel' | 'channels'>
+  chat: Pick<BotChat, 'kind' | 'level' | 'channel'> | null | undefined
+  choices: readonly { value: string }[]
+  explicitMode?: string | null
+  agentStartMode?: string | null
+  fallbackValue: string
+}): string {
+  const { agentId, bot, chat, choices, explicitMode, agentStartMode, fallbackValue } = params
+  const harness = harnessOf(agentId)
+  const ranked = isRankedHarness(harness)
+  const outside = isBotOutsideChat(chat)
+  const ceiling = botChatCeiling(bot, chat)
+  const hasChoice = (value: string): boolean => choices.some((choice) => choice.value === value)
+  const findChoice = (pred: (value: string) => boolean): string | null =>
+    choices.find((choice) => pred(choice.value))?.value ?? null
+
+  const syntheticModeConfig: ConfigOption[] = [
+    {
+      id: modeOptionIdFor(agentId) ?? 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: fallbackValue,
+      choices: choices.map((choice) => ({ value: choice.value, name: choice.value })),
+    },
+  ]
+  const offersFullAccess = choices.some((choice) => isFullAccessMode(choice.value))
+
+  // 1. 用户在空输入框手动选择的原生权限模式（外部群聊仍受入口上限约束）。
+  const trimmedExplicit = typeof explicitMode === 'string' ? explicitMode.trim() : ''
+  if (trimmedExplicit.length > 0) {
+    const normalizedExplicit = ranked
+      ? normalizeModeAlias(harness, trimmedExplicit)
+      : trimmedExplicit
+    if (
+      hasChoice(normalizedExplicit) &&
+      (!outside || botModeAllowedByCeiling(agentId, normalizedExplicit, ceiling))
+    ) {
+      return normalizedExplicit
+    }
+  }
+
+  // 2. 个人对话未固定 Bot/对话级别时，继承目标智能体的全局默认权限模式。
+  if (shouldBotChatInheritAgentStartMode(bot, chat)) {
+    const trimmedStart = typeof agentStartMode === 'string' ? agentStartMode.trim() : ''
+    if (trimmedStart.length > 0) {
+      const normalizedStart = ranked ? normalizeModeAlias(harness, trimmedStart) : trimmedStart
+      if (hasChoice(normalizedStart)) {
+        return normalizedStart
+      }
+      if (ranked && isFullAccessMode(normalizedStart) && !offersFullAccess) {
+        const clamped = resolveWorkflowStepPermission({
+          policy: { source: 'explicit', level: 'full-access' },
+          targetAgentId: agentId,
+          targetConfig: syntheticModeConfig,
+          allowFullAccess: false,
+        }).mode?.value
+        if (clamped && hasChoice(clamped)) return clamped
+      }
+    }
+  }
+
+  // 3. 回退到 Bot 对话级别，与后端 configureBotLevel / botChatLevelPlan 完全对齐。
+  const level = botChatLevel(bot, chat)
+  if (level === 'full') {
+    const full = findChoice((value) => isFullAccessMode(value))
+    if (full) return full
+    if (ranked) {
+      const clamped = resolveWorkflowStepPermission({
+        policy: { source: 'explicit', level: 'full-access' },
+        targetAgentId: agentId,
+        targetConfig: syntheticModeConfig,
+        allowFullAccess: false,
+      }).mode?.value
+      if (clamped && hasChoice(clamped)) return clamped
+    }
+  } else if (BOT_GATED_HARNESSES.has(harness)) {
+    const asking = askingModeForScope(agentId, botScopeLevelOfGrant(level))
+    if (asking && hasChoice(asking)) return asking
+  } else if (ranked) {
+    const mapped = resolveWorkflowStepPermission({
+      policy: { source: 'explicit', level: botWorkflowPermissionOfLevel(level) },
+      targetAgentId: agentId,
+      targetConfig: syntheticModeConfig,
+      allowFullAccess: offersFullAccess,
+    }).mode?.value
+    if (mapped && hasChoice(mapped)) return mapped
+  } else {
+    const asking = askingModeForScope(agentId, botScopeLevelOfGrant(level))
+    if (asking && hasChoice(asking)) return asking
+    const fallbackMapped =
+      level === 'commands'
+        ? findChoice(
+            (v) => v === 'auto' || v === 'agent' || v === 'workspace-write' || v === 'build',
+          )
+        : level === 'write'
+          ? findChoice(
+              (v) =>
+                v === 'accept-edits' ||
+                v === 'acceptEdits' ||
+                v === 'workspace-write' ||
+                v === 'edit' ||
+                v === 'build',
+            )
+          : findChoice((v) => v === 'default' || v === 'read-only' || v === 'ask' || v === 'plan')
+    if (fallbackMapped) return fallbackMapped
+  }
+
+  return fallbackValue
+}
+
 /**
  * The open chat a channel conversation holds. A Bot has one connection per channel, so the channel
  * and the platform's chat id name it, across a bot reconnected under a new connection.
@@ -1076,6 +1285,7 @@ export function parseBotChat(raw: unknown): BotChat | null {
     kind: o.kind,
     sessionId: typeof o.sessionId === 'string' && o.sessionId.length > 0 ? o.sessionId : null,
     title: cleanChatText(o.title, BOT_CHAT_TITLE_CHARS),
+    ...(o.titleManuallySet === true ? { titleManuallySet: true as const } : {}),
     archived: o.archived === true,
     createdAt,
     updatedAt: Math.max(createdAt, time(o.updatedAt)),
@@ -1171,7 +1381,7 @@ export interface Bot {
    * Bot 的全部对话列表，当前默认对话排在首位。
    */
   chats?: BotChat[]
-  /** The level new chats start at; absent means `DEFAULT_BOT_CHAT_LEVEL`. */
+  /** The level new chats start at; absent lets personal chats follow each agent's global default permission mode (or `DEFAULT_BOT_CHAT_LEVEL` when unset). */
   chatLevel?: BotGrantLevel
   /** Which notifications it shows; absent means all of them. */
   notify?: BotNotify
@@ -1199,6 +1409,8 @@ export interface BotView extends Bot {
   roleMarkdown: string
   /** This device has its own main conversation and does not list the host's Bot chats. */
   guestMainOnly?: true
+  /** ROLE.md 磁盘内容的 SHA-256 十六进制哈希，供客户端与工具写回时进行冲突保护。 */
+  roleHash?: string
   /** Computers and projects derived from `grants` for clients that still read the host list. */
   authorizedHosts: BotAuthorizedHost[]
   /** Always 'ask': a missing grant shows a card. */
@@ -1224,10 +1436,14 @@ export interface BotView extends Bot {
   memoryCount: number
   lastActivityAt: number | null
   /**
-   * What a webhook entry's address starts with, its id following; null while the home computer
-   * is not signed in to a Kettu account, which webhook entries need.
+   * What a webhook entry's address starts with, its id following; null when neither an account
+   * (official connectors) nor a webhook-capable self-hosted relay is active.
    */
   webhookBaseUrl?: string | null
+  /** Which relay carries this Bot's webhooks (`official` or `own-relay`); absent from older hosts. */
+  webhookSource?: 'official' | 'own-relay' | null
+  /** Set when a self-hosted relay is active without official cloud but does not advertise `webhooks`. */
+  webhookUnavailable?: 'own_relay_upgrade_required' | null
   /** The latest calls of its webhook entries, the newest first; absent from older hosts. */
   webhookDeliveries?: BotWebhookDelivery[]
   /** Group replies kept for the owner to send; absent from hosts that predate them. */
@@ -1270,10 +1486,14 @@ export interface BotGrantAsk {
   entryId: string
   /** The project asked for; null for a whole computer. */
   projectName: string | null
+  /** The computer asked for (null for the Bot's home host); absent for SSH asks or older hosts. */
+  hostId?: string | null
   hostName: string
   level: BotGrantLevel
   /** When the card stops waiting. */
   expiresAt: number
+  /** True when this card asks to register an unregistered local folder as a sidebar project. */
+  registerProjectOnly?: true
   /** An ask for an SSH server instead, `hostName` being its endpoint. */
   ssh?: { alias: string; level: BotSshGrantLevel }
 }
@@ -1339,9 +1559,11 @@ export interface BotChanges {
   limits?: Partial<BotLimits>
   channels?: BotChannelsConfig
   roleMarkdown?: string
+  /** 写入 ROLE.md 时的预期基准内容 SHA-256 哈希；与磁盘现状不一致时拒绝覆盖。 */
+  expectedRoleHash?: string
   paused?: boolean
-  /** The level new chats start at; chats already open keep theirs. */
-  chatLevel?: BotGrantLevel
+  /** The level new chats start at; chats already open keep theirs. Null clears any Bot-specific pin so personal chats follow each agent's global default permission mode. */
+  chatLevel?: BotGrantLevel | null
   /** The switches given replace the kept ones. */
   notify?: Partial<BotNotify>
   /** The collaboration switches given replace the kept ones. */
@@ -1498,6 +1720,8 @@ export interface BotRequest {
   /** Optional speed tier forwarded from `start_session(service_tier: ...)`. */
   serviceTier?: string | null
   worktree: boolean
+  /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
+  repositories?: string[]
   branch: string | null
   /** Real session ID created on the target host once dispatched. */
   sessionId: string | null
@@ -1560,11 +1784,157 @@ export interface BotRequest {
   delivery?: BotDelivery
 }
 
+/**
+ * Whether a Bot work request has ended and may be permanently deleted along with its work
+ * session(s). Queued, running, waiting, approval-pending, or actively delivering requests stay
+ * protected.
+ */
+export function canDeleteBotRequest(request: Pick<BotRequest, 'status' | 'delivery'>): boolean {
+  if (!BOT_TERMINAL_STATUSES.has(request.status)) return false
+  if (request.delivery?.steps?.some((step) => step.state === 'running')) return false
+  return true
+}
+
+/**
+ * Whether a user may manually delete an archived session from Settings > Archived sessions.
+ * Non-Bot-work sessions follow regular deletion rules; Bot work sessions require both archived
+ * state and finished execution (no active turn, pending sub-work, pending permissions, or active
+ * Bot request).
+ */
+export function canUserDeleteBotWorkSession(
+  session: {
+    origin?: string
+    bot?: { role?: string } | null
+    status?: string
+    archivedAt?: number | null
+    workPending?: boolean
+    permissionCount?: number
+  },
+  linkedRequest?: Pick<BotRequest, 'status' | 'delivery'> | null,
+): boolean {
+  if (!isBotWorkSession(session)) return true
+  if (!session.archivedAt) return false
+  if (
+    isWorkingSessionStatus(session.status) ||
+    session.workPending === true ||
+    (session.permissionCount ?? 0) > 0
+  ) {
+    return false
+  }
+  if (linkedRequest && !canDeleteBotRequest(linkedRequest)) return false
+  return true
+}
+
 /** Whether a session is a Bot-owned work session (read-only to the user). */
 export function isBotWorkSession(
   session: { origin?: string; bot?: { role?: string } | null } | null | undefined,
 ): boolean {
   return Boolean(session && (session.origin === 'bot_work' || session.bot?.role === 'work'))
+}
+
+/**
+ * Whether a linked Bot work request is still actively executing or awaiting approval, so its
+ * work session must stay protected from user-initiated archiving.
+ */
+export function isActiveBotRequest(
+  request: Pick<BotRequest, 'status' | 'archivedAt'> | null | undefined,
+): boolean {
+  if (!request || request.archivedAt !== null) return false
+  return (
+    request.status === 'received' ||
+    request.status === 'running' ||
+    request.status === 'waiting_user'
+  )
+}
+
+/** 判断一条 Bot 工作请求是否正处于等待用户审批状态（含审批超时释放槽位但卡片仍开启的情形）。 */
+export function isBotRequestAwaitingApproval(
+  request: Pick<BotRequest, 'status' | 'archivedAt' | 'escalatedEntryId'>,
+): boolean {
+  if (request.archivedAt !== null) return false
+  if (request.status === 'waiting_user') return true
+  return request.status === 'approval_timeout' && Boolean(request.escalatedEntryId)
+}
+
+/**
+ * 按工作会话 ID 查找最新的关联 `BotRequest`：
+ * 优先匹配未归档、未被取代（`!supersededBy`）且处于待审批/活跃状态的记录，
+ * 避免同一工作会话返工或重跑后误命中历史终态记录。
+ */
+export function findBotWorkRequest(
+  requests: Iterable<BotRequest> | Record<string, BotRequest>,
+  workSessionId: string,
+): BotRequest | undefined {
+  const list =
+    Symbol.iterator in requests
+      ? (requests as Iterable<BotRequest>)
+      : Object.values(requests as Record<string, BotRequest>)
+  let best: BotRequest | undefined
+  let bestRank = -1
+  for (const req of list) {
+    if (req.sessionId !== workSessionId) continue
+    const rank =
+      req.archivedAt === null && !req.supersededBy && isBotRequestAwaitingApproval(req)
+        ? 4
+        : req.archivedAt === null && !req.supersededBy && !BOT_TERMINAL_STATUSES.has(req.status)
+          ? 3
+          : req.archivedAt === null && !req.supersededBy
+            ? 2
+            : req.archivedAt === null
+              ? 1
+              : 0
+    if (rank > bestRank || (rank === bestRank && best && req.updatedAt >= best.updatedAt)) {
+      best = req
+      bestRank = rank
+    }
+  }
+  return best
+}
+
+/** Bot 工作会话内待审批工具条目的前端渲染与响应路由决策。 */
+export type BotWorkPermissionDisplay =
+  | {
+      /** 在工作会话内就地渲染原生权限审批卡（与普通会话/Bot 主对话一致）。 */
+      mode: 'inline'
+      /**
+       * 提交审批响应的目标会话 ID：
+       * - 同主机时发往 `workSessionId`（后端按 `(workSessionId, requestId)` 精确命中 BotManager，
+       *   兼顾多并发权限请求与幂等保护）；
+       * - 跨主机且已知 `escalatedSessionId` 时发往 `escalatedSessionId`（直接路由至 Bot 所在主机，
+       *   统一结算两端并维护并发槽位与 `heldAnswers`）。
+       */
+      respondSessionId: string
+    }
+  | {
+      /** 正由 Bot 自主处理中，或用户已审批但因槽位占满排队等待续跑，暂展示只读处理中提示条。 */
+      mode: 'bot_handling'
+    }
+
+/** 决定桌面端/Web 端在 `bot_work` 会话内如何展示待处理权限请求并路由审批操作。 */
+export function resolveBotWorkPermissionDisplay(params: {
+  workSessionId: string
+  workRequest: BotRequest | undefined
+  botsLoaded: boolean
+  workHostId: string | null
+  escalatedHostId?: string | null
+}): BotWorkPermissionDisplay {
+  const { workSessionId, workRequest, botsLoaded, workHostId, escalatedHostId } = params
+  if (!workRequest) {
+    // Bot 列表加载完毕但仍无匹配任务记录（如跨机未连接 Bot 主机或孤儿工作会话），允许就地审批避免卡死。
+    return botsLoaded
+      ? { mode: 'inline', respondSessionId: workSessionId }
+      : { mode: 'bot_handling' }
+  }
+  if (isBotRequestAwaitingApproval(workRequest)) {
+    const escalatedSessionId = workRequest.escalatedSessionId ?? null
+    const crossHostEscalation =
+      escalatedSessionId !== null && escalatedHostId !== undefined && escalatedHostId !== workHostId
+    return {
+      mode: 'inline',
+      respondSessionId: crossHostEscalation ? escalatedSessionId : workSessionId,
+    }
+  }
+  return { mode: 'bot_handling' }
 }
 
 /** A queued request's place in line: the lower goes first. */
@@ -1718,6 +2088,7 @@ export type BotChangeFailReason =
   | 'agent_unusable'
   | 'unsafe_folder'
   | 'not_found'
+  | 'role_conflict'
 
 export const BOT_CHANGE_FAIL_REASONS: readonly BotChangeFailReason[] = [
   'handle_taken',
@@ -1726,6 +2097,7 @@ export const BOT_CHANGE_FAIL_REASONS: readonly BotChangeFailReason[] = [
   'agent_unusable',
   'unsafe_folder',
   'not_found',
+  'role_conflict',
 ]
 
 export function isBotChangeFailReason(value: unknown): value is BotChangeFailReason {
@@ -1808,13 +2180,76 @@ export interface BotMemoryProposal {
   createdAt: number
 }
 
-/** `bots.workspaceRead`: a text file's preview. */
+/** One segment in a Bot space subfolder breadcrumb trail. */
+export interface BotSpaceBreadcrumb {
+  segment: string
+  /** Workspace-relative POSIX path up to and including this segment. */
+  path: string
+  /** Matches the top-level space section when this is the first segment, or null. */
+  part: BotSpacePart | null
+}
+
+const SPACE_PART_BY_FOLDER: Readonly<Record<string, BotSpacePart>> = {
+  [BOT_SPACE_FOLDERS.notes]: 'notes',
+  [BOT_SPACE_FOLDERS.inbox]: 'inbox',
+  [BOT_SPACE_FOLDERS.temp]: 'temp',
+}
+
+/** Splits a workspace-relative folder path into clean POSIX segments. */
+export function normalizeBotSpaceFolderPath(folderPath: string | null | undefined): string | null {
+  if (!folderPath) return null
+  const segments = folderPath
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter((segment) => segment !== '' && segment !== '.' && segment !== '..')
+  return segments.length > 0 ? segments.join('/') : null
+}
+
+/**
+ * Parent folder when stepping back from a Bot space subfolder; null returns to the grouped root.
+ * Stepping back from a direct child of notes/inbox/tmp returns to the grouped root where it sits.
+ */
+export function botSpaceFolderParent(folderPath: string | null | undefined): string | null {
+  const normalized = normalizeBotSpaceFolderPath(folderPath)
+  if (!normalized) return null
+  const segments = normalized.split('/')
+  if (segments.length <= 1) return null
+  if (segments.length === 2 && SPACE_PART_BY_FOLDER[segments[0]!] !== undefined) return null
+  return segments.slice(0, -1).join('/')
+}
+
+/** Breadcrumb segments for a Bot space subfolder path. */
+export function botSpaceBreadcrumbs(folderPath: string | null | undefined): BotSpaceBreadcrumb[] {
+  const normalized = normalizeBotSpaceFolderPath(folderPath)
+  if (!normalized) return []
+  const segments = normalized.split('/')
+  return segments.map((segment, index) => ({
+    segment,
+    path: segments.slice(0, index + 1).join('/'),
+    part: index === 0 ? (SPACE_PART_BY_FOLDER[segment] ?? null) : null,
+  }))
+}
+
+/** `bots.workspaceRead`: a file's preview, text or media grant. */
 export interface BotWorkspaceFileContent {
   path: string
   content: string
   truncated: boolean
   size: number
   binary: boolean
+  /** The workspace's real absolute path on the Bot's home computer. */
+  workspacePath?: string
+  /** Media or document preview grant when the file is an image, audio, video, or document. */
+  media?: MediaGrant
+}
+
+/**
+ * `bots.workspaceRead` as a paired device receives it from `agent-host`: media is described rather
+ * than granted on main's media scheme; main (`HostSessions`) or the web client upgrades `mediaFile`
+ * into a `media` grant streamed through `media.read`.
+ */
+export interface DeviceBotWorkspaceFileContent extends Omit<BotWorkspaceFileContent, 'media'> {
+  mediaFile?: Omit<MediaFile, 'path'>
 }
 
 /** The most a workspace text preview reads (512 KB). */
@@ -1845,6 +2280,8 @@ export type BotRemoteCall =
       /** Optional speed tier requested by `start_session`. */
       serviceTier?: string | null
       worktree?: boolean
+      /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
+      repositories?: string[]
       /** True when dispatching to a Bot-only extra folder (must not be added to sidebar projects). */
       extraFolder?: boolean
       bot: BotSessionRef
@@ -1891,10 +2328,25 @@ export type BotWorkDeliveryOp =
 export type BotWorkDeliveryAnswer =
   { delivery: BotDelivery | null } | { result: 'removed' | 'kept' | 'gone' } | Record<string, never>
 
-/** 桌面主进程 / daemon 经 `account_context` 返回的账号上下文载荷。 */
+/** Resolved Bot webhook ingress route (official connectors or self-hosted relay). */
+export interface BotWebhookRoute {
+  kind: 'official' | 'own-relay'
+  /** Base HTTP/HTTPS origin without trailing slash. */
+  url: string
+  /** Bearer credential for this exact target only (Kettu OAuth token for official; own-relay key for own-relay). */
+  token: string | null
+  /** Optional SPKI SHA-256 TLS pin for IP-based self-hosted relays. */
+  pin?: string | null
+}
+
+/** 桌面主进程 / daemon 经 `account_context` 返回的账号与 Webhook 路由上下文载荷。 */
 export interface BotAccountContextData {
   hostId: string
   accessToken: string | null
+  /** Resolved webhook ingress route when available; absent from older hosts/mocks. */
+  webhookRoute?: BotWebhookRoute | null
+  /** Reason webhooks cannot connect when own-relay is active without official cloud. */
+  webhookUnavailable?: 'own_relay_upgrade_required' | null
 }
 
 /** Result returned by the main/remote-host bridge. */
@@ -1903,7 +2355,7 @@ export type BotRemoteAnswer =
   | { ok: false; code: 'offline' | 'not_found' | 'failed'; message: string }
 
 /**
- * 从 `account_context` 桥接结果中提取主机标识与访问令牌。
+ * 从 `account_context` 桥接结果中提取主机标识、访问令牌与可选的 Webhook 路由目标。
  * 除标准字符串外，也向下兼容误传 `{ token: string }` 对象形态的历史主进程响应。
  */
 export function parseBotAccountContext(
@@ -1913,7 +2365,12 @@ export function parseBotAccountContext(
   if (!answer.ok || !answer.data || typeof answer.data !== 'object') {
     return { hostId: fallbackHostId, accessToken: null }
   }
-  const record = answer.data as { hostId?: unknown; accessToken?: unknown }
+  const record = answer.data as {
+    hostId?: unknown
+    accessToken?: unknown
+    webhookRoute?: unknown
+    webhookUnavailable?: unknown
+  }
   const rawHostId = typeof record.hostId === 'string' ? record.hostId.trim() : ''
   const rawToken = record.accessToken
   let extractedToken: string | null = null
@@ -1925,9 +2382,35 @@ export function parseBotAccountContext(
       extractedToken = nested.trim() || null
     }
   }
+  let webhookRoute: BotWebhookRoute | null | undefined
+  if (record.webhookRoute === null) {
+    webhookRoute = null
+  } else if (record.webhookRoute && typeof record.webhookRoute === 'object') {
+    const r = record.webhookRoute as Record<string, unknown>
+    if (
+      (r.kind === 'official' || r.kind === 'own-relay') &&
+      typeof r.url === 'string' &&
+      r.url.trim().length > 0
+    ) {
+      webhookRoute = {
+        kind: r.kind,
+        url: r.url.trim().replace(/\/+$/, ''),
+        token: typeof r.token === 'string' && r.token.trim().length > 0 ? r.token.trim() : null,
+        pin: typeof r.pin === 'string' && r.pin.trim().length > 0 ? r.pin.trim() : null,
+      }
+    }
+  }
+  const webhookUnavailable =
+    record.webhookUnavailable === 'own_relay_upgrade_required'
+      ? 'own_relay_upgrade_required'
+      : record.webhookUnavailable === null
+        ? null
+        : undefined
   return {
     hostId: rawHostId || fallbackHostId,
     accessToken: extractedToken,
+    ...(webhookRoute !== undefined ? { webhookRoute } : {}),
+    ...(webhookUnavailable !== undefined ? { webhookUnavailable } : {}),
   }
 }
 
@@ -1935,6 +2418,7 @@ export function parseBotAccountContext(
 export type BotRemoteEvent =
   | { kind: 'host_online'; hostId: string; hostName: string }
   | { kind: 'host_offline'; hostId: string }
+  | { kind: 'host_renamed'; hostId: string; hostName: string }
   | {
       kind: 'session_update'
       hostId: string
@@ -1956,6 +2440,7 @@ export type BotRemoteEvent =
       /** When the work session last reported its change ready to deliver. */
       deliveryAt?: number | null
     }
+  | { kind: 'session_removed'; hostId: string; sessionId: string }
 
 /** What a session looks like to the Bot that started it, read again after its computer came back. */
 export interface BotWorkSessionState {
@@ -2025,21 +2510,21 @@ export const BOT_EXAMPLES: readonly BotExampleSpec[] = [
     defaultHandle: 'dev',
     avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
     scope: { level: 'commands', web: true },
-    limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 4 },
+    limits: { ...DEFAULT_BOT_LIMITS },
   },
   {
     id: 'pr-reviewer',
     defaultHandle: 'reviewer',
     avatar: { kind: 'preset', preset: 'owl', palette: 'indigo' },
     scope: { level: 'read', web: false },
-    limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 3 },
+    limits: { ...DEFAULT_BOT_LIMITS },
   },
   {
     id: 'ci-oncall',
     defaultHandle: 'oncall',
     avatar: { kind: 'preset', preset: 'penguin', palette: 'amber' },
     scope: { level: 'commands', web: true },
-    limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 2, timeLimitMinutes: 30 },
+    limits: { ...DEFAULT_BOT_LIMITS },
   },
 ]
 
@@ -2177,7 +2662,8 @@ export function isBotTargetAccessOutcome(value: unknown): value is BotTargetAcce
       Array.isArray(o.projectPaths) &&
       o.projectPaths.length <= BOT_MAX_TARGETS &&
       o.projectPaths.every((p) => typeof p === 'string' && p.trim().length > 0) &&
-      (o.level === undefined || isBotGrantLevel(o.level))
+      (o.level === undefined || isBotGrantLevel(o.level)) &&
+      (o.promotedProject === undefined || o.promotedProject === true)
     )
   }
   return false
@@ -2196,17 +2682,51 @@ const GRANT_KEYS: Record<BotGrant['kind'], ReadonlySet<string>> = {
   folder: new Set(['kind', 'hostId', 'hostName', 'path', 'name', 'level']),
   computer: new Set(['kind', 'hostId', 'hostName', 'level']),
   ssh: new Set(['kind', 'serverId', 'name', 'level']),
+  mcp_tool: new Set(['kind', 'server', 'tool', 'grantedAt']),
+}
+
+/** Valid concrete MCP server or tool identifier: non-empty, no whitespace, wildcards, or control characters. */
+const BOT_MCP_IDENTIFIER_RE = /^[^\s*?,;]+$/
+
+function isValidBotMcpIdentifier(value: string): boolean {
+  if (!BOT_MCP_IDENTIFIER_RE.test(value)) return false
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) return false
+  }
+  return true
 }
 
 /** Whether a value is a well-formed grant with no unknown keys. */
 export function isBotGrant(value: unknown): value is BotGrant {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
   const o = value as Record<string, unknown>
-  if (o.kind !== 'project' && o.kind !== 'folder' && o.kind !== 'computer' && o.kind !== 'ssh') {
+  if (
+    o.kind !== 'project' &&
+    o.kind !== 'folder' &&
+    o.kind !== 'computer' &&
+    o.kind !== 'ssh' &&
+    o.kind !== 'mcp_tool'
+  ) {
     return false
   }
   if (!Object.keys(o).every((key) => GRANT_KEYS[o.kind as BotGrant['kind']].has(key))) return false
   const optionalText = (v: unknown) => v === undefined || (typeof v === 'string' && v.length <= 200)
+  if (o.kind === 'mcp_tool') {
+    if (typeof o.server !== 'string' || typeof o.tool !== 'string') return false
+    const server = o.server.trim()
+    const tool = o.tool.trim()
+    return (
+      server.length > 0 &&
+      server.length <= 128 &&
+      isValidBotMcpIdentifier(server) &&
+      tool.length > 0 &&
+      tool.length <= 256 &&
+      isValidBotMcpIdentifier(tool) &&
+      (o.grantedAt === undefined ||
+        (typeof o.grantedAt === 'number' && Number.isFinite(o.grantedAt) && o.grantedAt >= 0))
+    )
+  }
   if (o.kind === 'ssh') {
     return (
       typeof o.serverId === 'string' &&
@@ -2628,6 +3148,20 @@ export function normalizeBotProjectPath(projectPath: string, platform: Platform)
   const isAbsolute = trimmed.startsWith('/')
   const segments = normalizeSegments(trimmed.split('/'), !isAbsolute)
   return isAbsolute ? `/${segments.join('/')}` : segments.join('/')
+}
+
+/** Whether `targetPath` is equal to `rootPath` or a descendant path inside it on `platform`. */
+export function isBotPathEqualOrInside(
+  targetPath: string,
+  rootPath: string,
+  platform: Platform,
+): boolean {
+  const target = normalizeBotProjectPath(targetPath, platform)
+  const root = normalizeBotProjectPath(rootPath, platform)
+  if (!target || !root) return false
+  if (target === root) return true
+  const sep = platform === 'win32' ? '\\' : '/'
+  return target.startsWith(root.endsWith(sep) ? root : `${root}${sep}`)
 }
 
 /** Extracts the folder basename of a project path using the target host's platform separators. */
@@ -3363,16 +3897,43 @@ export function resolveAuthorizedTarget(
   }
 
   const matchExtraFolder = (): AuthorizedBotTargetResult | null => {
-    const folder = rule.extraFolders.find(
+    const exact = rule.extraFolders.find(
       (item) => normalizeBotProjectPath(item.path, hostInfo.platform) === wantKey,
     )
+    let folder = exact
+    if (!folder) {
+      let bestLen = -1
+      for (const item of rule.extraFolders) {
+        if (!isBotPathEqualOrInside(cleanPath, item.path, hostInfo.platform)) continue
+        const itemKey = normalizeBotProjectPath(item.path, hostInfo.platform)
+        if (
+          itemKey.length > bestLen ||
+          (itemKey.length === bestLen && item.access === 'write' && folder?.access !== 'write')
+        ) {
+          folder = item
+          bestLen = itemKey.length
+        }
+      }
+    }
     if (!folder) return null
-    const safety = checkBotExtraFolderSafety(folder.path, hostInfo.platform)
-    if (!safety.ok) {
+    const targetPath = exact ? folder.path : cleanPath
+    const rootSafety = checkBotExtraFolderSafety(folder.path, hostInfo.platform)
+    if (!rootSafety.ok) {
       return {
         ok: false,
         code: 'dangerous_path',
-        reason: safety.reason,
+        reason: rootSafety.reason,
+        host: hostInfo,
+      }
+    }
+    const targetSafety = exact
+      ? rootSafety
+      : checkBotExtraFolderSafety(targetPath, hostInfo.platform)
+    if (!targetSafety.ok) {
+      return {
+        ok: false,
+        code: 'dangerous_path',
+        reason: targetSafety.reason,
         host: hostInfo,
       }
     }
@@ -3380,8 +3941,10 @@ export function resolveAuthorizedTarget(
       ok: true,
       host: hostInfo,
       project: {
-        path: folder.path,
-        name: folder.name || botProjectBasename(folder.path, hostInfo.platform),
+        path: targetPath,
+        name: exact
+          ? folder.name || botProjectBasename(folder.path, hostInfo.platform)
+          : botProjectBasename(targetPath, hostInfo.platform),
       },
       source: 'extra_folder',
       folderAccess: folder.access,
@@ -3511,20 +4074,13 @@ export function resolveOfflineBotProject(
 export function isBotLimits(value: unknown): value is BotLimits {
   if (typeof value !== 'object' || value === null) return false
   const o = value as Record<string, unknown>
+  const validIntOrNull = (v: unknown, min: number, max: number): boolean =>
+    v === null || (typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max)
   return (
-    typeof o.maxConcurrent === 'number' &&
-    Number.isInteger(o.maxConcurrent) &&
-    o.maxConcurrent >= BOT_MAX_CONCURRENT_MIN &&
-    o.maxConcurrent <= BOT_MAX_CONCURRENT_MAX &&
-    typeof o.maxDaily === 'number' &&
-    Number.isInteger(o.maxDaily) &&
-    o.maxDaily >= BOT_MAX_DAILY_MIN &&
-    o.maxDaily <= BOT_MAX_DAILY_MAX &&
-    isTimeLimit(o.timeLimitMinutes) &&
-    typeof o.maxUnattendedRounds === 'number' &&
-    Number.isInteger(o.maxUnattendedRounds) &&
-    o.maxUnattendedRounds >= BOT_MAX_ROUNDS_MIN &&
-    o.maxUnattendedRounds <= BOT_MAX_ROUNDS_MAX
+    validIntOrNull(o.maxConcurrent, BOT_MAX_CONCURRENT_MIN, BOT_MAX_CONCURRENT_MAX) &&
+    validIntOrNull(o.maxDaily, BOT_MAX_DAILY_MIN, BOT_MAX_DAILY_MAX) &&
+    (o.timeLimitMinutes === null || isTimeLimit(o.timeLimitMinutes)) &&
+    validIntOrNull(o.maxUnattendedRounds, BOT_MAX_ROUNDS_MIN, BOT_MAX_ROUNDS_MAX)
   )
 }
 
@@ -3532,10 +4088,11 @@ export function isBotGlobalSettings(value: unknown): value is BotGlobalSettings 
   if (typeof value !== 'object' || value === null) return false
   const o = value as Record<string, unknown>
   return (
-    typeof o.maxConcurrent === 'number' &&
-    Number.isInteger(o.maxConcurrent) &&
-    o.maxConcurrent >= BOT_GLOBAL_CONCURRENT_MIN &&
-    o.maxConcurrent <= BOT_GLOBAL_CONCURRENT_MAX &&
+    (o.maxConcurrent === null ||
+      (typeof o.maxConcurrent === 'number' &&
+        Number.isInteger(o.maxConcurrent) &&
+        o.maxConcurrent >= BOT_GLOBAL_CONCURRENT_MIN &&
+        o.maxConcurrent <= BOT_GLOBAL_CONCURRENT_MAX)) &&
     typeof o.allowAgentHandoff === 'boolean'
   )
 }
@@ -3667,12 +4224,20 @@ export function computeBotStatus(
   return 'idle'
 }
 
-/** Clamps and fills missing fields in a partial BotLimits object. */
+/** 归一化并裁剪部分传入的 BotLimits；显式传 null 或缺省均表示无限制。 */
 export function normalizeBotLimits(partial?: Partial<BotLimits>): BotLimits {
-  const clamp = (value: unknown, min: number, max: number, fallback: number): number =>
-    typeof value === 'number' && Number.isInteger(value)
-      ? Math.min(max, Math.max(min, value))
-      : fallback
+  const clamp = (
+    value: unknown,
+    min: number,
+    max: number,
+    fallback: number | null,
+  ): number | null => {
+    if (value === null) return null
+    if (typeof value === 'number' && Number.isInteger(value)) {
+      return Math.min(max, Math.max(min, value))
+    }
+    return fallback
+  }
   return {
     maxConcurrent: clamp(
       partial?.maxConcurrent,
@@ -3686,9 +4251,12 @@ export function normalizeBotLimits(partial?: Partial<BotLimits>): BotLimits {
       BOT_MAX_DAILY_MAX,
       DEFAULT_BOT_LIMITS.maxDaily,
     ),
-    timeLimitMinutes: isTimeLimit(partial?.timeLimitMinutes)
-      ? partial.timeLimitMinutes
-      : DEFAULT_BOT_LIMITS.timeLimitMinutes,
+    timeLimitMinutes:
+      partial?.timeLimitMinutes === null
+        ? null
+        : isTimeLimit(partial?.timeLimitMinutes)
+          ? partial.timeLimitMinutes
+          : DEFAULT_BOT_LIMITS.timeLimitMinutes,
     maxUnattendedRounds: clamp(
       partial?.maxUnattendedRounds,
       BOT_MAX_ROUNDS_MIN,
@@ -3742,6 +4310,120 @@ export function parseLeadingBotMention(text: string): { handle: string; body: st
     handle: match[1]!.toLowerCase(),
     body: (match[2] ?? '').trim(),
   }
+}
+
+/** 句中 `@handle` 命中的真实 Bot 摘要，用于向底层 Agent 注入隐藏交接引导。 */
+export interface BotMentionTarget {
+  id: string
+  name: string
+  handle: string
+  paused?: boolean
+}
+
+/** 普通会话中 `handoff_to_bot` 工具的当前可用状态。 */
+export type BotMentionGuidanceMode = 'enabled' | 'disabled_by_setting' | 'mcp_unavailable'
+
+/**
+ * 匹配文本中符合词边界的 `@handle`（与 `parseLeadingBotMention` 使用同一套 handle 字符规范）：
+ * - 允许中文、标点、空白等紧贴（如「让@auditor帮我审一下」「Ask @auditor.」）；
+ * - 排除邮箱（`foo@auditor.com`）、域名/文件名（`@auditor.com`、`@auditor.ts`）、
+ *   路径/作用域包（`@scope/pkg`、`/path/@auditor`）及超长标识符。
+ */
+const INLINE_BOT_MENTION_RE =
+  /(?<![a-zA-Z0-9._+/\\@-])@([a-z0-9][a-z0-9_-]{0,31})(?![a-zA-Z0-9_@/-]|\\|\.[a-zA-Z0-9])/gi
+
+/** 提取消息文本中出现的所有候选 Bot handle（统一转小写，按首次出现顺序去重）。 */
+export function extractBotMentionHandles(text: string): string[] {
+  if (!text.includes('@')) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  INLINE_BOT_MENTION_RE.lastIndex = 0
+  for (
+    let match = INLINE_BOT_MENTION_RE.exec(text);
+    match;
+    match = INLINE_BOT_MENTION_RE.exec(text)
+  ) {
+    const handle = match[1]!.toLowerCase()
+    if (seen.has(handle)) continue
+    seen.add(handle)
+    out.push(handle)
+  }
+  return out
+}
+
+/** 清洗 Bot 名称中的换行和尖括号，避免在 `<kettu-bot-mention>` 隐藏块中破坏标签边界。 */
+function cleanMentionBotName(name: string): string {
+  return (
+    name
+      .replace(/[\r\n<>]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim() || 'Bot'
+  )
+}
+
+/**
+ * 为普通会话中提及的真实 Bot 构造仅发往底层 Agent 的 `<kettu-bot-mention>` 隐藏引导块；
+ * 仅在命中真实可见 Bot 时返回非空文本，无命中时返回 null。
+ */
+export function buildBotMentionGuidance(
+  targets: readonly BotMentionTarget[],
+  mode: BotMentionGuidanceMode,
+): string | null {
+  if (targets.length === 0) return null
+  const lines = targets.map((bot) => {
+    const label = `"${cleanMentionBotName(bot.name)}" (@${bot.handle})`
+    return bot.paused ? `- ${label} [paused]` : `- ${label}`
+  })
+  const firstActive = targets.find((bot) => !bot.paused)
+  const firstHandle = targets[0]!.handle
+  const anyPaused = targets.some((bot) => bot.paused === true)
+  const body: string[] = ['The user mentioned existing Kettu Bot(s):', ...lines]
+  if (mode === 'enabled') {
+    if (firstActive) {
+      body.push(
+        `If the user wants to delegate a task to any active Bot above, you MUST call \`handoff_to_bot\` with its handle (for example \`bot: "@${firstActive.handle}"\`).`,
+      )
+      body.push(
+        'NEVER call `start_session` or `invoke_subagent` to impersonate a Bot or recreate its persona as an ordinary sub-session.',
+      )
+      if (anyPaused) {
+        body.push(
+          'Paused Bots cannot accept `handoff_to_bot`; tell the user to unpause them or start a message with `@handle <task>` to reach them directly.',
+        )
+      }
+      body.push(
+        'If the user is only discussing or referencing the Bot rather than delegating work, reply normally without calling `handoff_to_bot`.',
+      )
+    } else {
+      body.push(
+        'Paused Bots cannot accept `handoff_to_bot` right now. NEVER call `start_session` or `invoke_subagent` to impersonate a Bot or recreate its persona as an ordinary sub-session.',
+      )
+      body.push(
+        `If the user wants to assign work to a paused Bot, tell them it is paused and that they can unpause it or start a message with \`@handle <task>\` (for example \`@${firstHandle} ...\`) to reach it directly. If they are only discussing the Bot, reply normally.`,
+      )
+    }
+  } else if (mode === 'disabled_by_setting') {
+    body.push(
+      'Calling `handoff_to_bot` from regular sessions is currently disabled in Settings (Settings -> Bots -> Allow agent handoff).',
+    )
+    body.push(
+      'NEVER call `start_session` or `invoke_subagent` to impersonate a Bot or recreate its persona as an ordinary sub-session.',
+    )
+    body.push(
+      `If the user wants to delegate work to any of these Bots, tell them they can start a message with \`@handle <task>\` (for example \`@${firstHandle} ...\`) to hand off directly, or enable agent handoff in Settings -> Bots. If they are only discussing the Bot, reply normally.`,
+    )
+  } else {
+    body.push(
+      '`handoff_to_bot` is unavailable in this session because Kettu MCP tools are not connected.',
+    )
+    body.push(
+      'NEVER call `start_session` or `invoke_subagent` to impersonate a Bot or recreate its persona as an ordinary sub-session.',
+    )
+    body.push(
+      `If the user wants to delegate work to any of these Bots, tell them to start a message with \`@handle <task>\` (for example \`@${firstHandle} ...\`) to hand off directly. If they are only discussing the Bot, reply normally.`,
+    )
+  }
+  return ['<kettu-bot-mention>', ...body, '</kettu-bot-mention>'].join('\n')
 }
 
 /** Formats a channel's `howToAsk` template for a specific Bot handle. */

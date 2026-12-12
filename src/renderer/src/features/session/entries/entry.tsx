@@ -38,6 +38,7 @@ import { ProblemReportEntry } from './problem-report-entry'
 import { ProjectHooksEntry } from './project-hooks-entry'
 import { ProjectMcpEntry } from './project-mcp-entry'
 import { ComputerSetupEntry } from './computer-setup-entry'
+import { FileAccessEntry } from './file-access-entry'
 import { SessionStartedEntry } from './session-started-entry'
 import { RemoteDelegationEntry } from './remote-delegation-entry'
 import { SshAccessEntry } from './ssh-access-entry'
@@ -48,6 +49,7 @@ import { TakeoverEntry } from './takeover-entry'
 import { TaskDeliveryEntry } from './task-delivery-entry'
 import { ToolCard } from './tool-card'
 import { GenUiEntry } from '../genui/genui-card'
+import { DecisionThreadCard } from '../decision/decision-card'
 
 /** One thread entry, by its kind. */
 export const Entry = memo(function Entry({
@@ -105,6 +107,8 @@ export const Entry = memo(function Entry({
       return <ComputerAppEntry {...props} agentName={agentName} />
     case 'computer_setup':
       return <ComputerSetupEntry {...props} agentName={agentName} />
+    case 'file_access':
+      return <FileAccessEntry {...props} agentName={agentName} />
     case 'project_mcp':
       return <ProjectMcpEntry {...props} agentName={agentName} />
     case 'project_hooks':
@@ -161,6 +165,8 @@ export const Entry = memo(function Entry({
       return <SshAlertEntry {...props} />
     case 'genui':
       return <GenUiEntry {...props} />
+    case 'decision':
+      return <DecisionThreadCard {...props} agentName={agentName} />
     default:
       return null
   }
