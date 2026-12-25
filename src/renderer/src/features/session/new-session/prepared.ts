@@ -4,6 +4,7 @@
 
 import type { SessionSummary } from '@shared/agent-host'
 import { CODEX_COLLABORATION_OPTION_ID } from '@shared/permission-modes'
+import { ISOLATED_PROJECTS_FEATURE } from '@shared/remote/protocol'
 import { peerSpeedOptionIds } from '@shared/speed-option'
 import { isConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
@@ -21,6 +22,8 @@ import {
   type PreparedState,
 } from '@renderer/stores/agent-options'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
+import { useHostsStore } from '@renderer/stores/hosts'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import { carryEffortPicks, carrySpeedPicks } from './start-options'
 
 export interface PrepareTarget {
@@ -269,6 +272,13 @@ export function prepareFor(next: PrepareTarget | null): void {
 
 /** Opens or reuses the prepared session; with `replace`, a new one in place of the one held. */
 export async function prepare(t: PrepareTarget, replace = false): Promise<void> {
+  const connection =
+    t.hostId === null
+      ? useWebHostStore.getState().host?.connection
+      : useHostsStore.getState().status?.hosts?.find((host) => host.id === t.hostId)?.connection
+  if (connection?.state === 'online' && connection.features?.includes(ISOLATED_PROJECTS_FEATURE)) {
+    return
+  }
   const key = keyOf(t)
   const current = useAgentOptionsStore.getState().prepared
   if (!replace && current?.key === key && (current.opening || current.summary)) return

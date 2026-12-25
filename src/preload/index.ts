@@ -254,7 +254,8 @@ const api: KettuApi = {
     status: () => invoke('remote:status'),
     pair: () => invoke('remote:pair'),
     closePairing: (codeId) => invoke('remote:pair-close', codeId),
-    answerPairing: (codeId, add, name) => invoke('remote:pair-answer', codeId, add, name),
+    answerPairing: (codeId, add, name, access) =>
+      invoke('remote:pair-answer', codeId, add, name, access),
     createShortCode: (link, expiresAt) => invoke('remote:short-code-create', link, expiresAt),
     redeemShortCode: (code) => invoke('remote:short-code-redeem', code),
     revokeShortCode: (code) => invoke('remote:short-code-revoke', code),
@@ -268,6 +269,7 @@ const api: KettuApi = {
     answerOffer: (clientId, turnOn) => invoke('remote:answer-offer', clientId, turnOn),
     onOffer: onRemoteOffer,
     renameDevice: (id, name) => invoke('remote:rename-device', id, name),
+    setDeviceProjectAccess: (id, access) => invoke('remote:device-project-access', id, access),
     removeDevice: (id) => invoke('remote:remove-device', id),
     disconnectDevice: (id) => invoke('remote:disconnect-device', id),
     activity: (id) => invoke('remote:activity', id),

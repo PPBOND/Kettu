@@ -1189,6 +1189,7 @@
     "alreadyUndone": "This turn’s file changes were already undone",
     "undoBusy": "Wait until the session finishes running to undo",
     "review": "View diff",
+    "reviewTurn": "Changes in this turn",
     "reviewRepo": "View diff in {{repo}}",
     "commit": "Commit and open PR",
     "commitShort": "Commit",
@@ -1747,6 +1748,7 @@
       "pickerFooter": "Select any template to preview its execution blueprint",
       "browseMarketplace": "Find in Marketplace",
       "editSchema": "Edit",
+      "newSchema": "New",
       "reviewBadge": "Review",
       "crossReviewBadge": "Cross-check",
       "byYouNode": "You decide",
@@ -1762,6 +1764,7 @@
       "stepAutoWithHint": "Model selection hint: {{hint}}",
       "stepAutoNoHint": "The handing-off agent selects the best model from your prompt complexity and remaining limits.",
       "stepFixedAgentLabel": "Pinned agent & model:",
+      "chooseFixedModel": "Choose an agent and model",
       "executionSettings": "Settings",
       "executionSettingsTitle": "Execution settings",
       "executionSettingsHint": "Optional overrides for this run — defaults work out of the box.",
@@ -2310,7 +2313,7 @@
     "quote": "Quoted text",
     "side": "Side chat",
     "add": "Add",
-    "addKeys": "{{add}} to add · {{send}} to add and send"
+    "addKeys": "{{add}} to add to the draft"
   },
   "planCard": {
     "label": "Plan",
@@ -2528,6 +2531,9 @@
       "inheritBadge": "Inherit · {{mode}}",
       "inheritHintNamed": "Uses this session’s current mode ({{mode}})",
       "inheritHintDefault": "Uses each step agent’s default permission mode",
+      "saved": "Workflow default",
+      "noDefault": "Inherit at run time",
+      "noDefaultHint": "The starting session’s mode, or each step’s default",
       "modes": {
         "ask": {
           "name": "Ask",
@@ -2591,6 +2597,10 @@
     "card": {
       "label": "Suggested by {{agent}}",
       "labelWaiting": "Suggested by {{agent}} · Waiting for you",
+      "runOptions": "Agent, model, and speed",
+      "pinnedModels_one": "{{count}} step pinned",
+      "pinnedModels_other": "{{count}} steps pinned",
+      "runStep": "Workflow step",
       "labelSave": "Written by {{agent}} · Waiting for you",
       "title": "I plan to do it like this",
       "saveTitle": "Save a new workflow “{{name}}”",

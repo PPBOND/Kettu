@@ -104,13 +104,19 @@ export interface DraftQuote {
 
 /** File location metadata when a composer comment comes from the Files pane's inline review. */
 export interface DraftFileComment {
-  projectPath: string
+  /** Null when the passage is of a diff's snapshot, which no file of the project holds. */
+  projectPath: string | null
   /** Attached workspace root folder when the file lives outside `projectPath`. */
   root?: string
   path: string
-  startLine: number
-  endLine: number
+  /** Null, as `endLine` is, when the passage's place in the file is not known. */
+  startLine: number | null
+  endLine: number | null
   text: string
+  /** Rendered Markdown's words, quoted as prose. */
+  prose?: boolean
+  /** Which side and version of a diff the passage is of, said after the quote. */
+  context?: string
 }
 
 /**
@@ -258,14 +264,17 @@ export function isDelegateTarget(value: unknown): value is DelegateTarget {
 export function isDraftFileComment(value: unknown): value is DraftFileComment {
   return (
     isRecord(value) &&
-    typeof value.projectPath === 'string' &&
+    (value.projectPath === null || typeof value.projectPath === 'string') &&
     (value.root === undefined || typeof value.root === 'string') &&
     typeof value.path === 'string' &&
-    typeof value.startLine === 'number' &&
-    Number.isFinite(value.startLine) &&
-    typeof value.endLine === 'number' &&
-    Number.isFinite(value.endLine) &&
-    typeof value.text === 'string'
+    ((value.startLine === null && value.endLine === null) ||
+      (typeof value.startLine === 'number' &&
+        Number.isFinite(value.startLine) &&
+        typeof value.endLine === 'number' &&
+        Number.isFinite(value.endLine))) &&
+    typeof value.text === 'string' &&
+    (value.prose === undefined || typeof value.prose === 'boolean') &&
+    (value.context === undefined || typeof value.context === 'string')
   )
 }
 
@@ -301,6 +310,8 @@ function cloneDraftComment(item: DraftComment): DraftComment {
             startLine: item.file.startLine,
             endLine: item.file.endLine,
             text: item.file.text,
+            ...(item.file.prose !== undefined ? { prose: item.file.prose } : {}),
+            ...(item.file.context !== undefined ? { context: item.file.context } : {}),
           },
         }
       : {}),

@@ -1253,6 +1253,8 @@ function ComposerInner({
   const delegateDisabled =
     agentsLoaded && delegatableCount === 0 ? t('delegation.noAgents') : undefined
   const [delegating, setDelegating] = useState(false)
+  const sendingComments = useRef(false)
+  const [submittingComments, setSubmittingComments] = useState(false)
   const signedInAccountId = useAccountStore((s) =>
     s.status?.state === 'signed-in' ? s.status.account.id : null,
   )
@@ -1292,13 +1294,15 @@ function ComposerInner({
         : canSwitchAgent &&
           (pending !== null || (!mustSwitch && providerSwitch?.mode === 'handoff'))) &&
       holds &&
-      !blocked,
+      !blocked &&
+      !submittingComments,
     // During an active turn the primary shortcut queues or steers by setting; while idle-waiting
     // on background work, follow-ups go straight into the session via `sessions.queue`.
     canQueue:
       (activeRunning || (waitingBackground && !heldOutside)) &&
       holds &&
       !blocked &&
+      !submittingComments &&
       pending === null &&
       !mustSwitch,
   })
@@ -2561,9 +2565,15 @@ function ComposerInner({
 
   /** With `shown`, the session is free, so the message shows in the thread as it goes. */
   const queue = (steer: boolean, shown = false, carriesOn = false) => {
+    // The comments stay in the composer until their message is taken, so a second press waits.
+    if (!carriesOn && sendingComments.current) return
     const message = takeContent(carriesOn)
     const { taken, sent, content, commentIds, summary } = message
     const { again, run, giveBack } = sendTaken(message, ['queue', runsWith(session)], carriesOn)
+    if (commentIds.length > 0) {
+      sendingComments.current = true
+      setSubmittingComments(true)
+    }
     const trackedId = trackComposerSend(sessionId, {
       taken,
       content,
@@ -2613,7 +2623,12 @@ function ComposerInner({
         captureProviderDownError(reason)
         giveBack(reason)
       })
-      .finally(finishSend)
+      .finally(() => {
+        finishSend()
+        if (commentIds.length === 0) return
+        sendingComments.current = false
+        setSubmittingComments(false)
+      })
   }
 
   /** Carries the stopped turn on with the agent, account and model picked now. */

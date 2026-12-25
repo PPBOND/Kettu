@@ -7,7 +7,7 @@ import {
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
 import { isLocalHostAlias, type StepPick, type TaskView } from '@shared/workflow'
-import type { AgentId, ConfigOption } from '@shared/thread'
+import type { AgentId } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'
 import {
   Select,
@@ -17,39 +17,24 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@renderer/components/ui/select'
-import { pinOf, pinValues } from '@renderer/features/marketplace/workflow-model'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
 import { applyMenuModelChoice } from '@renderer/features/session/new-session/start-options'
 import { StepSpeedNote } from '@renderer/features/session/new-session/step-speed-note'
 import { errorMessage, host, taskHost } from '@renderer/lib/host'
-import { hostOfPath } from '@renderer/lib/host-paths'
+import { hostOfPath, placementHostId } from '@renderer/lib/host-paths'
 import {
   optionsOn,
   picksOf,
   useAgentOptionsStore,
   type OptionValues,
 } from '@renderer/stores/agent-options'
-import type { AgentOptions } from '@shared/agent-host'
 import { useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { agentName } from '@renderer/stores/agents'
 import { canDoSteps } from './model'
+import { modelOption, pickOf, stepOptionsNow, useStepOptions, valuesOf } from './step-pick'
 import { runsSteps } from '@renderer/features/session/new-session/workflow-picks'
-
-function modelOption(entry: AgentOptions | undefined): ConfigOption | undefined {
-  return entry?.config.find((o) => o.category === 'model' && o.type === 'select')
-}
-
-/** The agent's options as a pick: its model, effort and fast mode among `values`, or its own. */
-function pickOf(entry: AgentOptions | undefined, agentId: AgentId, values: OptionValues): StepPick {
-  return pinOf(entry, agentId, values)
-}
-
-/** A pick as the option values the agent menu shows. */
-function valuesOf(entry: AgentOptions | undefined, pick: StepPick): OptionValues {
-  return pinValues(entry, pick)
-}
 
 /** A picker beside the agent menu, at its size; the empty value is a choice of its own. */
 function PinSelect({
@@ -104,10 +89,14 @@ function PinSelect({
 export function PinEditor({
   view,
   stepId,
+  initialPick,
+  afterRoundId,
   onDone,
 }: {
   view: TaskView
   stepId: string
+  initialPick?: StepPick | null
+  afterRoundId?: string
   onDone: () => void
 }) {
   const { t } = useTranslation(['tasks', 'session', 'common'])
@@ -115,8 +104,16 @@ export function PinEditor({
   const otherHosts = useOtherHosts()
   const localHostLabel = useLocalHostLabel(t('pin.thisComputer'))
   const step = view.workflow.steps.find((s) => s.id === stepId)
-  const pinned = view.pins[stepId] ?? null
-  const initialHostSpec = pinned?.host ?? step?.host ?? null
+  const taskPin = view.pins[stepId]
+  const workflowPin = view.workflowPins?.[stepId]
+  const pinned = taskPin ?? workflowPin ?? initialPick ?? null
+  const single = view.placement?.mode === 'single' ? view.placement : null
+  const initialHostSpec =
+    taskPin?.host !== undefined
+      ? taskPin.host
+      : workflowPin?.host !== undefined
+        ? workflowPin.host
+        : (step?.host ?? null)
   const matchedInitialHost =
     initialHostSpec && !isLocalHostAlias(initialHostSpec)
       ? (otherHosts.find(
@@ -129,21 +126,17 @@ export function PinEditor({
   const [permissionMode, setPermissionMode] = useState<WorkflowPermissionMode | ''>(
     pinned?.permissionMode ?? '',
   )
-  const effectiveHostId =
-    targetHost === ''
+  const effectiveHostId = single
+    ? placementHostId(single.host, taskHostId, otherHosts)
+    : targetHost === ''
       ? taskHostId
       : otherHosts.some((h) => h.id === targetHost)
         ? targetHost
         : taskHostId
   const [agentId, setAgentId] = useState<AgentId | null>(pinned?.agentId ?? null)
-  const [values, setValues] = useState<OptionValues>(() =>
-    pinned
-      ? valuesOf(
-          optionsOn(useAgentOptionsStore.getState(), effectiveHostId)[pinned.agentId],
-          pinned,
-        )
-      : {},
-  )
+  const [editedValues, setValues] = useState<OptionValues | null>(null)
+  const savedOptions = useStepOptions(effectiveHostId, pinned?.agentId ?? null)
+  const values = editedValues ?? (pinned ? valuesOf(savedOptions, pinned) : {})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notYet, setNotYet] = useState<string | null>(null)
@@ -158,6 +151,7 @@ export function PinEditor({
   const [saveCustom, setSaveCustom] = useState(true)
 
   const showHostPicker =
+    !single &&
     taskHostId === null &&
     (otherHosts.length > 0 || Boolean(step?.host && !isLocalHostAlias(step.host)))
 
@@ -185,10 +179,13 @@ export function PinEditor({
     const withHost: StepPick | null = effectivePick
       ? {
           ...effectivePick,
-          ...(targetHost !== ''
-            ? { host: targetHost }
-            : step?.host && !isLocalHostAlias(step.host)
-              ? { host: 'local' }
+          ...(!single && targetHost !== matchedInitialHost
+            ? { host: targetHost || 'local', project: null }
+            : !single && initialHostSpec
+              ? {
+                  host: initialHostSpec,
+                  ...(pinned?.project !== undefined ? { project: pinned.project } : {}),
+                }
               : {}),
           ...(permissionMode !== ''
             ? { permissionMode }
@@ -219,11 +216,14 @@ export function PinEditor({
             .catch(() => {})
         }
       }
-      const next = await useTasksStore
-        .getState()
-        .request(taskHost(view.id), () =>
-          host('tasks.pin', { taskId: view.id, stepId, pick: withHost }),
-        )
+      const next = await useTasksStore.getState().request(taskHost(view.id), () =>
+        host('tasks.pin', {
+          taskId: view.id,
+          stepId,
+          pick: withHost,
+          ...(afterRoundId ? { afterRoundId } : {}),
+        }),
+      )
       // A pin kept for someone who cannot take the step yet stays open here, under the card's why.
       if (
         withHost &&
@@ -240,8 +240,8 @@ export function PinEditor({
     }
   }
 
-  const entryOf = (id: AgentId) => optionsOn(useAgentOptionsStore.getState(), effectiveHostId)[id]
-  const chosen = agentId === null ? null : pickOf(entryOf(agentId), agentId, values)
+  const chosen =
+    agentId === null ? null : pickOf(stepOptionsNow(effectiveHostId, agentId), agentId, values)
   // The menu cannot hold a speed its model does not offer, so the pin itself says it was asked for.
   const asked =
     !chosen?.serviceTier && pinned?.agentId === agentId && pinned?.model === chosen?.model
@@ -249,6 +249,7 @@ export function PinEditor({
       : chosen
   return (
     <div className="flex flex-col gap-2">
+      {afterRoundId && <p className="text-small text-secondary">{t('pin.nextHint')}</p>}
       <div className="flex flex-wrap items-center gap-2">
         {showHostPicker && (
           <PinSelect
@@ -289,23 +290,25 @@ export function PinEditor({
               setCustomModel('')
               setError(null)
               setNotYet(null)
-              const entry = entryOf(id)
+              const entry = stepOptionsNow(effectiveHostId, id)
               const seed =
                 id === agentId
-                  ? { ...values }
-                  : { ...(picksOf(useAgentOptionsStore.getState(), effectiveHostId, id) ?? {}) }
+                  ? values
+                  : (picksOf(useAgentOptionsStore.getState(), effectiveHostId, id) ?? {})
               const settled = applyMenuModelChoice(entry, id, seed, model)
-              setValues(valuesOf(entry, pinOf(entry, id, settled, model)))
+              setValues(valuesOf(entry, pickOf(entry, id, settled, model)))
             }}
-            onValues={(optionId, value) =>
-              setValues((current) => ({ ...current, [optionId]: value }))
-            }
+            onValues={(optionId, value) => {
+              if (agentId && modelOption(stepOptionsNow(effectiveHostId, agentId))?.id === optionId)
+                setCustomModel('')
+              setValues({ ...values, [optionId]: value })
+            }}
           />
         </span>
         <span className="flex-1" />
-        {pinned && (
+        {taskPin && (
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => void send(null)}>
-            {t('pin.auto')}
+            {t(workflowPin ? 'pin.useWorkflow' : 'pin.auto')}
           </Button>
         )}
         <Button size="sm" variant="ghost" disabled={busy} onClick={onDone}>
@@ -314,9 +317,16 @@ export function PinEditor({
         <Button
           size="sm"
           disabled={busy || agentId === null}
-          onClick={() => agentId && void send(pickOf(entryOf(agentId), agentId, values))}
+          onClick={() =>
+            agentId &&
+            void send(
+              editedValues === null && pinned
+                ? pinned
+                : pickOf(stepOptionsNow(effectiveHostId, agentId), agentId, values),
+            )
+          }
         >
-          {t('pin.confirm')}
+          {t(afterRoundId ? 'pin.nextConfirm' : 'pin.confirm')}
         </Button>
       </div>
       <StepSpeedNote pick={asked} taskHostId={taskHostId} hostId={effectiveHostId} />

@@ -113,6 +113,7 @@ function DeleteOwnBotDialog({ bot, open, onOpenChange, onDeleted }: DeleteBotPro
   // The host counts every request; this window may have loaded only the newest.
   const [keptWork, setKeptWork] = useState<BotKeptWork | null>(null)
   const [exportFirst, setExportFirst] = useState(true)
+  const shouldExport = exportFirst && !bot.guestMainOnly
   const [busy, setBusy] = useState(false)
   const [lastShown, setLastShown] = useState<{
     chats: number
@@ -191,7 +192,7 @@ function DeleteOwnBotDialog({ bot, open, onOpenChange, onDeleted }: DeleteBotPro
     if (busy) return
     setBusy(true)
     try {
-      if (exportFirst && !(await exportBot(bot.id))) return
+      if (shouldExport && !(await exportBot(bot.id))) return
       await removeBot(bot.id)
       onOpenChange(false)
       onDeleted()
@@ -307,12 +308,14 @@ function DeleteOwnBotDialog({ bot, open, onOpenChange, onDeleted }: DeleteBotPro
           </AlertDialogDescription>
         </AlertDialogHeader>
         <DialogLedger rows={ledgerRows} />
-        <DialogOption
-          checked={exportFirst}
-          disabled={busy}
-          onCheckedChange={setExportFirst}
-          label={t('delete.export')}
-        />
+        {!bot.guestMainOnly && (
+          <DialogOption
+            checked={exportFirst}
+            disabled={busy}
+            onCheckedChange={setExportFirst}
+            label={t('delete.export')}
+          />
+        )}
         <AlertDialogFooter>
           <AlertDialogCancel disabled={busy}>{t('create.cancel')}</AlertDialogCancel>
           <AlertDialogAction
@@ -323,7 +326,7 @@ function DeleteOwnBotDialog({ bot, open, onOpenChange, onDeleted }: DeleteBotPro
               void confirm()
             }}
           >
-            {exportFirst ? t('delete.confirmExport') : t('delete.confirm')}
+            {shouldExport ? t('delete.confirmExport') : t('delete.confirm')}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

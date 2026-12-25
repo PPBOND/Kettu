@@ -604,6 +604,7 @@ import { resumeFailure, sessionGone, type ResumeFailure } from './resume-failure
 import { classifySessionFailure } from './session-failure'
 import {
   defaultMode,
+  fullAccessModeId,
   FULL_ACCESS_RANK,
   inheritedMode,
   isRanked,
@@ -689,6 +690,7 @@ import {
 import { turnIsLater } from './sessions/last-turn-reasons'
 import { RunningTurns } from './sessions/running-turns'
 import { SUMMARY_RETRY_MS } from './outline-titles'
+import { isCodexTailMark } from './outside-sessions'
 import {
   inspectLightAgent,
   runHiddenLightTask,
@@ -891,6 +893,7 @@ import {
   isEmptyStoredThread,
   hasUnendedThreadEntries,
   turnRoundOf,
+  visibleEntries,
 } from './sessions/stored-entries'
 import {
   dismissedReferenceKeys,
@@ -2230,6 +2233,7 @@ export class SessionManager {
         record.origin !== 'subagent' &&
         record.customTitle === undefined &&
         record.titleSource !== 'given' &&
+        !(record.titleSource === 'written' && record.title?.trim().toLowerCase() === 'root') &&
         isReservedCodexTitle(record.title)
       ) {
         record.title = null
@@ -2262,6 +2266,7 @@ export class SessionManager {
       }
     }
     this.emptySessionsRemovedAt = file.emptySessionsRemovedAt ?? null
+    await this.restoreCodexRootTitles()
     await this.migrateAndSweepPromptPrefixes()
     this.previousRunning = this.deps.runningSessions ? await this.deps.runningSessions.load() : null
     this.returned = (await this.deps.returned.load()).messages
@@ -2285,6 +2290,35 @@ export class SessionManager {
         )
       }
     }
+  }
+
+  // Older Codex child replies could mark the parent as a subagent and replace its
+  // generated title with "root". Check the old metadata before fill() removes it.
+  private async restoreCodexRootTitles(): Promise<void> {
+    const store = this.deps.threads
+    if (!store?.head || !store.titleEntries) return
+    const changed: string[] = []
+    for (const record of this.records.values()) {
+      if (
+        record.origin !== 'user' ||
+        record.parentId !== null ||
+        record.customTitle !== undefined ||
+        record.titleSource === 'given' ||
+        !isReservedCodexTitle(record.title) ||
+        harnessOf(record.agentId) !== 'codex'
+      )
+        continue
+      const head = await this.readHead(record)
+      if (!head?.session.subagent) continue
+      const stored = await store.titleEntries(record.id).catch(() => null)
+      if (!stored || !this.isCurrent(record, stored.head)) continue
+      const first = stored.entries.find((entry) => entry.kind === 'user')
+      const title = first && sanitizedTitle(fallbackTitle(first.content))
+      if (!title || isReservedCodexTitle(title)) continue
+      record.title = title
+      changed.push(record.id)
+    }
+    if (changed.length) this.saveIndex(changed)
   }
 
   async flush(): Promise<void> {
@@ -2356,6 +2390,43 @@ export class SessionManager {
   hasOpenSessionWork(sessionId: string): boolean {
     const live = this.live.get(sessionId)
     return live ? this.workOpen(live, true) : false
+  }
+
+  /** The paired device a session belongs to, which only it may see. */
+  remoteGuestOwner(sessionId: string, filesIsolated = false): string | undefined {
+    const guest = (this.live.get(sessionId)?.record ?? this.records.get(sessionId))?.remoteGuest
+    return filesIsolated && guest?.hideListOnly ? undefined : guest?.deviceId
+  }
+
+  guestBotSession(
+    deviceId: string,
+    botId: string,
+    agentId: AgentId,
+    revision: number,
+    hideListOnly: boolean,
+  ): string | null {
+    for (const record of this.records.values()) {
+      if (
+        record.remoteGuest?.deviceId === deviceId &&
+        record.remoteGuest.botId === botId &&
+        record.agentId === agentId &&
+        Boolean(record.remoteGuest.hideListOnly) === hideListOnly &&
+        (record.remoteGuest.botRevision ?? 0) === revision &&
+        record.remoteGuest.task === undefined &&
+        record.archivedAt === undefined
+      )
+        return record.id
+    }
+    return null
+  }
+
+  guestBotTasks(deviceId: string) {
+    return [...this.records.values()].flatMap((record) => {
+      const guest = record.remoteGuest
+      return guest?.deviceId === deviceId && guest.botId && guest.task !== undefined
+        ? [{ botId: guest.botId, prompt: guest.task, session: this.summary(record.id) }]
+        : []
+    })
   }
 
   /** The titles of a project's sessions, which a fork's title is chosen to differ from. */
@@ -2825,7 +2896,7 @@ export class SessionManager {
       projectPath: record.projectPath,
       ...(record.projectOwner ? { projectOwner: record.projectOwner } : {}),
       ...(record.folders && record.folders.length > 1 ? { folders: [...record.folders] } : {}),
-      scratch: this.isScratchRecord(record),
+      scratch: record.remoteGuest?.scratch === true || this.isScratchRecord(record),
       title:
         record.customTitle ??
         this.effectiveRecordTitle(record, session ? session.title : record.title),
@@ -10361,7 +10432,7 @@ export class SessionManager {
     }
     if (!page || !this.isCurrent(record, page.head)) return null
     const split = splitLinks(page.entries)
-    const entries = sanitizeEntries(split ?? page.entries)
+    const entries = visibleEntries(record, sanitizeEntries(split ?? page.entries))
     return {
       ...page,
       ...(entries !== page.entries ? { entries } : {}),
@@ -11122,6 +11193,19 @@ export class SessionManager {
     options?: { freshPrefix?: boolean; aside?: boolean },
   ): Promise<SessionOptions> {
     if (isExternalAgent(record.agentId)) return { titled: true }
+    if (record.remoteGuest && !record.remoteGuest.hideListOnly) {
+      if (
+        record.agentId !== 'fake-agent' &&
+        (harnessOf(record.agentId) !== 'claude-code' || !runtime?.connection.answerQuestion)
+      ) {
+        throw new HostError('forbidden', 'This agent cannot run an isolated conversation')
+      }
+      return {
+        isolatedRemote: true,
+        mcpServers: [],
+        ...(record.role ? { role: roleBlock(record.role.title, record.role.instructions) } : {}),
+      }
+    }
     const freshPrefix = options?.freshPrefix === true
     if (
       (freshPrefix || record.acpSessionId === '') &&
@@ -11998,6 +12082,7 @@ export class SessionManager {
     record: SessionRecord,
     tools: boolean,
   ): Promise<SessionMemory | null> {
+    if (record.remoteGuest) return null
     const memory = this.deps.memory
     if (!memory) return null
     if (this.deps.mcp?.memoryDisabled?.() === true) return null
@@ -14264,6 +14349,8 @@ export class SessionManager {
       requestId?: string
       /** The user took the agent that was set rather than picking one, so a plugin may route it. */
       routable?: true
+      remoteGuest?: SessionRecord['remoteGuest']
+      guestBot?: { name: string; description: string }
     },
     portId?: string,
   ): Promise<SessionSummary> {
@@ -14326,6 +14413,18 @@ export class SessionManager {
       }
     }
     agents.assertEnabled(params.agentId)
+    if (params.remoteGuest?.hideListOnly) {
+      const harness = harnessOf(params.agentId)
+      const id = modeOptionId(params.agentId)
+      if (
+        id &&
+        isRanked(harness) &&
+        params.options?.[id] === undefined &&
+        this.allowsAgentFullAccess(params.agentId)
+      ) {
+        params = { ...params, options: { ...params.options, [id]: fullAccessModeId(harness) } }
+      }
+    }
     if (params.bot !== undefined && params.parentId !== undefined) {
       throw invalidParams('Bot work sessions cannot specify parentId')
     }
@@ -14345,7 +14444,12 @@ export class SessionManager {
     let prompt = params.prompt && this.hydrate(params.prompt)
     let commandTools: CommandNeeds | null = null
     let commandRun: CommandRun | null = null
-    if (prompt && params.from === undefined && params.startedBy === undefined) {
+    if (
+      prompt &&
+      params.from === undefined &&
+      params.startedBy === undefined &&
+      !params.remoteGuest
+    ) {
       const own = this.live.get(params.preparedId ?? '')?.thread.session.commands ?? []
       const found = await this.commandContent(params.agentId, null, own, prompt)
       prompt = found.content
@@ -14366,7 +14470,7 @@ export class SessionManager {
     // has answered the window, adopt the matching in-flight prepared session for this port instead
     // of launching a duplicate cold session concurrently.
     const preparedCandidate =
-      !preSendSwitch && !commandTools && !role
+      !preSendSwitch && !commandTools && !role && !params.remoteGuest?.hideListOnly
         ? this.preparedCandidateForCreate(params, portId)
         : null
     if (preparedCandidate) {
@@ -14504,7 +14608,7 @@ export class SessionManager {
       await projects.add(projectPath)
     }
     const projectOwner =
-      params.registerProject === false
+      params.registerProject === false || (params.remoteGuest && !params.remoteGuest.hideListOnly)
         ? undefined
         : params.parentId !== undefined
           ? (this.recordOf(params.parentId).projectOwner ?? this.projectOwnerOf(projectPath))
@@ -14583,12 +14687,13 @@ export class SessionManager {
     }
     const now = this.now()
     const givenTitle = params.title?.trim() ? params.title : null
-    const folders = worktree
-      ? undefined
-      : params.parentId !== undefined
-        ? (this.recordOf(params.parentId).folders ??
-          (await this.sessionFoldersOf(projectPath, projectOwner)))
-        : await this.sessionFoldersOf(projectPath, projectOwner)
+    const folders =
+      worktree || (params.remoteGuest && !params.remoteGuest.hideListOnly)
+        ? undefined
+        : params.parentId !== undefined
+          ? (this.recordOf(params.parentId).folders ??
+            (await this.sessionFoldersOf(projectPath, projectOwner)))
+          : await this.sessionFoldersOf(projectPath, projectOwner)
     const resolvedProvider = this.resolveInitialProvider(
       params.agentId,
       params.provider,
@@ -14635,6 +14740,7 @@ export class SessionManager {
         : {}),
       description: null,
       branch: worktree?.branch ?? null,
+      ...(params.remoteGuest ? { remoteGuest: params.remoteGuest } : {}),
       ...(resolvedProvider.provider ? { provider: resolvedProvider.provider } : {}),
       ...(resolvedProvider.explicitOfficial ? { explicitOfficial: true as const } : {}),
     }
@@ -14653,6 +14759,13 @@ export class SessionManager {
     const kept = joinNeeds(commandTools, roleTools)
     if (kept) record.commandTools = kept
     if (role) record.role = sessionRole(role)
+    if (params.guestBot) {
+      record.role = {
+        name: 'remote-bot',
+        title: params.guestBot.name,
+        instructions: params.guestBot.description,
+      }
+    }
     const options = resolvedProvider.options
     const externalConfigChanged =
       (await agents.syncExternalConfig?.(params.agentId, projectPath)) === true
@@ -22846,10 +22959,12 @@ export class SessionManager {
       .outside!.tail(record.agentId, workDir(record), record.acpSessionId, record.configDir ?? null)
       .catch(() => null)
     if (!tail?.outside) return false
-    if (this.usesTailBaseline(harnessOf(record.agentId))) {
+    const harness = harnessOf(record.agentId)
+    if (this.usesTailBaseline(harness)) {
       // For pre-existing cached Codex/Pi sessions without a recorded baseline, replay only when
       // the transcript file mtime is newer than the session's last updatedAt; otherwise backfill.
-      if (record.outsideTail === undefined) {
+      const mark = record.outsideTail
+      if (mark === undefined || (harness === 'codex' && !isCodexTailMark(mark))) {
         if (tail.updatedAt !== undefined && tail.updatedAt > record.updatedAt) return true
         record.outsideTail = tail.uuid
         this.saveIndex(record.id)
@@ -25640,6 +25755,7 @@ export class SessionManager {
     live: Live,
     content: UserContent[],
   ): Promise<{ live: Live; content: UserContent[] }> {
+    if (live.record.remoteGuest) return { live, content }
     const found = await this.commandContent(
       live.record.agentId,
       live.record,
@@ -29408,6 +29524,7 @@ export class SessionManager {
    * first messages: once, and again on a later turn only after the last try failed 5 minutes ago.
    */
   private maybeWriteTitle(live: Live, options?: { afterTurn?: boolean }): void {
+    if (live.record.remoteGuest) return
     const message = live.titlePrompt
     if (this.stopped || !message || live.titleWriting) return
     if (!this.deps.settings().sessionTitles) return
@@ -34538,6 +34655,7 @@ export class SessionManager {
 
   /** Reads the title an agent lists for the session, unless it has a title of its own already. */
   private maybeReadListedTitle(live: Live, afterFirstTurn: boolean): void {
+    if (live.record.remoteGuest) return
     if (this.stopped || this.live.get(live.id) !== live || live.record.titleSource !== undefined)
       return
     if (live.record.origin === 'bot_main' && !this.canAutoTitleBotMain(live.record)) return
@@ -37019,6 +37137,7 @@ export class SessionManager {
     stopReason: StopReason,
     options: { localOnly?: boolean } = {},
   ): boolean {
+    if (live.record.remoteGuest) return false
     // A queued message that went on is the next one already.
     if (this.stopped || stopReason !== 'end_turn' || live.turn || live.closing) return true
     if (!this.wantsPromptSuggestions(live.record) || planModeOn(live.thread.session.config)) {

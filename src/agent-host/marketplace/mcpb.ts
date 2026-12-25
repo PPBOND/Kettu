@@ -423,6 +423,10 @@ function insideArg(dir: string, value: string, prefix: string): boolean {
   return value.startsWith(prefix) && within(dir, value.slice(prefix.length))
 }
 
+function nativeBundleArg(value: string, prefix: string): string {
+  return path.sep === '/' ? value : prefix + value.slice(prefix.length).replaceAll('/', path.sep)
+}
+
 /** `>=x.y.z` against a version; any other range is not checked. */
 function meetsNode(range: string, version: string): boolean {
   const match = /^\s*>=\s*v?(\d+)(?:\.(\d+))?(?:\.(\d+))?\s*$/.exec(range)
@@ -565,7 +569,7 @@ export async function planBundle(manifest: BundleManifest, ctx: PlanContext): Pr
   const bound: BundleSetup['bound'] = []
   for (const [i, raw] of args.entries()) {
     const where = `server.mcp_config.args[${i}]`
-    const value = own(fill(raw, where))
+    let value = own(fill(raw, where))
     // An argument that names the bundle's folder stays inside it; only fixed text may come first.
     const at = raw.indexOf('${__dirname}')
     if (at >= 0) {
@@ -573,6 +577,7 @@ export async function planBundle(manifest: BundleManifest, ctx: PlanContext): Pr
       if (prefix.includes('${') || !insideArg(dir, value, prefix)) {
         throw bad(t('marketBundle.unsafePath', { path: raw.slice(0, 200) }))
       }
+      value = nativeBundleArg(value, prefix)
       bound.push({ index: i, prefix })
     }
     for (const match of value.matchAll(VARIABLE)) {
@@ -622,7 +627,13 @@ export async function planBundle(manifest: BundleManifest, ctx: PlanContext): Pr
 
   const runCommand = runtime === 'node' ? 'node' : program ? program : resolved
   const shown = outArgs.map((arg) =>
-    arg
+    (arg.startsWith(dir + path.sep)
+      ? arg
+          .slice(dir.length + 1)
+          .split(path.sep)
+          .join('/')
+      : arg
+    )
       .split(dir + path.sep)
       .join('')
       .replace(VARIABLE, (_, name: string) => `<${inputs.get(USER.exec(name)![1]!)!.title}>`),
@@ -716,7 +727,7 @@ export function fillArgs(setup: BundleSetup, values: Readonly<Record<string, str
         throw refuse(t('marketBundle.outside', { path: filled.slice(0, 200) }))
       }
     }
-    out.push(filled)
+    out.push(bound ? nativeBundleArg(filled, bound.prefix) : filled)
   }
   if (out.length > MAX_ARGS) throw refuse(t('marketBundle.badValue', { title: 'args' }))
   return out

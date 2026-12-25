@@ -117,6 +117,26 @@ export const STEP_HINT_CHARS = 500
 export const STEP_HOST_CHARS = 120
 /** 跨机步骤声明远端项目路径或名称的最大长度。 */
 export const STEP_PROJECT_CHARS = 500
+export type WorkflowPlacement =
+  { mode: 'distributed' } | { mode: 'single'; host: string; project?: string }
+
+export const DEFAULT_WORKFLOW_PLACEMENT: WorkflowPlacement = { mode: 'distributed' }
+
+export function isWorkflowPlacement(value: unknown): value is WorkflowPlacement {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const { mode, host, project } = value as Record<string, unknown>
+  if (mode === 'distributed') return true
+  return (
+    mode === 'single' &&
+    typeof host === 'string' &&
+    host.trim().length > 0 &&
+    host.length <= STEP_HOST_CHARS &&
+    (project === undefined ||
+      (typeof project === 'string' &&
+        project.trim().length > 0 &&
+        project.length <= STEP_PROJECT_CHARS))
+  )
+}
 export const WORKFLOW_ID_CHARS = 64
 export const TASK_TEXT_CHARS = 100_000
 export const TASK_TITLE_CHARS = 120
@@ -269,7 +289,11 @@ export interface Workflow {
   maxRounds?: number
   /** Optional global circuit breaker: max total active duration in minutes; omitted = unlimited. */
   maxDurationMinutes?: number
-  /** In forward order; the first is the start. An arrow to itself or an earlier step sends back. */
+  /** The steps activated together at the start. Older workflows start with their first step. */
+  start?: string[]
+  /** A workflow's default execution scope. Old definitions keep step-by-step placement. */
+  placement?: WorkflowPlacement
+  /** In forward order. An arrow to itself or an earlier step sends back. */
   steps: WorkflowStep[]
 }
 
@@ -353,6 +377,11 @@ export interface WorkflowEntry {
   pins: Record<string, StepPick>
   /** 是否启用（缺省为 true）；关闭后新建会话与 Agent 建议列表自动隐藏该工作流。 */
   enabled?: boolean
+  /**
+   * The permission mode its tasks start with unless a run chooses another; absent inherits as a
+   * task always did. Only the user sets it, from the editor, never the workflow file.
+   */
+  permission?: WorkflowPermissionMode
   /**
    * Whether the file differs from what its source last wrote. Absent from an older host, and when
    * the host cannot tell.
@@ -490,6 +519,10 @@ export interface WorkflowSaveParams {
   text: string
   /** Approve the saved revision immediately when parsing succeeds without format errors. */
   approve?: boolean
+  /** Local runtime choices kept with the workflow in the library. */
+  pins?: Record<string, StepPick>
+  /** The permission mode its tasks start with; null inherits, omitted keeps the saved one. */
+  permission?: WorkflowPermissionMode | null
 }
 
 export interface WorkflowSaveResult {
@@ -780,6 +813,8 @@ export interface ArrowView {
   back: boolean
   taken: number
   limit: number | null // for an arrow back
+  /** Present only while the host accepts a change to this task's return limit. */
+  edit?: { min: number; resume: boolean }
 }
 
 export interface TaskNote {
@@ -879,7 +914,10 @@ export interface TaskView extends TaskSummary {
   /** The workflow as it was when the task started; later changes never reach it. */
   workflow: Workflow
   workflowHash: string
+  placement?: WorkflowPlacement
   pins: Record<string, StepPick>
+  /** Saved workflow picks beneath per-task overrides. */
+  workflowPins?: Record<string, StepPick>
   /** Alias of per-step overrides (`stepOverrides[stepId]`) for the simplified 2-layer policy. */
   stepOverrides?: Record<string, StepPick>
   notes: TaskNote[]
@@ -961,9 +999,9 @@ export interface TaskStart {
   autoAgent?: boolean
   options: Record<string, string | boolean>
   /**
-   * Explicit task-level permission mode override, or `'inherit'` to inherit the originating
-   * session's effective permission mode. When omitted, tasks started from a session inherit that
-   * session's effective mode while tasks from New session use any mode in `options` or defaults.
+   * This run's permission mode. Omitted, the workflow's saved permission applies when it has one;
+   * otherwise, as with `'inherit'`, a mode in `options` applies, then the originating session's
+   * effective mode, then each step agent's default.
    */
   permissionMode?: WorkflowPermissionMode | 'inherit'
   /** Who does steps for this task only, by step id. */
@@ -978,6 +1016,7 @@ export interface TaskStart {
    */
   rolesChecked?: boolean
   /** Optional per-task step model policy (`follow` or `auto` with optional `pool`). */
+  placement?: WorkflowPlacement
   stepModel?: TaskStepModelPolicy
   /** 为本次工作流跳过本地套餐限额预检（默认关闭，保留套餐耗尽时的保护等待）。 */
   ignorePlanLimits?: boolean
@@ -1242,6 +1281,13 @@ export type CheckNext =
   | { kind: 'stuck' } // refused too often: the task waits for the person
 
 // Helpers both the host and its clients use.
+
+export function workflowStartIds(workflow: {
+  start?: readonly string[]
+  steps: readonly { id: string }[]
+}): readonly string[] {
+  return workflow.start ?? workflow.steps.slice(0, 1).map((step) => step.id)
+}
 
 /** The step's index in the workflow, -1 when it has none. */
 export function stepIndex(workflow: Workflow, stepId: string): number {

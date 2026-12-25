@@ -92,7 +92,9 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
 
     const rawSecretFile = await readFile(sshSecretsFile(dir), 'utf8')
     expect(rawSecretFile).not.toContain('BEGIN RSA PRIVATE KEY')
-    expect((await stat(sshSecretsFile(dir))).mode & 0o777).toBe(0o600)
+    const mode = (await stat(sshSecretsFile(dir))).mode & 0o777
+    if (process.platform === 'win32') expect(mode & 0o600).toBe(0o600)
+    else expect(mode).toBe(0o600)
 
     const bastion = await vault.upsertServer({
       alias: 'bastion-prod',
@@ -359,7 +361,7 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     await writeFile(join(fakeHome, '.ssh', 'config'), 'Host win-cfg\nHost bad-cfg\n', 'utf8')
     const discovered = await reloaded.discoverFromSshConfig({
       home: fakeHome,
-      platform: 'linux',
+      platform: process.platform,
       resolve: async (alias) => {
         if (alias === 'win-cfg') {
           return { stdout: 'user 测试用户\nhostname 10.0.1.25\nport 22\n' }

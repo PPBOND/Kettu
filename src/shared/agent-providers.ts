@@ -4,6 +4,7 @@
 import { canonicalClaudeModel, harnessOf } from './agents'
 import { documentedClaudeEfforts } from './claude-efforts'
 import { carriedEffort, modelHasNoLevels } from './effort'
+import { piClaudeLevels } from './pi-levels'
 import {
   hasOwnLevels,
   listedByOpenCode,
@@ -1280,7 +1281,9 @@ export function providerModelEffortLevels(
     case 'pi':
     case 'omp': {
       if (model?.reasoningLevels && model.reasoningLevels.length > 0) {
-        const levels = normalize(model.reasoningLevels, PI_EFFORT_LEVELS, {
+        // A gateway may list levels an older Claude model runs no differently from `high`.
+        const allowed = piClaudeLevels(model.id) ?? PI_EFFORT_LEVELS
+        const levels = normalize(model.reasoningLevels, allowed, {
           none: 'off',
         })
         if (levels.length > 0) return levels

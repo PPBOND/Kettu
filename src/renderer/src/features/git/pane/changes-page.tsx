@@ -26,6 +26,7 @@ import {
   isLocalProject,
   showFileInManager,
 } from '@renderer/features/files/operations'
+import { useDiffComment } from '@renderer/features/files/diff-comment'
 import { FilesDiff } from '@renderer/features/files/files-diff'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { fileManagerName } from '@renderer/lib/platform'
@@ -706,6 +707,8 @@ export function ChangesPage({
         <InlineDiff
           id={panelId}
           name={name}
+          panel={panel}
+          targetFolder={ownerFolder}
           status={status}
           file={file}
           onOpenTab={() => handleOpenFile(file, { preview: false })}
@@ -713,7 +716,7 @@ export function ChangesPage({
         />
       )
     },
-    [projectFileOf, status, handleOpenFile, openProjectFile],
+    [projectFileOf, panel, ownerFolder, status, handleOpenFile, openProjectFile],
   )
 
   if (display.kind === 'loading') {
@@ -781,6 +784,8 @@ function Loading() {
 function InlineDiff({
   id,
   name,
+  panel,
+  targetFolder,
   status,
   file,
   onOpenTab,
@@ -788,6 +793,10 @@ function InlineDiff({
 }: {
   id: string
   name: string
+  /** The side panel whose session takes the comments. */
+  panel: string
+  /** The panel's project folder, which a comment names the file from. */
+  targetFolder: string
   status: GitStatus
   file: ChangedFile
   onOpenTab: () => void
@@ -797,6 +806,17 @@ function InlineDiff({
   const { data, error, retry } = useFileDiff(status.projectPath, file, true)
   const view = useMemo(() => prepareInlineDiff(file, data, error), [file, data, error])
   const fileDiff = useInlineFileDiff(file, view, data?.newText === null)
+  const repoRoot = status.repo?.root ?? status.projectPath
+  const commentPath = (path: string) =>
+    repoFileInProject(repoRoot, targetFolder, path) ?? hostFilePath(repoRoot, path)
+  const whole = view.kind === 'diff' && !view.partial ? data : null
+  const { controls } = useDiffComment({
+    panel: whole ? panel : undefined,
+    path: commentPath(file.path),
+    oldPath: file.oldPath ? commentPath(file.oldPath) : null,
+    oldText: whole?.oldText ?? null,
+    newText: whole?.newText ?? null,
+  })
 
   let body
   if (view.kind === 'loading') {
@@ -886,6 +906,7 @@ function InlineDiff({
             diffStyle="unified"
             selectable={false}
             twoNumbers={false}
+            comments={controls}
             className="kg-preview-diff"
           />
         </div>

@@ -39,6 +39,7 @@ import {
   CODEX_RESETS_VERSION,
   readCodexResets,
   spendCodexReset,
+  verifyCodexAccess,
   type CodexPlace,
   type CodexWhamUsage,
 } from '../vendor-usage/codex'
@@ -257,7 +258,9 @@ export class UsageLimits {
     await this.host.detectAll()
     const force = options?.force === true
     const skipCooldown = options?.skipCooldown === true
-    const probePlan = options?.probePlan ?? force
+    // Codex names its plan with the limits, so one signed in is not asked for its account first.
+    const probePlan =
+      options?.probePlan ?? (force && (slot.def.id !== 'codex' || slot.signIn !== 'signed-in'))
     if (force) this.resetLimitsBackoff(slot)
     // A forced read is how a finished sign-in clears "required": the last failure must not stick.
     if (!slot.runtime && slot.h.detection?.state !== 'available') return
@@ -759,9 +762,9 @@ export class UsageLimits {
       return
     }
     if (slot.def.id === 'codex' && probePlan && connection.readAuthStatus) {
-      // 强制刷新限额时顺带主动刷新 Codex 账号令牌，确保订阅套餐变更后名称立即更新。
+      // The account is only read: no refresh of the limits is worth spending the refresh token.
       try {
-        await connection.readAuthStatus({ force: true })
+        await connection.readAuthStatus()
       } catch (error) {
         this.host.deps.diagnostics.log(
           'warn',
@@ -845,6 +848,18 @@ export class UsageLimits {
   }
 
   /**
+   * Whether the sign-in Codex keeps still works for the account it named before, asked of the
+   * service: after a renewal that failed, app-server names no account though the token is good.
+   */
+  async codexAccessWorks(slot: Slot, workspace: string, user: string): Promise<boolean> {
+    const place = this.codexPlace(slot)
+    if (!place || slot.credentialExpired || slot.intentionalStop) return false
+    const epoch = slot.accountEpoch
+    const works = await verifyCodexAccess(place, workspace, user)
+    return works && epoch === slot.accountEpoch && !slot.credentialExpired
+  }
+
+  /**
    * Reads Codex's reset credits with the windows, never twice within `RESETS_GAP_MS` however
    * often a refresh is pressed. Never rejects: what fell short is kept for the status.
    */
@@ -879,11 +894,8 @@ export class UsageLimits {
         const status = failed instanceof UsageReadError ? failed.status : undefined
         // A failed count read is told only where credits were shown, or the sign-in ran out.
         error = status === 401 ? 'sign-in-expired' : resets ? 'failed' : null
-        const message = failed instanceof Error ? failed.message : String(failed)
-        this.host.deps.diagnostics.log(
-          'warn',
-          `${slot.name}: the reset credits read failed: ${message}`,
-        )
+        const said = status === undefined ? '' : ` (${status})`
+        this.host.deps.diagnostics.log('warn', `${slot.name}: the reset credits read failed${said}`)
       }
     }
     if (this.host.isOfficialDisabled(slot.id) || slot.accountEpoch !== epoch) return
@@ -956,8 +968,9 @@ export class UsageLimits {
   }
 
   /**
-   * Spends one of Codex's reset credits, which cannot be undone, then reads the windows and the
-   * credits again: both changed with it, so neither is edited here.
+   * Spends one of Codex's reset credits, which cannot be undone, then has the windows and the
+   * credits read again: both changed with it, so neither is edited here. The answer does not wait
+   * for those reads, whose failure or delay would say that the credit was not spent.
    */
   async spendReset(
     agentId: AgentId,
@@ -967,6 +980,7 @@ export class UsageLimits {
     const slot = this.host.registeredSlot(agentId)
     const place = this.codexPlace(slot)
     if (!place) throw new HostError('agent_error', t('agent.noResets', { agent: slot.name }))
+    const epoch = slot.accountEpoch
     let code: ResetSpendCode
     try {
       code = await spendCodexReset(place, creditId, requestId)
@@ -976,11 +990,29 @@ export class UsageLimits {
       }
       throw agentError(error)
     }
-    await slot.resetsRun?.catch(() => {})
-    slot.resetsReadAt = 0
-    await this.refreshLimits(agentId, { force: true }).catch(() => {})
-    await this.readResets(slot)
+    if (epoch === slot.accountEpoch && !this.host.stopped()) {
+      if (code !== 'nothing_to_reset') {
+        slot.resets = null
+        this.host.emit(slot)
+      }
+      void this.refreshAfterReset(slot, epoch)
+    }
     return { code }
+  }
+
+  private async refreshAfterReset(slot: Slot, epoch: number): Promise<void> {
+    // A read under way may be from before the credit was spent, so another one follows it.
+    await slot.limitsRun?.catch(() => {})
+    await slot.resetsRun?.catch(() => {})
+    const gone = (): boolean =>
+      epoch !== slot.accountEpoch ||
+      this.host.stopped() ||
+      !this.host.has(slot.id) ||
+      this.host.isDisabled(slot.id)
+    if (gone()) return
+    slot.resetsReadAt = 0
+    await this.refreshLimits(slot.id, { force: true, probePlan: false }).catch(() => {})
+    if (!gone()) await this.readResets(slot)
   }
 
   /**

@@ -218,6 +218,8 @@ export class Slot {
    * preventing local-only probes from falsely flipping `signIn` back to `'signed-in'`.
    */
   credentialExpired = false
+  /** When a request was last refused for the sign-in, to tell a sign-in written since. */
+  refusedAt = 0
   account: AgentAccount | null = null
   providers: AgentProvider[] = []
   providersError: string | null = null
@@ -520,6 +522,16 @@ export function describeExit(info: ExitInfo): string {
   if (info.error) return info.error
   if (info.signal) return `was stopped by ${info.signal}`
   return `exited with code ${info.code}`
+}
+
+/** An unexpected exit as its sessions hear of it, with the reason when Kettu ended the process. */
+export function endedInfo(
+  info: ExitInfo,
+  reason: string | null,
+  closeReason: string | undefined,
+): ExitInfo {
+  if (!reason || info.error) return info
+  return { ...info, error: reason, ...(closeReason ? { transportError: closeReason } : {}) }
 }
 
 export function exitText(agent: string, info: ExitInfo): string {

@@ -1,3 +1,4 @@
+import path from 'node:path'
 // What the Pi mapper makes of the events and stored entries of `pi --mode rpc`, as pi 1.5.2 and
 // 0.81.0 sent them.
 
@@ -205,7 +206,7 @@ describe('tool calls', () => {
       status: 'completed',
       toolKind: 'read',
       title: "Read file 'notes.txt'",
-      locations: [{ path: '/work/app/notes.txt' }],
+      locations: [{ path: path.resolve('/work/app/notes.txt') }],
       content: [{ type: 'markdown', markdown: '```\nhello from notes\nline two\nline three\n```' }],
     })
   })
@@ -214,11 +215,11 @@ describe('tool calls', () => {
     expect(entries[2]).toMatchObject({
       toolKind: 'edit',
       title: "Edit file 'notes.txt'",
-      locations: [{ path: '/work/app/notes.txt', line: 2 }],
+      locations: [{ path: path.resolve('/work/app/notes.txt'), line: 2 }],
       content: [
         {
           type: 'diff',
-          path: '/work/app/notes.txt',
+          path: path.resolve('/work/app/notes.txt'),
           oldStart: 1,
           newStart: 1,
           oldText: 'hello from notes\nline two\nline three',
@@ -233,7 +234,12 @@ describe('tool calls', () => {
       toolKind: 'edit',
       title: "Write file 'out.txt'",
       content: [
-        { type: 'diff', path: '/work/app/out.txt', oldText: null, newText: 'made by pi\n' },
+        {
+          type: 'diff',
+          path: path.resolve('/work/app/out.txt'),
+          oldText: null,
+          newText: 'made by pi\n',
+        },
       ],
     })
   })
@@ -289,17 +295,17 @@ describe('what a call shows before its result', () => {
   it("titles pi's own tools, with the file each names", () => {
     expect(toolFacts('read', { path: 'src/a.ts', offset: 40 }, CWD)).toMatchObject({
       toolKind: 'read',
-      locations: [{ path: '/work/app/src/a.ts', line: 40 }],
+      locations: [{ path: path.resolve('/work/app/src/a.ts'), line: 40 }],
     })
     expect(toolFacts('edit', { path: '/abs/b.ts', oldText: 'a', newText: 'b' }, CWD)).toMatchObject(
       {
         toolKind: 'edit',
-        content: [{ type: 'diff', path: '/abs/b.ts', oldText: 'a', newText: 'b' }],
+        content: [{ type: 'diff', path: path.resolve('/abs/b.ts'), oldText: 'a', newText: 'b' }],
       },
     )
     expect(
       toolFacts('edit', { path: 'b.ts', edits: '[{"oldText":"x","newText":"y"}]' }, CWD).content,
-    ).toEqual([{ type: 'diff', path: '/work/app/b.ts', oldText: 'x', newText: 'y' }])
+    ).toEqual([{ type: 'diff', path: path.resolve('/work/app/b.ts'), oldText: 'x', newText: 'y' }])
     expect(toolFacts('bash', { command: 'ls\r\n-la' }, CWD)).toMatchObject({
       toolKind: 'execute',
       title: 'ls\n-la',
@@ -818,7 +824,7 @@ describe('a replay of stored entries', () => {
 
   it('keeps an edit as its patch and a result as its call', () => {
     expect(entries[6]).toMatchObject({
-      locations: [{ path: '/work/app/notes.txt', line: 2 }],
+      locations: [{ path: path.resolve('/work/app/notes.txt'), line: 2 }],
       content: [{ type: 'diff', oldText: 'hello from notes\nline two\nline three' }],
     })
   })

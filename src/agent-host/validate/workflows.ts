@@ -18,6 +18,7 @@ import {
   TASK_TEXT_CHARS,
   TASK_TITLE_CHARS,
   isPace,
+  isWorkflowPlacement,
   isStepInputAttachment,
   isStepPick,
   normalizeAutoModelPool,
@@ -25,6 +26,7 @@ import {
   type StepInputAttachment,
   type StepPick,
   type TaskStepModelPolicy,
+  type WorkflowPlacement,
 } from '@shared/workflow'
 import { isAgentId, type AgentId } from '@shared/thread'
 import { invalidParams } from '../errors'
@@ -90,7 +92,8 @@ function stepPicks(value: unknown): Record<string, StepPick> {
   const entries = Object.entries(o)
   if (entries.length > MAX_WORKFLOW_STEPS)
     throw invalidParams(`pins holds more than ${MAX_WORKFLOW_STEPS}`)
-  const out: Record<string, StepPick> = {}
+  // A step may be named `__proto__`, which must stay a name.
+  const out: Record<string, StepPick> = Object.create(null)
   for (const [key, pick] of entries) {
     if (key.length > 64) throw invalidParams('A pin names a step id that is too long')
     const checked = stepPickOf(pick)
@@ -130,6 +133,18 @@ function optionalWorkflowPermissionMode(o: Fields): WorkflowPermissionMode | 'in
   if (value === undefined) return undefined
   if (value === 'inherit' || isWorkflowPermissionMode(value)) return value
   throw invalidParams('permissionMode must be inherit, ask, accept-edits, auto or full-access')
+}
+
+function optionalWorkflowPlacement(o: Fields): WorkflowPlacement | undefined {
+  const value = o.placement
+  if (value === undefined) return undefined
+  if (!isWorkflowPlacement(value)) throw invalidParams(t('workflowFile.invalidPlacement'))
+  if (value.mode === 'distributed') return { mode: 'distributed' }
+  return {
+    mode: 'single',
+    host: value.host.trim(),
+    ...(value.project ? { project: value.project.trim() } : {}),
+  }
 }
 
 export function autoModelPoolOf(value: unknown, fieldName: string): AutoModelCandidate[] | null {
@@ -249,6 +264,7 @@ export function taskStart(value: unknown, platform: Platform): HostParams<'tasks
   const stepModel = optionalTaskStepModelPolicy(o)
   const language = optionalLanguageTag(o)
   const autoAgent = optionalFlag(o, 'autoAgent')
+  const placement = optionalWorkflowPlacement(o)
   const ignorePlanLimits = optionalFlag(o, 'ignorePlanLimits')
   const rolesChecked = optionalFlag(o, 'rolesChecked')
   const maxRounds = optionalCircuitCap(o, 'maxRounds', MAX_WORKFLOW_ROUNDS)
@@ -273,6 +289,7 @@ export function taskStart(value: unknown, platform: Platform): HostParams<'tasks
     ...(maxRounds === undefined ? {} : { maxRounds }),
     ...(maxDurationMinutes === undefined ? {} : { maxDurationMinutes }),
     ...(o.pins === undefined ? {} : { pins: stepPicks(o.pins) }),
+    ...(placement === undefined ? {} : { placement }),
     ...(o.stepOverrides === undefined ? {} : { stepOverrides: stepPicks(o.stepOverrides) }),
     ...(o.stepRoles === undefined ? {} : { stepRoles: stepRoles(o.stepRoles) }),
     ...(rolesChecked === undefined ? {} : { rolesChecked }),
@@ -321,12 +338,15 @@ export function answerSuggestion(
     MAX_WORKFLOW_DURATION_MINUTES,
   )
   const language = optionalLanguageTag(o)
+  const placement = optionalWorkflowPlacement(o)
   return {
     id: suggestionId(o),
     answer: o.answer as HostParams<'workflows.answerSuggestion'>['answer'],
     ...(reason === undefined ? {} : { reason }),
     ...(o.agentId === undefined ? {} : { agentId: agentId(o) }),
     ...(o.options === undefined ? {} : { options: configValues(o.options) }),
+    ...(o.pins === undefined ? {} : { pins: stepPicks(o.pins) }),
+    ...(placement === undefined ? {} : { placement }),
     ...(permissionMode === undefined ? {} : { permissionMode }),
     ...(stepModel === undefined ? {} : { stepModel }),
     ...(maxRounds === undefined ? {} : { maxRounds }),
@@ -352,10 +372,19 @@ export function workflowAddSource(value: unknown): HostParams<'workflows.add'> {
 export function workflowSave(value: unknown): HostParams<'workflows.save'> {
   const o = fields(value)
   const approve = optionalFlag(o, 'approve')
+  if (
+    o.permission !== undefined &&
+    o.permission !== null &&
+    !isWorkflowPermissionMode(o.permission)
+  ) {
+    throw invalidParams('permission must be ask, accept-edits, auto, full-access or null')
+  }
   return {
     ...(o.workflowId === undefined ? {} : { workflowId: workflowId(o) }),
     text: string(o, 'text', WORKFLOW_FILE_BYTES),
     ...(approve === undefined ? {} : { approve }),
+    ...(o.pins === undefined ? {} : { pins: stepPicks(o.pins) }),
+    ...(o.permission === undefined ? {} : { permission: o.permission }),
   }
 }
 

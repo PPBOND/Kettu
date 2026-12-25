@@ -315,7 +315,7 @@ describe('channel chats of a Bot', () => {
     }
     return new BotManager({
       userDataPath: tmpDir,
-      platform: 'darwin',
+      platform: process.platform,
       homeDir: tmpDir,
       hostName: () => 'Test Mac',
       settings: hostSettings,

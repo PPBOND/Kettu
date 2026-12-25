@@ -36,6 +36,7 @@ const NATIVE_IMAGE_TYPES = new Set(['image/png', 'image/jpeg'])
 const NAME_MAX_CHARS = 255
 
 const EXTENSIONS: Record<MediaType, string> = {
+  'application/octet-stream': 'bin',
   'image/png': 'png',
   'image/jpeg': 'jpg',
   'image/gif': 'gif',

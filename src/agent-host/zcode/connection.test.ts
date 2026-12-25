@@ -130,7 +130,11 @@ describe('ZCodeConnection', () => {
     await mkdir(home, { recursive: true })
     await mkdir(isolated, { recursive: true })
 
-    const credsFile = zcodeCredentialsFile({ ZCODE_DATA_BASE_DIR: isolated }, home, 'darwin')
+    const credsFile = zcodeCredentialsFile(
+      { ZCODE_DATA_BASE_DIR: isolated },
+      home,
+      process.platform,
+    )
     const accounts: AgentAccount[] = []
     const authStates: string[] = []
     const hooks: ConnectionHooks = {
@@ -218,7 +222,7 @@ describe('ZCodeConnection', () => {
       },
       env: { ZCODE_DATA_BASE_DIR: isolated, HTTPS_PROXY: 'http://127.0.0.1:7890' },
       home,
-      platform: 'darwin',
+      platform: process.platform,
       kettuDir,
       cliVersion: '4.0.0',
       spawn,
@@ -331,9 +335,9 @@ describe('ZCodeConnection', () => {
       def: ZCODE,
       hooks,
       spec: bundledSpec,
-      env: { HOME: home },
+      env: { HOME: home, USERPROFILE: home },
       home,
-      platform: 'linux',
+      platform: process.platform,
       spawn,
     })
     await defaultConn.initialize()
@@ -358,9 +362,14 @@ describe('ZCodeConnection', () => {
       def: ZCODE,
       hooks,
       spec: bundledSpec,
-      env: { HOME: home, ZCODE_DATA_BASE_DIR: isolated, ELECTRON_RUN_AS_NODE: '' },
+      env: {
+        HOME: home,
+        USERPROFILE: home,
+        ZCODE_DATA_BASE_DIR: isolated,
+        ELECTRON_RUN_AS_NODE: '',
+      },
       home,
-      platform: 'linux',
+      platform: process.platform,
       spawn,
     })
     await isolatedConn.initialize()
@@ -432,7 +441,7 @@ describe('ZCodeConnection', () => {
       },
       env: { HOME: home },
       home,
-      platform: 'darwin',
+      platform: process.platform,
       cliVersion: '4.0.0',
       spawn,
     })

@@ -28,6 +28,7 @@ const LOGOS: Record<SystemLogoName, { viewBox: string; d: string }> = {
 
 /** A system's logo in `currentColor`. Decorative. */
 export function SystemLogo({ name, className }: { name: SystemLogoName; className?: string }) {
+  if (!Object.hasOwn(LOGOS, name)) return null
   const { viewBox, d } = LOGOS[name]
   return (
     <svg

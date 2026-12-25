@@ -309,7 +309,7 @@ describe('standalone Harnesses settings section', () => {
 describe('dedicated global Updates settings section', () => {
   const caller = { sessionId: 's1', agentId: 'codex' as const, project: '/project' }
 
-  it('places updates right above about in SETTINGS_SECTIONS and routes update settings there', async () => {
+  it('keeps disabled desktop auto-updates unavailable to settings tools', async () => {
     expect(SETTINGS_SECTIONS).toContain('updates')
     expect(SETTINGS_SECTIONS.indexOf('updates')).toBe(SETTINGS_SECTIONS.indexOf('about') - 1)
     expect(settingsPlace('updates', null)).toEqual({ section: 'updates', item: null })
@@ -321,9 +321,7 @@ describe('dedicated global Updates settings section', () => {
       rows: Array<{ id: string; place: string }>
     }
     const row = structured.rows.find((item) => item.id === 'about.automatic')
-    expect(row).toBeDefined()
-    expect(row?.place).toContain('sections.updates')
-    expect(row?.place).not.toContain('sections.about')
+    expect(row).toBeUndefined()
   })
 })
 
@@ -673,7 +671,6 @@ describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot
       { id: 'remote.discoverable', value: false },
       { id: 'remote.relay', value: false },
       { id: 'remote.own-relay', value: true },
-      { id: 'about.source', value: 'github' },
       { id: 'memory.defaultBackend', value: 'plugin:p0123456789ab:mem0' },
       { id: 'memory.layerOverrides.global', value: 'plugin:p0123456789ab:mem0' },
       { id: 'memory.layerOverrides.project', value: 'plugin:p0123456789ab:mem0' },
@@ -715,6 +712,19 @@ describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot
       expect(h.askSpy, item.id).not.toHaveBeenCalled()
       expect(h.recordedSpy, item.id).toHaveBeenCalledTimes(1)
       expect(res.structuredContent, item.id).toMatchObject({ changed: true })
+    }
+  })
+
+  it('rejects application update changes in the preview even with direct access', async () => {
+    for (const change of [
+      { id: 'about.source', value: 'github' },
+      { id: 'about.automatic', value: 'download' },
+    ]) {
+      const h = makeBotSettingsTools({ directAccess: true, askDecision: 'keep' })
+      const res = await h.tools.call(caller, CHANGE_SETTINGS, { changes: [change] })
+      expect(res.isError).toBe(true)
+      expect(h.askSpy).not.toHaveBeenCalled()
+      expect(h.applySpy).not.toHaveBeenCalled()
     }
   })
 
@@ -827,7 +837,6 @@ describe('SettingsTools for a plugin, which asks nobody', () => {
       ['browser.confirm-links', false],
       ['computer-use.enabled', true],
       ['general.cloud', false],
-      ['about.source', 'github'],
     ] as const) {
       const { failed, text } = await change(id, value)
       expect(failed, id).toBe(true)

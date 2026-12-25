@@ -2425,7 +2425,7 @@ describe('the host files', () => {
     const makeRegistry = () =>
       new Projects({
         file: projectsFile(dir, log),
-        platform: process.platform,
+        platform: 'linux',
         now: () => 10,
         realpath: async (value) => {
           if (existingDirs.has(value)) return value

@@ -3,7 +3,7 @@
 //   分组式出口路由（下一步并行多选 / 退回前置步骤 + 禁止误点空目标）、以及可折叠高级区（模型提示、审阅、工具/角色、跨主机）。
 // - 「流程设置」：完整承接原顶栏下方的简介、适用场景 when、全局退回上限、来源与无损多语言保留状态。
 
-import { useImperativeHandle, useState, type ComponentProps, type Ref } from 'react'
+import { useImperativeHandle, useState, type ComponentProps, type ReactNode, type Ref } from 'react'
 import {
   Add01Icon,
   ArrowDown01Icon,
@@ -21,6 +21,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
+  workflowStartIds,
   MAX_STEP_INPUT_CHOICES,
   MAX_WORKFLOW_DURATION_MINUTES,
   MAX_WORKFLOW_ROUNDS,
@@ -53,16 +54,10 @@ import { cn } from '@renderer/lib/utils'
 
 export type InspectorTab = 'step' | 'workflow'
 
-interface HostChoice {
-  id: string
-  name: string
-}
-
 export interface StepInspectorHandle {
   /** Commits the fields that otherwise wait for Enter or blur. */
   commitDrafts: () => void
 }
-
 export interface StepInspectorProps {
   ref?: Ref<StepInspectorHandle>
   tab: InspectorTab
@@ -76,6 +71,9 @@ export interface StepInspectorProps {
   workflowDescription: string
   workflowWhen: string
   globalSendBackLimit: number
+  executionOptions: ReactNode
+  modelOptions: ReactNode
+  targetOptions: ReactNode
   maxRounds: number | null
   maxDurationMinutes: number | null
   localesCount: number
@@ -84,8 +82,6 @@ export interface StepInspectorProps {
   isPlugin: boolean
   isCommunity: boolean
   saving: boolean
-  otherHosts: readonly HostChoice[]
-  localHostLabel: string
   disabled?: boolean
   onPatchStep: (patch: Partial<WorkflowAstStep>) => void
   onPatchMeta: (patch: WorkflowAstMetaPatch) => void
@@ -174,6 +170,9 @@ export function StepInspector({
   workflowDescription,
   workflowWhen,
   globalSendBackLimit,
+  executionOptions,
+  modelOptions,
+  targetOptions,
   maxRounds,
   maxDurationMinutes,
   localesCount,
@@ -182,8 +181,6 @@ export function StepInspector({
   isPlugin,
   isCommunity,
   saving,
-  otherHosts,
-  localHostLabel,
   disabled = false,
   onPatchStep,
   onPatchMeta,
@@ -204,11 +201,6 @@ export function StepInspector({
   const [roleDraftState, setRoleDraftState] = useState<{ stepId: string; value: string } | null>(
     null,
   )
-  const [projectDraftState, setProjectDraftState] = useState<{
-    stepId: string
-    value: string
-  } | null>(null)
-
   const activeIdDraft = step && idDraftState?.stepId === step.id ? idDraftState.value : null
   const idInputValue = activeIdDraft !== null ? activeIdDraft : (step?.id ?? '')
   const idValidationError =
@@ -218,8 +210,6 @@ export function StepInspector({
 
   const roleInputValue =
     step && roleDraftState?.stepId === step.id ? roleDraftState.value : (step?.role ?? '')
-  const projectInputValue =
-    step && projectDraftState?.stepId === step.id ? projectDraftState.value : (step?.project ?? '')
 
   const commitStepId = () => {
     if (!step || activeIdDraft === null) return
@@ -241,28 +231,22 @@ export function StepInspector({
     setRoleDraftState(null)
   }
 
-  const commitProject = () => {
-    if (!step || projectDraftState?.stepId !== step.id) return
-    const trimmed = projectDraftState.value.trim()
-    if (trimmed !== step.project) {
-      onPatchStep({ project: trimmed })
-    }
-    setProjectDraftState(null)
-  }
-
   // Only one can be pending, since leaving a field commits it. The ID goes last: it renames the
   // step the others are written to.
   useImperativeHandle(ref, () => ({
     commitDrafts: () => {
       commitRole()
-      commitProject()
       commitStepId()
     },
   }))
-
   const otherSteps = step ? allSteps.filter((s) => s.id !== step.id) : []
   const stepIndex = step ? allSteps.findIndex((s) => s.id === step.id) : -1
-  const forwardCandidates = stepIndex >= 0 ? allSteps.filter((_, ci) => ci > stepIndex) : []
+  const starts = new Set(workflowStartIds(workflow ?? { steps: allSteps }))
+  const forwardCandidates =
+    stepIndex >= 0
+      ? allSteps.slice(stepIndex + 1).filter((candidate) => !starts.has(candidate.id))
+      : []
+  const nextForward = forwardCandidates[0]?.id
   const backCandidates = stepIndex >= 0 ? allSteps.filter((_, ci) => ci < stepIndex) : []
 
   const updateOutcome = (index: number, patch: Partial<WorkflowAstOutcome>) => {
@@ -278,7 +262,7 @@ export function StepInspector({
 
   const addOutcome = () => {
     if (!step) return
-    const nextTarget = allSteps[stepIndex + 1]?.id ?? allSteps[0]?.id
+    const nextTarget = nextForward ?? allSteps[0]?.id
     const name = `Branch ${step.outcomes.length + 1}`
     const outcome: WorkflowAstOutcome =
       nextTarget && nextTarget !== step.id
@@ -641,6 +625,8 @@ export function StepInspector({
                 />
               </label>
 
+              {step.by === 'agent' && modelOptions}
+              {targetOptions}
               {/* 出口与流向：分组展示前向并行与退回目标，彻底消除平铺混乱 */}
               <div className="flex flex-col gap-2.5 rounded-xl bg-surface p-3 shadow-(--thread-card-shadow)">
                 <div className="flex items-center justify-between gap-2">
@@ -1041,66 +1027,6 @@ export function StepInspector({
                           </div>
                         </div>
                       </div>
-
-                      {/* 跨主机声明 */}
-                      <div className="flex flex-col gap-2 border-t border-(--border-subtle) pt-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-small font-semibold text-primary">
-                            {t('editor.crossHostTitle')}
-                          </span>
-                          {step.host && (
-                            <span className="rounded-full bg-(--control-on-tint) px-2 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-(--control-on)">
-                              {t('editor.remoteTag')}
-                            </span>
-                          )}
-                        </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <label className="flex flex-col gap-1">
-                            <span className="text-small text-tertiary">
-                              {t('editor.targetHost')}
-                            </span>
-                            <select
-                              value={step.host}
-                              onChange={(e) => onPatchStep({ host: e.target.value })}
-                              className="h-8 rounded-lg bg-subtle px-2 text-small text-primary outline-none focus:ring-[1.5px] focus:ring-(--focus)"
-                            >
-                              <option value="">{localHostLabel}</option>
-                              {otherHosts.map((h) => (
-                                <option key={h.id} value={h.name}>
-                                  {h.name}
-                                </option>
-                              ))}
-                              {step.host &&
-                                !otherHosts.some(
-                                  (h) => h.name === step.host || h.id === step.host,
-                                ) && <option value={step.host}>{step.host}</option>}
-                            </select>
-                          </label>
-                          <label className="flex flex-col gap-1">
-                            <span className="text-small text-tertiary">
-                              {t('editor.remoteProject')}
-                            </span>
-                            <input
-                              type="text"
-                              value={projectInputValue}
-                              disabled={!step.host}
-                              placeholder={t('editor.remoteProjectPlaceholder')}
-                              onChange={(e) =>
-                                setProjectDraftState({ stepId: step.id, value: e.target.value })
-                              }
-                              onBlur={commitProject}
-                              onKeyDown={(e) => {
-                                if (e.nativeEvent.isComposing || e.keyCode === 229) return
-                                if (e.key === 'Enter') {
-                                  e.preventDefault()
-                                  commitProject()
-                                }
-                              }}
-                              className="h-8 rounded-lg bg-subtle px-2 font-mono text-small text-primary outline-none disabled:opacity-50 focus:ring-[1.5px] focus:ring-(--focus)"
-                            />
-                          </label>
-                        </div>
-                      </div>
                     </div>
                   )}
                 </div>
@@ -1109,6 +1035,7 @@ export function StepInspector({
           ) : (
             /* Tab 2：流程设置（完整收纳简介、when、全局退回上限与来源/无损状态，释放画布顶部空间） */
             <>
+              {executionOptions}
               <label className="flex flex-col gap-1">
                 <span className="text-small font-medium text-tertiary">
                   {t('editor.workflowNameLabel')}

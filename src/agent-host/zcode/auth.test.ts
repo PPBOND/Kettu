@@ -126,8 +126,12 @@ describe('ZCode 托管 OAuth 登录与登出流程', () => {
     await mkdir(home, { recursive: true })
     await mkdir(isolated, { recursive: true })
 
-    const credsFile = zcodeCredentialsFile({ ZCODE_DATA_BASE_DIR: isolated }, home, 'darwin')
-    const cacheFile = zcodeAccountCacheFile(kettuDir, credsFile, 'darwin')
+    const credsFile = zcodeCredentialsFile(
+      { ZCODE_DATA_BASE_DIR: isolated },
+      home,
+      process.platform,
+    )
+    const cacheFile = zcodeAccountCacheFile(kettuDir, credsFile, process.platform)
     const openedUrls: string[] = []
     const spawnCalls: HostedSpawnOptions[] = []
 
@@ -172,7 +176,7 @@ describe('ZCode 托管 OAuth 登录与登出流程', () => {
         ZCODE_DATA_BASE_DIR: isolated,
         HTTPS_PROXY: 'http://127.0.0.1:7890',
       },
-      platform: 'darwin',
+      platform: process.platform,
       home,
       cacheFile,
       spawn: loginSpawn,
@@ -194,7 +198,7 @@ describe('ZCode 托管 OAuth 登录与登出流程', () => {
     })
 
     // 隔离目录应已创建受管私有密钥文件。
-    expect((await stat(zcodeManagedSecretFile(credsFile, 'darwin'))).isFile()).toBe(true)
+    expect((await stat(zcodeManagedSecretFile(credsFile, process.platform))).isFile()).toBe(true)
 
     const cached = await readZCodeAccountCache(cacheFile)
     expect(cached?.email).toBe('alice@z.ai')
@@ -213,7 +217,7 @@ describe('ZCode 托管 OAuth 登录与登出流程', () => {
       command: '/usr/local/bin/zcode',
       baseArgs: [],
       env: { ZCODE_DATA_BASE_DIR: isolated },
-      platform: 'darwin',
+      platform: process.platform,
       home,
       cacheFile,
       spawn: logoutSpawn,

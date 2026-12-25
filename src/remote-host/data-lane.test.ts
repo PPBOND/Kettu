@@ -346,6 +346,29 @@ describe('端到端 Data Lane 握手、路由与安全隔离', () => {
   })
 })
 
+it('revokes existing data lanes when a paired device becomes isolated and refuses reconnect', async () => {
+  const env = await setupPair()
+  const open = async () => {
+    const [devSide, hostSide] = memoryTransports()
+    env.server.accept(hostSide, 'direct')
+    return connectDevice({
+      transport: devSide,
+      hostKey: env.hostKey.publicKey,
+      key: env.deviceKey,
+      hello: { protocol: { min: 1, max: PROTOCOL_VERSION }, role: 'data' },
+    })
+  }
+  const lane = await open()
+  await lane.first
+  expect(env.server.dataLaneCount(env.paired.id)).toBe(1)
+  expect(await env.server.setDeviceProjectAccess(env.paired.id, 'isolated')).toBe(true)
+  await lane.closing
+  expect(env.server.dataLaneCount(env.paired.id)).toBe(0)
+  const retry = await open()
+  expect(await retry.closing).toMatchObject({ reason: 'rejected' })
+  expect(env.server.dataLaneCount(env.paired.id)).toBe(0)
+})
+
 describe('Data Lane 60 秒空闲回收与透明重建', () => {
   it('默认 60 秒空闲阈值：有活跃流时不回收，零活跃流满 60 秒准确触发双端断开（假时钟）', async () => {
     expect(DATA_LANE_IDLE_MS).toBe(60_000)

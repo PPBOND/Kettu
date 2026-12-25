@@ -47,7 +47,9 @@ import {
   isBackArrow,
   isLocalHostAlias,
   isStepPermissionCap,
+  isWorkflowPlacement,
   stepIndex,
+  workflowStartIds,
   stepModeOf,
   stepOutputOf,
   type HandIn,
@@ -63,6 +65,7 @@ import {
   type WorkflowLocale,
   type WorkflowOutcome,
   type WorkflowProblem,
+  type WorkflowPlacement,
   type WorkflowStep,
 } from './workflow'
 
@@ -133,6 +136,7 @@ export interface WorkflowAstMetaPatch {
   description?: string
   when?: string
   sendBackLimit?: number
+  placement?: WorkflowPlacement
   maxRounds?: number | null
   maxDurationMinutes?: number | null
 }
@@ -149,6 +153,8 @@ export interface WorkflowAstView {
   localesCount: number
   hasComments: boolean
   steps: WorkflowAstStep[]
+  start?: string[]
+  placement?: WorkflowPlacement
   /** Safe best-effort Workflow snapshot for DAG layout even while a draft has dangling refs. */
   workflow: Workflow | null
   /** Real-time structural and graph validation problems mirroring host `format.ts`. */
@@ -375,6 +381,7 @@ function pruneEmptyChildMap(parent: YAMLMap, key: string): void {
 }
 
 function renameStepReferences(root: YAMLMap, oldId: string, newId: string): void {
+  replaceStepIdInScalarOrSeq(pairOf(root, 'start'), oldId, newId)
   const seq = getStepsSeq(root)
   if (seq) {
     for (const item of seq.items) {
@@ -690,7 +697,9 @@ function reachableFrom(workflow: Workflow, startId: string): Set<string> {
 /** The steps that cannot be reached or cannot end. */
 function pathProblems(workflow: Workflow): WorkflowProblem[] {
   const problems: WorkflowProblem[] = []
-  const fromStart = reachableFrom(workflow, workflow.steps[0]!.id)
+  const fromStart = new Set(
+    workflowStartIds(workflow).flatMap((id) => [...reachableFrom(workflow, id)]),
+  )
   workflow.steps.forEach((step, idx) => {
     if (!fromStart.has(step.id)) {
       problems.push({ at: `steps[${idx}]`, message: `step "${step.id}" is unreachable` })
@@ -802,6 +811,8 @@ function validateView(
   if (view.steps.length > MAX_WORKFLOW_STEPS) {
     add('steps', `cannot have more than ${MAX_WORKFLOW_STEPS} steps`)
   }
+  if (view.start?.length === 0) add('start', 'name at least one start step')
+  if (raw.placement !== undefined && !view.placement) add('placement', 'invalid execution scope')
 
   const rawSteps = Array.isArray(raw.steps) ? raw.steps : []
   const ids = new Set<string>()
@@ -1047,6 +1058,11 @@ function validateView(
     })
   }
 
+  const starts = new Set(workflowStartIds(view))
+  for (const id of starts) {
+    if (!validStepIds.has(id)) add('start', `unknown step "${id}"`)
+  }
+  const validStarts = [...starts].filter((id) => validStepIds.has(id))
   const wfFormat: WorkflowFormat =
     view.format === WORKFLOW_FORMAT_V2 ? WORKFLOW_FORMAT_V2 : WORKFLOW_FORMAT_V1
   const workflow: Workflow | null =
@@ -1059,6 +1075,8 @@ function validateView(
           ...(view.when ? { when: view.when } : {}),
           locales: readPlainLocales(raw.locales),
           sendBackLimit: view.sendBackLimit,
+          ...(view.start && validStarts.length ? { start: validStarts } : {}),
+          ...(view.placement ? { placement: view.placement } : {}),
           ...(view.maxRounds !== null ? { maxRounds: view.maxRounds } : {}),
           ...(view.maxDurationMinutes !== null
             ? { maxDurationMinutes: view.maxDurationMinutes }
@@ -1075,6 +1093,9 @@ function validateView(
         const oat = `${at}.outcomes[${oi}]`
         for (const target of outcome.to) {
           if (!validStepIds.has(target)) add(`${oat}.to`, `unknown step "${target}"`)
+          else if (starts.has(target) && stepIndex(workflow, target) > idx) {
+            add(`${oat}.to`, `start step "${target}" cannot have an incoming forward route`)
+          }
         }
         const back = outcome.to.some(
           (target) => validStepIds.has(target) && stepIndex(workflow, target) <= idx,
@@ -1297,6 +1318,8 @@ export function inspectWorkflowYaml(
     localesCount: localesObj ? Object.keys(localesObj).length : 0,
     hasComments,
     steps,
+    ...(plain.start === undefined ? {} : { start: readStringArray(plain.start) }),
+    ...(isWorkflowPlacement(plain.placement) ? { placement: plain.placement } : {}),
   }
   const { workflow, problems } = validateView(plain, baseView, maxProblems)
   return {
@@ -1330,6 +1353,20 @@ export function patchWorkflowMeta(raw: string, patch: WorkflowAstMetaPatch): str
   if (patch.when !== undefined) {
     if (patch.when.trim() === '') deleteKey(root, 'when')
     else setScalar(root, 'when', patch.when.replace(/[\r\n\u2028\u2029]+/gu, ' ').trim())
+  }
+  if (patch.placement) {
+    const existing = pairOf(root, 'placement')?.value
+    const placement = isMap(existing) ? existing : new YAMLMap()
+    setScalar(placement, 'mode', patch.placement.mode)
+    if (patch.placement.mode === 'single') {
+      setScalar(placement, 'host', patch.placement.host)
+      if (patch.placement.project) setScalar(placement, 'project', patch.placement.project)
+      else deleteKey(placement, 'project')
+    } else {
+      deleteKey(placement, 'host')
+      deleteKey(placement, 'project')
+    }
+    if (!isMap(existing)) (root as YAMLMap).set('placement', placement)
   }
   if (v2) {
     if (
@@ -1858,7 +1895,10 @@ export function addWorkflowStep(
   const ids = existingStepIds(root)
   const mode: StepMode = options.mode ?? (options.by === 'you' ? 'input' : 'auto')
   const by: StepBy = mode === 'input' ? 'you' : 'agent'
-  const newId = uniqueStepId(new Set(ids), mode === 'input' ? 'input' : 'step')
+  const newId = uniqueStepId(
+    new Set(ids),
+    mode === 'input' ? (options.by === 'you' && !options.mode ? 'decision' : 'input') : 'step',
+  )
   const anchorIndex = options.afterStepId ? ids.indexOf(options.afterStepId) : ids.length - 1
   const insertAt = anchorIndex >= 0 ? anchorIndex + 1 : seq.items.length
   const anchorMap =
@@ -2068,10 +2108,108 @@ export function addParallelSplit(
   return { yaml: doc.toString(STRINGIFY_OPTS), stepId: idA }
 }
 
+/** Creates a sibling of an existing step and connects both to the same downstream join. */
+export function addParallelSibling(
+  raw: string,
+  stepId: string,
+  labels: { branch: string; join: string; joinPrompt: string },
+): { yaml: string; stepId: string } {
+  const unchanged = { yaml: raw, stepId: '' }
+  const { view } = inspectWorkflowYaml(raw)
+  const { doc } = parseDoc(raw)
+  if (!view || !doc || !isMap(doc.contents)) return unchanged
+  const root = doc.contents
+  const found = stepMapById(root, stepId)
+  if (!found) return unchanged
+  const ids = existingStepIds(root)
+  const starts = workflowStartIds(view)
+  const isStart = starts.includes(stepId)
+  const v2 = isV2Root(root)
+  const incoming = found.seq.items
+    .slice(0, found.index)
+    .filter(
+      (step): step is YAMLMap =>
+        isMap(step) && readStepOutcomesFromMap(step, v2).some((o) => o.to.includes(stepId)),
+    )
+  if (!isStart && !incoming.length) return unchanged
+  const routes = readStepOutcomesFromMap(found.map, v2)
+  const handoff =
+    routes.find((o) => o.to.length > 0 && o.to.every((id) => ids.indexOf(id) > found.index)) ??
+    (isStart ? routes.find((o) => o.end === 'done') : undefined)
+  if (!handoff) return unchanged
+  const { to, end } = handoff
+  const needsJoin = end === 'done' || to.length > 1
+  if (ids.length + (needsJoin ? 2 : 1) > MAX_WORKFLOW_STEPS) return unchanged
+  const taken = new Set(ids)
+  const sibling = uniqueStepId(taken, 'branch')
+  const join = needsJoin ? uniqueStepId(taken, 'join') : null
+  const targets = join ? [join] : to
+  const newStep = (
+    id: string,
+    name: string,
+    prompt: string,
+    next: string[],
+    terminal: TaskEnd | null,
+  ) =>
+    buildStepMap(
+      {
+        id,
+        name,
+        prefix: '',
+        mode: 'auto',
+        output: 'note',
+        input: null,
+        prompt,
+        by: 'agent',
+        handIn: 'note',
+        youReview: false,
+        hint: '',
+        reviewOf: [],
+        tools: { mcp: [], skills: [] },
+        role: '',
+        host: '',
+        project: '',
+        outcomes: [{ name: 'Done', to: next, end: terminal, limit: null }],
+      },
+      v2,
+    )
+  if (isStart) setStringList(root, 'start', [...starts, sibling])
+  else
+    for (const step of incoming) {
+      writeStepOutcomesToMap(
+        step,
+        readStepOutcomesFromMap(step, v2).map((o) =>
+          o.to.includes(stepId) ? { ...o, to: [...o.to, sibling] } : o,
+        ),
+        v2,
+      )
+    }
+  const inserted = [
+    newStep(
+      sibling,
+      labels.branch,
+      'Complete this stage and report the verified result.',
+      targets,
+      null,
+    ),
+  ]
+  if (join) {
+    writeStepOutcomesToMap(
+      found.map,
+      routes.map((o) => (o === handoff ? { ...o, to: [join], end: null } : o)),
+      v2,
+    )
+    inserted.push(newStep(join, labels.join, labels.joinPrompt, to, end))
+  }
+  found.seq.items.splice(found.index + 1, 0, ...inserted)
+  return { yaml: doc.toString(STRINGIFY_OPTS), stepId: sibling }
+}
+
 /**
  * Removes a step from the YAML AST and cleanly rewires incoming edges, `review_of`, and `locales`.
  */
 export function removeWorkflowStep(raw: string, stepId: string): string {
+  const starts = inspectWorkflowYaml(raw).view?.start
   const { doc } = parseDoc(raw)
   if (!doc || !isMap(doc.contents)) return raw
   const root = doc.contents
@@ -2130,6 +2268,22 @@ export function removeWorkflowStep(raw: string, stepId: string): string {
     }
   }
 
+  if (starts?.includes(stepId)) {
+    const incoming = new Set<string>()
+    for (const step of seq.items) {
+      if (!isMap(step)) continue
+      const from = ids.indexOf(String(step.get('id')))
+      for (const outcome of readStepOutcomesFromMap(step, v2)) {
+        for (const target of outcome.to) {
+          if (ids.indexOf(target) > from) incoming.add(target)
+        }
+      }
+    }
+    const promoted = bridgeTo.filter((id) => ids.indexOf(id) > idx && !incoming.has(id))
+    setStringList(root, 'start', [...starts.filter((id) => id !== stepId), ...promoted])
+  }
+
+  // Clean orphaned locale entries for the removed step so strict locale checks remain green.
   const localesPair = pairOf(root, 'locales')
   if (localesPair && isMap(localesPair.value)) {
     for (const langPair of localesPair.value.items) {
@@ -2470,6 +2624,9 @@ export function connectWorkflowSteps(
   if (targetIdx < 0) return { yaml: raw, changed: false, kind: 'noop' }
 
   const isBack = targetIdx <= sourceIdx
+  if (!isBack && inspectWorkflowYaml(raw).view?.start?.includes(targetNodeId)) {
+    return { yaml: raw, changed: false, kind: 'noop' }
+  }
 
   // 2) 退回连线（指向自身或前置步骤）：保留原主路径，追加一条退回出口
   if (isBack) {
@@ -2554,8 +2711,10 @@ export function upgradeWorkflowYamlToV2(raw: string): string {
     stepsSeq.items.push(buildStepMapV2(step))
   }
   nextRoot.items.push(new Pair(new Scalar('steps'), stepsSeq))
-  const localesPair = pairOf(root, 'locales')
-  if (localesPair) nextRoot.items.push(localesPair)
+  for (const key of ['start', 'placement', 'locales']) {
+    const pair = pairOf(root, key)
+    if (pair) nextRoot.items.push(pair)
+  }
   const outDoc = new Document(nextRoot)
   outDoc.commentBefore = doc.commentBefore
   outDoc.comment = doc.comment
@@ -2567,6 +2726,16 @@ export function serializeWorkflowToYamlV2(workflow: Workflow): string {
   const nextRoot = new YAMLMap()
   setScalar(nextRoot, 'format', WORKFLOW_FORMAT_V2)
   setScalar(nextRoot, 'name', workflow.name)
+  if (workflow.start?.length) setStringList(nextRoot, 'start', workflow.start)
+  if (workflow.placement) {
+    const placement = new YAMLMap()
+    setScalar(placement, 'mode', workflow.placement.mode)
+    if (workflow.placement.mode === 'single') {
+      setScalar(placement, 'host', workflow.placement.host)
+      if (workflow.placement.project) setScalar(placement, 'project', workflow.placement.project)
+    }
+    nextRoot.items.push(new Pair(new Scalar('placement'), placement))
+  }
   if (workflow.shortName?.trim()) setScalar(nextRoot, 'short_name', workflow.shortName.trim())
   if (workflow.description.trim()) setScalar(nextRoot, 'description', workflow.description)
   if (workflow.when?.trim()) setScalar(nextRoot, 'when', workflow.when)

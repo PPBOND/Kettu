@@ -29,11 +29,18 @@ export interface HostMediaRecord extends HostMediaFile {
   name: string
   mimeType: MediaType
   size: number
+  downloadVersion?: string
 }
 
 /** A part of the file, as the host's link hands main its bytes. */
 type Part =
-  | { kind: 'granted'; media: { size: number }; offset: number; length: number; bytes: ArrayBuffer }
+  | {
+      kind: 'granted'
+      media: { size: number; version?: string }
+      offset: number
+      length: number
+      bytes: ArrayBuffer
+    }
   | { kind: 'not_found' | 'forbidden' | 'not_media' }
 
 export type ReadPart = (hostId: string, params: MediaReadParams) => Promise<unknown>
@@ -90,6 +97,7 @@ export class HostMedia implements HostMediaGrants {
       name: media.name,
       mimeType: media.mimeType,
       size: media.size,
+      ...(media.kind === 'download' && { downloadVersion: media.version }),
     }
     this.byToken.delete(token)
     this.byToken.set(token, record)
@@ -146,6 +154,7 @@ export class HostMedia implements HostMediaGrants {
       const headers: Record<string, string> = {
         ...HEADERS,
         'Content-Type': record.mimeType,
+        ...(record.downloadVersion && { 'Content-Disposition': 'attachment' }),
         'Content-Length': String(end - start + 1),
         ...(range ? { 'Content-Range': `bytes ${start}-${end}/${size}` } : {}),
       }
@@ -188,10 +197,10 @@ export class HostMedia implements HostMediaGrants {
       for (let offset = 0; ;) {
         const part = await this.part(record, offset, PART_BYTES)
         if (part.kind !== 'granted') throw new Error(t('media.goneOnHost'))
-        if (part.length === 0) break
-        await writeChunk(new Uint8Array(part.bytes))
+        if (part.length > 0) await writeChunk(new Uint8Array(part.bytes))
         offset += part.length
         if (offset >= part.media.size) break
+        if (part.length === 0) throw new Error(t('media.changedOnHost'))
       }
     })
   }
@@ -234,6 +243,7 @@ export class HostMedia implements HostMediaGrants {
       path,
       ...(sessionId === null ? {} : { sessionId }),
       ...(grantSessionId ? { grantSessionId } : {}),
+      ...(record.downloadVersion && { download: true as const }),
       offset,
       length,
     }
@@ -243,8 +253,18 @@ export class HostMedia implements HostMediaGrants {
         kind: part?.kind === 'forbidden' || part?.kind === 'not_media' ? part.kind : 'not_found',
       }
     }
-    if (!(part.bytes instanceof ArrayBuffer) || part.bytes.byteLength !== part.length) {
+    if (
+      !(part.bytes instanceof ArrayBuffer) ||
+      part.bytes.byteLength !== part.length ||
+      part.offset !== offset
+    ) {
       throw new Error('The host sent a part that is not the one asked for')
+    }
+    if (
+      record.downloadVersion &&
+      (part.media.version !== record.downloadVersion || part.media.size !== record.size)
+    ) {
+      throw new Error(t('media.changedOnHost'))
     }
     return part
   }

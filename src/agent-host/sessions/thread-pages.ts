@@ -76,7 +76,12 @@ import type { Live } from './live'
 import type { SessionManagerDeps } from './deps'
 import { SEARCH_SESSIONS, FIND_MESSAGES } from './constants'
 import { sanitizedTitle, fallbackTitle, isIgnoredCodexTitle } from './titles'
-import { hasReadableStoredThread, sanitizeEntries, storedSide } from './stored-entries'
+import {
+  hasReadableStoredThread,
+  sanitizeEntries,
+  storedSide,
+  visibleEntries,
+} from './stored-entries'
 import { dismissedReferenceKeys, githubReferenceKey } from './pull-requests'
 import { workDir } from './worktree-records'
 import { storedContext, storedMetrics, modelOf } from './usage-values'
@@ -302,7 +307,10 @@ export class ThreadPages {
       from === undefined ? pageStart(order, byId, order.length) : this.indexAt(live, from)
     return {
       session: live.thread.session,
-      entries: order.slice(start).map((id) => stripLegacyBotContextFromEntry(byId[id]!)),
+      entries: visibleEntries(
+        live.record,
+        order.slice(start).map((id) => stripLegacyBotContextFromEntry(byId[id]!)),
+      ),
       seq: live.seq,
       hostNow: this.host.now(),
       older: start > 0 ? this.posAt(live, start) : null,
@@ -481,7 +489,7 @@ export class ThreadPages {
         entries.push(stripLegacyBotContextFromEntry(byId[id]!))
       }
     }
-    return entries
+    return visibleEntries(live.record, entries)
   }
 
   /** The latest plan, when it lies before the index `start`. */
@@ -537,7 +545,10 @@ export class ThreadPages {
         const { order, byId } = live.thread
         const { start, end } = this.pageRange(live, before, from)
         return {
-          entries: order.slice(start, end).map((id) => stripLegacyBotContextFromEntry(byId[id]!)),
+          entries: visibleEntries(
+            live.record,
+            order.slice(start, end).map((id) => stripLegacyBotContextFromEntry(byId[id]!)),
+          ),
           older: start > 0 || this.host.leftOut(live) > 0 ? this.posAt(live, start) : null,
         }
       })
@@ -624,9 +635,12 @@ export class ThreadPages {
         const range = this.pageWindowRange(live, before, targetPos, alignTurn)
         if (!range) return { entries: [], older: null, newer: null }
         return {
-          entries: order
-            .slice(range.start, range.end)
-            .map((id) => stripLegacyBotContextFromEntry(byId[id]!)),
+          entries: visibleEntries(
+            live.record,
+            order
+              .slice(range.start, range.end)
+              .map((id) => stripLegacyBotContextFromEntry(byId[id]!)),
+          ),
           older:
             range.start > 0 || this.host.leftOut(live) > 0 ? this.posAt(live, range.start) : null,
           newer: range.end < range.bound ? this.posAt(live, range.end) : null,

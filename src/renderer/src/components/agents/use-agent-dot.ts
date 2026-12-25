@@ -8,9 +8,10 @@ import { AgentMarkHost } from './agent-mark-host'
 
 /** The dot its host gives an added agent; none for a harness's default agent, or for no agent. */
 export function useAgentDot(
-  agent: AgentId | null,
+  id: AgentId | null,
   hostId: string | null | undefined,
 ): AgentColor | null {
+  const agent = typeof id === 'string' && id ? id : null
   const scoped = useContext(AgentMarkHost)
   const host = hostId === undefined ? scoped : hostId
   const listed = useAgentsStore((s) => {

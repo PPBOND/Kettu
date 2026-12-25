@@ -87,6 +87,15 @@ export function piThinkingLevels(model: {
   })
 }
 
+/** The levels Pi runs a Claude model at differently, whatever its provider lists; null for others. */
+export function piClaudeLevels(id: string): string[] | null {
+  if (!claudeVersion(id)) return null
+  return piThinkingLevels({
+    reasoning: true,
+    thinkingLevelMap: piClaudeTraits(id)?.thinkingLevelMap,
+  })
+}
+
 /** The levels of a provider's model that lists none of its own, on the protocol Pi reaches it on. */
 export function piProviderLevels(id: string, protocol: string | null | undefined): string[] {
   const traits = protocol === 'anthropic' ? piClaudeTraits(id) : null

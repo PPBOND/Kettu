@@ -58,6 +58,7 @@ import { preferredProtocol, type DriverOverrides } from './drivers'
 import { hostSettings, mergeSettings, withAgentBinary } from '../main/settings-schema'
 import { BUNDLED } from './harness-versions'
 import { Diagnostics } from './diagnostics'
+import { formatExitReason } from './exit-reason'
 import { CliVersions, type CliVersion } from './installed-cli'
 import { EnvironmentService } from './shell-env'
 import type { AgentsFile, JsonFile } from './storage'
@@ -2148,8 +2149,20 @@ describe('AgentManager automatic model-options refresh on plan upgrade (#5362)',
           connect: (_transport, context) => {
             const { hooks } = context
             connHooks = hooks
+            let close!: () => void
+            const closed = new Promise<void>((resolve) => {
+              close = resolve
+            })
+            let isClosed = false
             return {
               unpromptedSessions: true,
+              closed,
+              get isClosed() {
+                return isClosed
+              },
+              get closeReason() {
+                return isClosed ? 'Codex response exceeded 33554432 bytes' : undefined
+              },
               initialize: async (): Promise<AgentInit> => ({
                 name: 'codex',
                 version: '0.177.0',
@@ -2209,7 +2222,10 @@ describe('AgentManager automatic model-options refresh on plan upgrade (#5362)',
                 }
               },
               removeHidden: async () => {},
-              close: () => {},
+              close: () => {
+                isClosed = true
+                close()
+              },
             } as unknown as AgentConnection
           },
         },
@@ -2266,6 +2282,42 @@ describe('AgentManager automatic model-options refresh on plan upgrade (#5362)',
       },
     ]
   }
+
+  it('retires a disconnected Codex even when its process is still alive and shares one replacement', async () => {
+    const h = await createCodexPlanHarness({
+      initialAccount: { kind: 'account', label: 'ChatGPT Free', email: 'user@example.com' },
+      modelsForPlan: () => modelConfig(['model']),
+    })
+    try {
+      const exited = vi.fn()
+      h.agents.hooks.agentExited = exited
+      const old = await h.agents.ensureReady('codex')
+      old.connection.close()
+      expect(h.agents.runtime('codex')).toBeNull()
+      await vi.waitFor(() => expect(exited).toHaveBeenCalledTimes(1))
+      expect(h.agents.exitContext('codex').info).toMatchObject({
+        transportError: expect.stringContaining('33554432'),
+      })
+      const reason = formatExitReason({
+        info: h.agents.exitContext('codex').info,
+        stderr: 'ERROR: previous model/list timeout',
+      })
+      expect(reason).toContain('33554432')
+      expect(reason).not.toContain('model/list')
+      const [a, b] = await Promise.all([
+        h.agents.ensureReady('codex'),
+        h.agents.ensureReady('codex'),
+      ])
+      expect(a).toBe(b)
+      expect(a.connection).not.toBe(old.connection)
+      expect(a.connection.isClosed).toBe(false)
+      expect(h.agents.exitContext('codex').info).toBeNull()
+      await h.cleanup()
+      expect(exited).toHaveBeenCalledTimes(1)
+    } finally {
+      await h.cleanup()
+    }
+  })
 
   it('refreshes cached Codex model options automatically when ChatGPT plan upgrades from Free to Plus without looping', async () => {
     const h = await createCodexPlanHarness({

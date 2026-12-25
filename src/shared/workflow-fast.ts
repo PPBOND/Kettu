@@ -136,6 +136,17 @@ export function stepSpeedOf(value: string): StepSpeed {
   return fast !== undefined ? { fast } : { fast: isUltrafastSpeed(value), serviceTier: value }
 }
 
+/** A pick as 0.1.85 previews kept it, with the speed under the option it came from. */
+export function upgradedStepPick(pick: StepPick): StepPick {
+  if (!('speed' in pick)) return pick
+  const { speed, ...rest } = pick as StepPick & { speed?: { value?: unknown } | null }
+  const value = speed?.value
+  if (typeof value === 'boolean') return { fast: value, ...rest }
+  return typeof value === 'string' && value.trim() !== ''
+    ? { ...stepSpeedOf(value), ...rest }
+    : rest
+}
+
 /** The step speed resolved config options stand for; empty when they have none. */
 export function stepSpeedFromConfig(config: readonly ConfigOption[]): StepSpeed {
   const value = fastBooleanOption(config) ? undefined : speedSelectOption(config)?.value

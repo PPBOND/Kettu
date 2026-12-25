@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, utimes, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -819,6 +819,9 @@ describe('readAgyContextBreakdown', () => {
     } finally {
       db2.close()
     }
+    // Simulate two same-size SQLite commits in one filesystem timestamp tick.
+    const tick = new Date('2026-01-01T00:00:00Z')
+    await utimes(dbFile, tick, tick)
     expect(
       await readAgyContextBreakdown(sessionId, home, DEFAULT_AGY_APP_DATA_DIR, 2000),
     ).toBeNull()
@@ -838,6 +841,7 @@ describe('readAgyContextBreakdown', () => {
     } finally {
       db3.close()
     }
+    await utimes(dbFile, tick, tick)
     const post = await readAgyContextBreakdown(sessionId, home, DEFAULT_AGY_APP_DATA_DIR, 3000)
     expect(post).toMatchObject({ used: 18_000, size: 512_000 })
   })

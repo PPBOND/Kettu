@@ -2235,15 +2235,24 @@ export class FilesService {
     checkExpected?: () => Promise<boolean>,
   ): Promise<void> {
     const target = this.paths.join(parent, name)
-    if (!checkExpected) {
+    // On Windows an exclusive copy may follow a dangling file link. Replace the link by rename.
+    const link =
+      this.deps.platform === 'win32' &&
+      (
+        await lstat(target).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ENOENT') throw error
+          return null
+        })
+      )?.isSymbolicLink()
+    if (link || checkExpected) {
+      if (!replace) throw new HostError('conflict', t('files.alreadyExists', { path: relative }))
+    } else {
       try {
         return await make(target)
       } catch (error) {
         if (!isTaken(error)) throw error
         if (!replace) throw this.taken(error, relative)
       }
-    } else if (!replace) {
-      throw new HostError('conflict', t('files.alreadyExists', { path: relative }))
     }
     const there = await lstat(target).catch(() => null)
     if (there?.isDirectory()) throw invalidParams(t('files.folderInTheWay', { path: relative }))

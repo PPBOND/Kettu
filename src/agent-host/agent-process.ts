@@ -35,6 +35,8 @@ export interface ExitInfo {
   errorCode?: string
   /** An agent run in the host ended its connection; `error` says so for diagnostics. */
   closed?: true
+  /** Failure that ended the protocol before the process exited. */
+  transportError?: string
 }
 
 export interface StopTimings {

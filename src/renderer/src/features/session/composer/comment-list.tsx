@@ -7,6 +7,7 @@ import { Textarea } from '@renderer/components/ui/textarea'
 import { lineRef } from '@renderer/features/files/file-quote'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { usePane } from '@renderer/features/split/pane-context'
+import { isPlainEnter } from '@renderer/lib/platform'
 import { resolveFileReviewTarget } from '@renderer/stores/file-reviews'
 import { openFile } from '@renderer/stores/files'
 import {
@@ -82,13 +83,18 @@ function CommentRow({
       setEditing(null)
       return
     }
-    if (event.key !== 'Enter' || event.shiftKey) return
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (!isPlainEnter(event)) return
     event.preventDefault()
+    event.stopPropagation()
     save()
   }
 
-  const fileTarget = comment.file ? resolveFileReviewTarget(comment.file) : null
+  const { file } = comment
+  // A passage of a diff's snapshot has no file to open.
+  const fileTarget =
+    file && file.projectPath !== null
+      ? resolveFileReviewTarget({ ...file, projectPath: file.projectPath })
+      : null
 
   return (
     <li
@@ -106,28 +112,34 @@ function CommentRow({
         {number}
       </span>
       <div className="min-w-0">
-        <button
-          type="button"
-          className="ks-comments__quote"
-          title={comment.file ? comment.file.text : comment.passage}
-          aria-label={t('comments.show', { number })}
-          onClick={() => {
-            if (fileTarget) {
-              openFile(
-                fileTarget.projectPath,
-                fileTarget.path,
-                comment.file!.startLine,
-                fileTarget.root ? { root: fileTarget.root } : undefined,
-              )
-            } else {
-              emitAppEvent({ kind: 'reveal-comment', sessionId, paneId, commentId: comment.id })
-            }
-          }}
-        >
-          {fileTarget
-            ? lineRef(fileTarget.displayPath, [comment.file!.startLine, comment.file!.endLine])
-            : comment.passage}
-        </button>
+        {file && !fileTarget ? (
+          <span className="ks-comments__quote" title={file.text}>
+            {comment.passage}
+          </span>
+        ) : (
+          <button
+            type="button"
+            className="ks-comments__quote"
+            title={file ? file.text : comment.passage}
+            aria-label={t('comments.show', { number })}
+            onClick={() => {
+              if (fileTarget) {
+                openFile(
+                  fileTarget.projectPath,
+                  fileTarget.path,
+                  file!.startLine,
+                  fileTarget.root ? { root: fileTarget.root } : undefined,
+                )
+              } else {
+                emitAppEvent({ kind: 'reveal-comment', sessionId, paneId, commentId: comment.id })
+              }
+            }}
+          >
+            {fileTarget && !file!.context && file!.startLine !== null && file!.endLine !== null
+              ? lineRef(fileTarget.displayPath, [file!.startLine, file!.endLine])
+              : comment.passage}
+          </button>
+        )}
         {editing === null ? (
           <button
             type="button"

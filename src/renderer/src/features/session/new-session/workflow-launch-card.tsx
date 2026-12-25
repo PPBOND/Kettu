@@ -11,13 +11,21 @@ import {
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { AgentId } from '@shared/thread'
-import { withStepRoles, type StepPick, type Workflow } from '@shared/workflow'
+import type { WorkflowPermissionMode } from '@shared/permission-modes'
+import type { AgentId, ConfigOption } from '@shared/thread'
+import {
+  DEFAULT_WORKFLOW_PLACEMENT,
+  withStepRoles,
+  type StepPick,
+  type Workflow,
+} from '@shared/workflow'
 import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { itemKey } from '@renderer/features/marketplace/model'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { WorkflowPermissionField } from '@renderer/features/workflows/workflow-permission'
+import { WorkflowPlacementFields } from '@renderer/features/workflows/workflow-placement'
 import { TurnDots } from '../turn-dots'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
@@ -25,11 +33,13 @@ import { openMarketplace, openWorkflowEditor } from '@renderer/stores/view'
 import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
 import { WorkflowBlueprint, type WorkflowBlueprintHandle } from './workflow-blueprint'
 import {
+  chooseWorkflowPermissionMode,
   chooseWorkflowSelection,
   getWorkflowDraftOverrides,
   resetWorkflowAiPlan,
   resolveWorkflowSelection,
   runWorkflowAiPlan,
+  setDraftPlacement,
   setWorkflowAiPlanInput,
   setWorkflowAiRefineInput,
   sortLibraryWorkflows,
@@ -58,6 +68,48 @@ function useDrawnWorkflow(
   )
 }
 
+/** The agent and options a run that inherits takes its permission mode from, if any. */
+type InheritFrom = { agentId: AgentId; config: readonly ConfigOption[] } | null
+
+/** Where the run works and how freely, which one launch may change from the workflow's own. */
+function RunFields({
+  workflow,
+  saved,
+  hostId,
+  projectPath,
+  draftScopeKey,
+  inheritFrom,
+}: {
+  workflow: Workflow
+  /** The permission mode saved with a library workflow. */
+  saved: WorkflowPermissionMode | null
+  hostId: string | null
+  projectPath: string
+  draftScopeKey: string | null
+  inheritFrom: InheritFrom
+}) {
+  const { placement, permissionMode } = useWorkflowChoice((s) =>
+    getWorkflowDraftOverrides(s.draftOverrides, draftScopeKey),
+  )
+  return (
+    <div className="mt-3 w-full rounded-2xl bg-surface px-3.5 py-3 shadow-(--thread-card-shadow)">
+      <WorkflowPlacementFields
+        value={placement ?? workflow.placement ?? DEFAULT_WORKFLOW_PLACEMENT}
+        originHostId={hostId}
+        defaultProjectPath={projectPath}
+        onChange={(next) => setDraftPlacement(draftScopeKey, next)}
+      >
+        <WorkflowPermissionField
+          value={permissionMode ?? saved ?? 'inherit'}
+          saved={saved}
+          inheritFrom={inheritFrom}
+          onChange={(mode) => chooseWorkflowPermissionMode(draftScopeKey, mode)}
+        />
+      </WorkflowPlacementFields>
+    </div>
+  )
+}
+
 /**
  * 新建会话页 Workflow 模式下的主承载区（A+B 组合）：
  * - 态①（未选中具体流程）：2×2 场景起手画廊（AI 自动规划 + 最近/常用已编排流程 + 一键呼出全部流程搜索切换器）；
@@ -69,6 +121,7 @@ export function WorkflowLaunchCard({
   projectPath,
   agentId,
   sessionPick,
+  inheritFrom,
   onSelectChange,
 }: {
   hostId: string | null
@@ -76,6 +129,7 @@ export function WorkflowLaunchCard({
   agentId?: AgentId | null
   /** 当前托盘 AgentPicker + 输入框 ModelMenu 选中的实时模型配置。 */
   sessionPick: StepPick | null
+  inheritFrom: InheritFrom
   onSelectChange?: () => void
 }) {
   const { t, i18n } = useTranslation(['session', 'tasks', 'common'])
@@ -401,6 +455,15 @@ export function WorkflowLaunchCard({
             {planError && <p className="text-small text-danger">{planError}</p>}
           </div>
 
+          <RunFields
+            workflow={aiDraft.workflow}
+            saved={null}
+            hostId={hostId}
+            projectPath={projectPath}
+            draftScopeKey={draftScopeKey}
+            inheritFrom={inheritFrom}
+          />
+
           <WorkflowRolePanel
             workflow={aiDraft.workflow}
             workflowId={null}
@@ -548,6 +611,15 @@ export function WorkflowLaunchCard({
           </Button>
         </div>
       )}
+
+      <RunFields
+        workflow={activeWorkflow}
+        saved={libraryEntry?.permission ?? null}
+        hostId={hostId}
+        projectPath={projectPath}
+        draftScopeKey={draftScopeKey}
+        inheritFrom={inheritFrom}
+      />
 
       <WorkflowRolePanel
         workflow={activeWorkflow}

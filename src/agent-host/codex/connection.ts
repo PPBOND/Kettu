@@ -47,6 +47,7 @@ import {
 } from '../connection'
 import type { AgentTransport } from '../driver'
 import type { Env } from '../find-command'
+import { providerErrorMessage } from '../errors'
 import { t } from '../i18n'
 import { collectPaginatedItems } from '../mcp-router/pagination'
 import {
@@ -64,7 +65,7 @@ import {
   type MapperOutput,
 } from '../session-updates'
 import { forkPrompt, sidePromptBlocks } from '../side-chat'
-import { readCodexAccountId } from '../vendor-usage/codex'
+import { codexAccountId, readCodexAccountId } from '../vendor-usage/codex'
 import { projectRoots } from '../project-settings'
 import { paced, ReplayGate, type PaceOptions } from '../replay-pace'
 import {
@@ -152,6 +153,7 @@ import {
   normalizeSubagentTitle,
   isSignInError,
   streamRetryEffect,
+  streamRetryNotice,
   turnErrorStatus,
   ThreadMapper,
 } from './mapper'
@@ -296,6 +298,8 @@ const NOT_FOUND = /no rollout found|thread not loaded|thread not found|unknown t
 // an editor that has it loaded, which app-server keeps for a minute after its last client leaves.
 const HELD_ELSEWHERE = /already has an active writer|writer lock/i
 const HELD_NOTE_MS = 60_000
+// The limit counts items, not bytes. A single tool result can already be several MiB.
+const HISTORY_PAGE_ITEMS = 16
 const THREAD_ARCHIVED =
   /(?:\b(?:session|thread)\b[^.\n]{0,128}\bis\s+(?:already\s+)?archived\b|\bcannot\s+resume\s+(?:an?\s+)?archived\s+(?:session|thread)\b)/i
 const INVALID_TURN_REF =
@@ -713,6 +717,8 @@ interface Running {
   id: string
   usage: TokenUsageBreakdown | null
   error: TurnError | null
+  /** The last retry the thread was told of, so the same one is not told twice. */
+  retryNotice?: string
 }
 
 type ThreadEvent = 'turn' | 'active' | 'inactive'
@@ -1026,14 +1032,18 @@ export class CodexConnection implements AgentConnection {
     log: (message) => this.hooks.log('warn', message),
   })
   private account: AgentAccount | null = null
+  /** Whose account the last answer named, to check it still works once app-server names none. */
+  private confirmedIdentity: { workspace: string; user: string } | null = null
+  /** Counts the changes of account, so limits asked for before one are not taken for the next. */
+  private identityEpoch = 0
   /** 最近一次 `account/read` 读到的 ChatGPT 账号原始套餐，用于识别 JWT 是否已刷新或切换。 */
   private lastAuthChatGptPlan: { email: string | null; planType: string } | null = null
   /** 限额接口实时返回的较新套餐标签，防止后续 `refreshToken: false` 读旧 JWT 时倒退覆盖。 */
   private limitPlanOverride: { email: string | null; label: string } | null = null
-  /** 已针对某 `(email, label)` 触发过后台令牌刷新的去重键，避免轮询反复刷 OAuth token。 */
-  private tokenRefreshAttemptedKey: string | null = null
-  /** 正在进行中的后台 OAuth 令牌刷新，供隐藏选项探测等待其落盘后再拉取新套餐模型。 */
-  private tokenRefresh: Promise<AgentAccount | null> | null = null
+  /** The account read under way, which everyone who asks meanwhile shares. */
+  private accountRead: { renewing: boolean; result: Promise<AgentAccount | null> } | null = null
+  /** When a renewal may be asked for again after one that failed. */
+  private retryRenewalAt = 0
   /** 首轮 initialize 发起的账号查询，供启动阶段 readAuthStatus 复用，避免重复发 RPC。 */
   private initialAccountRead: Promise<AgentAccount | null> | null = null
   /** 递增序号，防止并发 account/read 乱序返回时用旧结果覆盖新结果。 */
@@ -1071,7 +1081,7 @@ export class CodexConnection implements AgentConnection {
     )
     void this.rpc.closed.then(() => {
       this.clearStallTimers()
-      const closedError = new AgentRequestError('closed', 'The agent connection closed')
+      const closedError = this.closedError()
       for (const record of this.threads.values()) {
         if (record.prompting !== null || record.agentTurnId !== null || record.running !== null) {
           this.finishCodexSuggestion(record, this.targets.get(record.id), 'abort')
@@ -1101,6 +1111,14 @@ export class CodexConnection implements AgentConnection {
 
   get isClosed(): boolean {
     return this.rpc.isClosed
+  }
+
+  get closeReason(): string | undefined {
+    return this.rpc.closeReason
+  }
+
+  private closedError(): AgentRequestError {
+    return new AgentRequestError('closed', this.closeReason ?? 'The agent connection closed')
   }
 
   get ownInstructions(): boolean {
@@ -1231,9 +1249,7 @@ export class CodexConnection implements AgentConnection {
   }
 
   private async call<T>(method: string, params?: unknown): Promise<T> {
-    if (this.isClosed) {
-      throw new AgentRequestError('closed', 'The agent connection closed')
-    }
+    if (this.isClosed) throw this.closedError()
     if (!this.initialized && method !== 'initialize') {
       throw new AgentRequestError('closed', 'The agent connection is not initialized')
     }
@@ -1247,7 +1263,7 @@ export class CodexConnection implements AgentConnection {
   private toError(error: unknown): AgentRequestError {
     if (error instanceof AgentRequestError) return error
     if (error instanceof RpcClosed || this.rpc.isClosed) {
-      return new AgentRequestError('closed', 'The agent connection closed')
+      return this.closedError()
     }
     if (error instanceof RpcError) {
       // A thread with no rollout, which a thread never prompted is, counts as one Codex lacks.
@@ -1362,51 +1378,59 @@ export class CodexConnection implements AgentConnection {
     })
     const failure = programFailure('codex logout', run, timeoutMs)
     if (failure) throw new AgentRequestError('agent_error', failure)
-    this.initialAccountRead = null
-    this.limitPlanOverride = null
-    this.tokenRefreshAttemptedKey = null
-    void this.refreshAccount()
+    this.invalidateAccountRead()
+    this.applyAccountResponse({ account: null, requiresOpenaiAuth: true }, null)
   }
 
-  /**
-   * 主动向运行中的 app-server 读取最新认证状态：外部终端运行 `codex login` 写入 auth.json 后
-   * app-server 不会主动推送 `account/updated`，必须显式发一次 `account/read` 重载凭据；
-   * 显式强制刷新时传 `refreshToken: true` 以同步订阅套餐变更。
-   */
+  private invalidateAccountRead(): void {
+    this.identityEpoch++
+    this.initialAccountRead = null
+    this.accountRead = null
+    // Voids the reads under way, also one that only waits for the sign-in file.
+    this.accountAppliedSeq = ++this.accountReadSeq
+    this.limitPlanOverride = null
+    this.retryRenewalAt = 0
+  }
+
+  /** Only a completed external login requests a guarded credential reload. */
   async readAuthStatus(options?: { force?: boolean }): Promise<void> {
-    if (options?.force) {
-      this.initialAccountRead = null
-      this.limitPlanOverride = null
-      this.tokenRefreshAttemptedKey = null
-      await this.refreshAccount({ refreshToken: true })
-      return
-    }
     const initial = this.initialAccountRead
-    if (initial) {
-      this.initialAccountRead = null
+    this.initialAccountRead = null
+    if (!options?.force && initial) {
       await initial
       return
     }
-    await this.refreshAccount()
+    await this.refreshAccount(options?.force)
   }
 
-  /** 执行 `account/read`；开启令牌刷新失败时自动回退到缓存凭据，避免断网或外置凭据时丢失账号态。 */
-  private async readAccountRpc(refreshToken: boolean): Promise<GetAccountResponse> {
-    if (!refreshToken) {
-      return this.call<GetAccountResponse>('account/read', { refreshToken: false })
-    }
+  private async readAccountRpc(renewing: boolean, seq: number): Promise<GetAccountResponse | null> {
     try {
-      return await this.call<GetAccountResponse>('account/read', { refreshToken: true })
-    } catch (error) {
-      if (this.isClosed || (error instanceof AgentRequestError && error.kind === 'closed')) {
-        throw error
+      const response = await this.call<GetAccountResponse>('account/read', {
+        refreshToken: renewing,
+      })
+      if (response.account || !response.requiresOpenaiAuth || this.account?.kind !== 'account') {
+        return response
       }
-      this.hooks.log(
-        'warn',
-        `Could not refresh the Codex token during account/read, falling back to cached auth: ${(error as Error).message}`,
-      )
-      return this.call<GetAccountResponse>('account/read', { refreshToken: false })
+    } catch (error) {
+      if (this.isClosed || (error instanceof AgentRequestError && error.kind === 'closed'))
+        throw error
     }
+    // An empty response can also follow a failed OAuth exchange. Never infer logout from it alone.
+    if (seq !== this.accountReadSeq) return null
+    if (renewing) this.retryRenewalAt = Date.now() + 60_000
+    this.hooks.log('warn', 'Rechecking Codex account without requesting token refresh')
+    const retry = await this.call<GetAccountResponse>('account/read', { refreshToken: false })
+    const identity = this.confirmedIdentity
+    if (
+      !retry.account &&
+      retry.requiresOpenaiAuth &&
+      identity &&
+      seq === this.accountReadSeq &&
+      (await this.hooks.verifyCodexAccess?.(identity.workspace, identity.user))
+    ) {
+      return null
+    }
+    return retry
   }
 
   /** 将 `account/read` 响应合并到当前账号状态，并在身份或套餐变化时失效模型缓存。 */
@@ -1417,6 +1441,11 @@ export class CodexConnection implements AgentConnection {
     if (account.kind === 'account' && known) account.id = known
     const workspaceChanged = Boolean(this.account?.id && known && this.account.id !== known)
     const raw = response.account
+    const workspace = response.workspaceRouting?.chatgptAccountId
+    this.confirmedIdentity =
+      raw?.type === 'chatgpt' && workspace && response.userId
+        ? { workspace, user: response.userId }
+        : null
     let jwtPlanChanged = false
     if (raw?.type === 'chatgpt') {
       const normalizedPlan = raw.planType.trim().toLowerCase()
@@ -1440,12 +1469,14 @@ export class CodexConnection implements AgentConnection {
     } else {
       this.lastAuthChatGptPlan = null
       this.limitPlanOverride = null
-      this.tokenRefreshAttemptedKey = null
     }
     const prev = this.account
+    if (workspaceChanged || prev?.kind !== account.kind || prev.email !== account.email) {
+      this.retryRenewalAt = 0
+      this.identityEpoch++
+    }
     this.account = account
     this.hooks.account(account)
-    // 账号登录态、邮箱或订阅套餐发生变化（含后台令牌刷新后 JWT 套餐落盘）时失效模型缓存，重新拉取新账号/套餐对应的模型与档位。
     if (
       jwtPlanChanged ||
       workspaceChanged ||
@@ -1455,12 +1486,12 @@ export class CodexConnection implements AgentConnection {
           prev.email !== account.email))
     ) {
       this.modelsReadAt = null
-      void this.readModels({ force: true })
+      if (account.kind !== 'none') void this.readModels({ force: true })
     }
     return account
   }
 
-  /** 用限额接口实时返回的 `planType` 同步 ChatGPT 套餐名，并在发生变化时后台刷新一次本地令牌。 */
+  /** Quota metadata can be newer than the JWT. Updating the catalog does not require rotating it. */
   private syncPlanFromLimits(planType: PlanType | null | undefined): void {
     if (this.account?.kind !== 'account') return
     if (planName(planType) === null) return
@@ -1480,65 +1511,69 @@ export class CodexConnection implements AgentConnection {
     this.hooks.account(next)
     this.modelsReadAt = null
     void this.readModels({ force: true })
-    const refreshKey = `${next.email ?? ''}\n${nextLabel}`
-    if (this.tokenRefreshAttemptedKey !== refreshKey) {
-      this.tokenRefreshAttemptedKey = refreshKey
-      const refresh = this.refreshAccount({ refreshToken: true }).finally(() => {
-        if (this.tokenRefresh === refresh) this.tokenRefresh = null
-      })
-      this.tokenRefresh = refresh
-    }
   }
 
   /**
-   * Applies the answer with the workspace it is for, which only the sign-in file names. A read that
-   * began meanwhile does not hold it back; one already applied does.
+   * Applies the answer with the workspace it is for: the one the process names, else the sign-in
+   * file's, which may already hold the next sign-in. A read that began meanwhile does not hold it
+   * back; one already applied does.
    */
   private async takeAccountResponse(
     response: GetAccountResponse,
     seq: number,
   ): Promise<AgentAccount | null> {
-    const id =
-      response.account?.type === 'chatgpt'
-        ? await readCodexAccountId(this.effectiveCodexHome(), response.account.email)
-        : null
+    const account = response.account?.type === 'chatgpt' ? response.account : null
+    const id = account
+      ? (codexAccountId(account.email, response.workspaceRouting?.chatgptAccountId) ??
+        (await readCodexAccountId(this.effectiveCodexHome(), account.email)))
+      : null
     if (seq < this.accountAppliedSeq) return this.account
     this.accountAppliedSeq = seq
     return this.applyAccountResponse(response, id)
   }
 
-  private async refreshAccount(options?: { refreshToken?: boolean }): Promise<AgentAccount | null> {
+  /**
+   * Reads the account, once for all who ask meanwhile. `force` has app-server load the sign-in
+   * again or renew it, but not within a minute of a renewal that failed: the refresh token may
+   * be spent already, and asking again only spends it twice.
+   */
+  private refreshAccount(force = false): Promise<AgentAccount | null> {
+    const renewing =
+      force &&
+      Date.now() >= this.retryRenewalAt &&
+      (this.account === null || this.account.kind === 'account')
+    if (this.accountRead && (!renewing || this.accountRead.renewing)) return this.accountRead.result
     const seq = ++this.accountReadSeq
-    const shouldRefreshToken =
-      options?.refreshToken === true && (this.account === null || this.account.kind === 'account')
-    try {
-      const response = await this.readAccountRpc(shouldRefreshToken)
-      if (seq !== this.accountReadSeq) return this.account
-      return await this.takeAccountResponse(response, seq)
-    } catch (error) {
-      if (!this.isClosed && !(error instanceof AgentRequestError && error.kind === 'closed')) {
-        this.hooks.log('warn', `Could not read the Codex account: ${(error as Error).message}`)
-      }
-      return null
-    }
+    const result = this.readAccountRpc(renewing, seq)
+      .then((response): AgentAccount | null | Promise<AgentAccount | null> => {
+        if (this.isClosed) return null
+        // Startup can be superseded by account/updated before its first RPC completes.
+        if (seq !== this.accountReadSeq) return this.accountRead?.result ?? this.account
+        if (response) return this.takeAccountResponse(response, seq)
+        if (this.account) this.hooks.account(this.account)
+        return this.account
+      })
+      .catch((error: unknown) => {
+        if (this.isClosed || (error instanceof AgentRequestError && error.kind === 'closed'))
+          return null
+        if (seq !== this.accountReadSeq) return this.accountRead?.result ?? this.account
+        this.hooks.log('warn', 'Could not verify the Codex account')
+        this.hooks.authState?.('unknown')
+        return null
+      })
+      .finally(() => {
+        if (this.accountRead?.result === result) this.accountRead = null
+      })
+    this.accountRead = { renewing, result }
+    return result
   }
 
-  /** Rejects with `auth_required` before a session opens on an install with no sign-in. */
+  /** Reject an unauthenticated session only after a confirmed account read. */
   private async requireSignIn(): Promise<void> {
     this.initialAccountRead = null
-    const seq = ++this.accountReadSeq
-    let response: GetAccountResponse
-    try {
-      response = await this.call<GetAccountResponse>('account/read', { refreshToken: false })
-    } catch (error) {
-      // An answer without the login lets the session open; a missing login fails its first turn.
-      if (error instanceof AgentRequestError && error.kind === 'closed') throw error
-      return
-    }
-    if (seq === this.accountReadSeq) {
-      await this.takeAccountResponse(response, seq)
-    }
-    if (response.requiresOpenaiAuth && !response.account) {
+    const account = await this.refreshAccount()
+    if (this.isClosed) throw this.closedError()
+    if ((account ?? this.account)?.kind === 'none') {
       throw new AgentRequestError('auth_required', t('codex.signInNeeded'))
     }
   }
@@ -1890,7 +1925,7 @@ export class CodexConnection implements AgentConnection {
     const codexProvider = options.providerLaunch?.codexThreadConfig
     const explicitProvider = explicitCodexModelProvider(options)
     if (options.hidden === 'options') {
-      await this.tokenRefresh?.catch(() => {})
+      if (this.accountRead?.renewing) await this.accountRead.result.catch(() => {})
     }
     if (!codexProvider && !isCustomModelProvider(explicitProvider)) await this.requireSignIn()
     // A read of the agent's options has nobody waiting on it, so it lists what Codex offers now.
@@ -2307,7 +2342,7 @@ export class CodexConnection implements AgentConnection {
       do {
         const page: ThreadItemsListResponse = await this.call<ThreadItemsListResponse>(
           'thread/items/list',
-          { threadId, cursor, limit: 200, sortDirection: 'asc' },
+          { threadId, cursor, limit: HISTORY_PAGE_ITEMS, sortDirection: 'asc' },
         )
         entries.push(...page.data)
         cursor = page.nextCursor
@@ -3739,9 +3774,7 @@ export class CodexConnection implements AgentConnection {
         this.rpc.withdraw(p.requestId as RequestId)
         return
       case 'account/updated':
-        this.initialAccountRead = null
-        this.limitPlanOverride = null
-        this.tokenRefreshAttemptedKey = null
+        this.invalidateAccountRead()
         void this.refreshAccount()
         this.modelsReadAt = null
         void this.readModels({ force: true })
@@ -4138,12 +4171,17 @@ export class CodexConnection implements AgentConnection {
     const error = params.error as TurnError
     const signIn = isSignInError(error, !this.isCustomProviderThread(threadId))
     if (params.willRetry !== true || signIn) {
-      running.error = error
+      running.error = error ?? null
       return
     }
     running.error = null
     const target = this.targets.get(threadId)
     target?.apply({ patches: [], effects: [streamRetryEffect(error, target.context().now)] })
+    const notice = streamRetryNotice(error)
+    const said = `${notice.message}\n${notice.description ?? ''}`
+    if (running.retryNotice === said) return
+    running.retryNotice = said
+    this.deliver(threadId, { method: 'warning', params: notice })
   }
 
   private turnCompleted(threadId: string, turn: Turn): void {
@@ -4297,11 +4335,12 @@ export class CodexConnection implements AgentConnection {
   private turnFailure(error: TurnError | null, ownSignIn: boolean): AgentRequestError {
     const info = error?.codexErrorInfo ?? null
     const status = turnErrorStatus(error)
-    const message = error?.message ?? t('codex.turnFailed')
+    const message = providerErrorMessage(error?.message) ?? t('codex.turnFailed')
+    const detail = providerErrorMessage(error?.message, error?.additionalDetails) ?? message
     if (isSignInError(error, ownSignIn)) {
-      return new AgentRequestError('auth_required', message)
+      return new AgentRequestError('auth_required', detail)
     }
-    return new AgentRequestError('agent_error', error?.additionalDetails ?? message, null, {
+    return new AgentRequestError('agent_error', detail, null, {
       codexErrorInfo: info,
       ...(typeof status === 'number' ? { status } : {}),
       message,
@@ -4688,7 +4727,7 @@ export class CodexConnection implements AgentConnection {
       if (record.prompting !== prompting) return
       record.prompting = null
       record.activeTurnSandbox = null
-      prompting.reject(new AgentRequestError('closed', 'The agent connection closed'))
+      prompting.reject(this.closedError())
     })
     return done
   }
@@ -5393,7 +5432,10 @@ export class CodexConnection implements AgentConnection {
   }
 
   async readLimits(): Promise<PlanLimit[]> {
+    if (this.accountRead) await this.accountRead.result
+    const identity = this.identityEpoch
     const response = await this.call<GetAccountRateLimitsResponse>('account/rateLimits/read')
+    if (identity !== this.identityEpoch || this.isClosed) return []
     this.syncPlanFromLimits(rateLimitsPlanType(response))
     const now = Date.now()
     const mapped = mapRateLimitsResponse(response, now)

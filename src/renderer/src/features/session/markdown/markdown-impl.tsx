@@ -1,7 +1,6 @@
 import { parseArtifactLink } from '@shared/artifact-links'
 import 'streamdown/styles.css'
 import {
-  createContext,
   isValidElement,
   memo,
   startTransition,
@@ -23,14 +22,7 @@ import { useChunkWindow } from './chunk-window'
 import { createCodePlugin } from './code-plugin'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
-import {
-  Block,
-  defaultComponents,
-  Streamdown,
-  type BlockProps,
-  type Components,
-  type ExtraProps,
-} from 'streamdown'
+import { defaultComponents, Streamdown, type Components, type ExtraProps } from 'streamdown'
 import { useTranslation } from 'react-i18next'
 import { githubIssueUrl } from '@shared/git'
 import { parseInlineCodeWebUrl } from '@shared/inline-code-url'
@@ -70,7 +62,6 @@ import {
 import { holdCutOffElement } from '@renderer/features/session/reading-position'
 import { HAN } from '@renderer/lib/han'
 import { cn } from '@renderer/lib/utils'
-import { usePrefersReducedMotion } from '@renderer/stores/settings'
 import { Blockquote } from './alert'
 import { parseMarkdownBlocks, splitIntoChunks } from './chunks'
 import { codeThemeInput, useCodeThemes, type CodeThemes } from './code-themes'
@@ -86,7 +77,7 @@ import {
   loadedDisplayTexValidator,
   type DisplayTexValidator,
 } from './tex-loader'
-import { useConcurrentStreaming, useSmoothStream } from './smooth-stream'
+import { useSmoothStream } from './smooth-stream'
 import { rehypePlugins } from './rehype'
 import { cjkPlugin, remarkDocumentPlugins, remarkPlugins } from './remark'
 import { BlockCode } from './code-frame'
@@ -673,16 +664,13 @@ function MarkdownImpl({
   progressive = false,
   windowed = false,
 }: MarkdownProps) {
-  const reducedMotion = usePrefersReducedMotion()
-  // Smooth bursty streaming into ~31Hz increments to keep layout and reveal steady.
+  // Smooth bursty streaming into ~31Hz increments to keep layout steady.
   const {
     text: smoothText,
     draining,
-    pace,
     appendEpoch,
-  } = useSmoothStream(markdown, streaming, { textLineage, reducedMotion })
+  } = useSmoothStream(markdown, streaming, { textLineage })
   const activeStreaming = streaming || draining
-  const multiStreaming = useConcurrentStreaming(activeStreaming)
   // Finishing re-renders every code block and table to enable their controls; deferring it lets
   // React split that work across frames instead of blocking one.
   const live = useDeferredValue(activeStreaming)
@@ -759,7 +747,6 @@ function MarkdownImpl({
   useLayoutEffect(() => {
     named.setWorkspaceRoot(projectPath)
   }, [named, projectPath])
-  const allowReveal = live && !reducedMotion && !multiStreaming && pace === 'normal'
   const containCutoff = resolveMarkdownContainCutoff(visibleChunks.length, live)
   // Toggle containment and last-chunk markers on the DOM directly so settled chunks do not
   // re-render as the tail grows.
@@ -790,13 +777,11 @@ function MarkdownImpl({
           }
           return (
             // By position: when the tail settles, the chunk in its place keeps its rendered blocks.
-            // Disable per-word span wrapping at high TPS, with reduced motion, or during concurrent splits.
             <Chunk
               key={json === null ? i : `json-${i}`}
               markdown={chunk.text}
               continued={chunk.continued}
               live={live && isTail}
-              reveal={allowReveal && isTail}
               plugins={plugins}
               components={customComponents}
               remarkPlugins={customRemarkPlugins}
@@ -809,44 +794,10 @@ function MarkdownImpl({
   )
 }
 
-/**
- * 常规/中低流速下的纯合成器渐显参数（零高斯模糊滤镜）；高 TPS 档直接关闭逐字 span 包装。
- */
-const REVEAL = {
-  animation: 'fadeIn',
-  duration: 180,
-  easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
-  sep: 'word',
-  stagger: 3,
-  maxBacklogMs: 36,
-} as const
-
-/** Whether the chunk still shows the text it mounted with, which was there before it. */
-const MountedTextContext = createContext(false)
-
-/**
- * Streamdown's block. Streamdown reveals every word of a block it first renders with the reveal
- * on; here text that was already there, a chunk's when it mounts or a block's when the reveal
- * starts on it, counts as shown, so entering a session mid-reply reveals only what comes after.
- */
-const RevealBlock = memo(function RevealBlock(props: BlockProps) {
-  const mountedText = useContext(MountedTextContext)
-  const plugin = props.animatePlugin ?? null
-  const [born] = useState(plugin)
-  const [seeded, setSeeded] = useState<typeof plugin>(null)
-  if (plugin && plugin !== seeded && (plugin !== born || mountedText)) {
-    plugin.setPrevContentLength(Number.MAX_SAFE_INTEGER)
-    setSeeded(plugin)
-  }
-  return <Block {...props} />
-})
-
-/** `reveal`: the chunk the stream is writing, whose new words rise in; settled ones stay plain. */
 const Chunk = memo(function Chunk({
   markdown,
   continued,
   live,
-  reveal,
   plugins,
   components: customComponents,
   remarkPlugins: customRemarkPlugins,
@@ -855,7 +806,6 @@ const Chunk = memo(function Chunk({
   markdown: string
   continued: boolean
   live: boolean
-  reveal: boolean
   plugins: Plugins
 }) {
   const mergedComponents = useMemo(
@@ -870,38 +820,30 @@ const Chunk = memo(function Chunk({
   )
   const source = useMemo(() => spacedImages(markdown), [markdown])
   const hasDisplayMath = useMemo(() => DISPLAY_MATH_RE.test(markdown), [markdown])
-  const [mountedWith, setMountedWith] = useState<string | null>(() => (reveal ? markdown : null))
-  if (mountedWith !== null && (!reveal || mountedWith !== markdown)) {
-    setMountedWith(null)
-  }
   return (
     <LiveContext value={live}>
       {/* The last-block rules in globals.css name the chunks by this class and data-chunk-last. */}
-      <MountedTextContext value={mountedWith !== null && markdown === mountedWith}>
-        <Streamdown
-          className="markdown-chunk"
-          data-chunk-continued={continued ? '' : undefined}
-          data-has-display-math={hasDisplayMath ? '' : undefined}
-          mode="streaming"
-          parseIncompleteMarkdown={live}
-          parseMarkdownIntoBlocksFn={parseMarkdownBlocks}
-          isAnimating={live}
-          animated={reveal ? REVEAL : false}
-          BlockComponent={RevealBlock}
-          skipHtml
-          plugins={plugins}
-          remarkPlugins={mergedRemarkPlugins}
-          rehypePlugins={rehypePlugins}
-          components={mergedComponents}
-          linkSafety={linkSafety}
-          controls={controls}
-          codeBlockMaxHeight={0}
-          tableMaxHeight={0}
-          lineNumbers={false}
-        >
-          {source}
-        </Streamdown>
-      </MountedTextContext>
+      <Streamdown
+        className="markdown-chunk"
+        data-chunk-continued={continued ? '' : undefined}
+        data-has-display-math={hasDisplayMath ? '' : undefined}
+        mode="streaming"
+        parseIncompleteMarkdown={live}
+        parseMarkdownIntoBlocksFn={parseMarkdownBlocks}
+        isAnimating={live}
+        skipHtml
+        plugins={plugins}
+        remarkPlugins={mergedRemarkPlugins}
+        rehypePlugins={rehypePlugins}
+        components={mergedComponents}
+        linkSafety={linkSafety}
+        controls={controls}
+        codeBlockMaxHeight={0}
+        tableMaxHeight={0}
+        lineNumbers={false}
+      >
+        {source}
+      </Streamdown>
     </LiveContext>
   )
 })

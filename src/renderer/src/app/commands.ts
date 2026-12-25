@@ -13,7 +13,6 @@ import { askRemoveDevice } from '@renderer/features/settings/device-remove'
 import { openMarketplaceLink } from '@renderer/features/marketplace/open-link'
 import { openOverviewDecision } from '@renderer/features/overview/use-overview'
 import { toggleActiveSidePanel } from '@renderer/features/shell/open-surfaces'
-import { openUpdatesFromCommand } from '@renderer/features/updates/open-updates'
 import { recordAction, watchNavigation } from '@renderer/lib/action-log'
 import { sessionHost } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
@@ -35,7 +34,7 @@ import { takeScreenBack } from '@renderer/stores/screen-windows'
 import { revealMessage } from '@renderer/stores/reveal'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { checkForUpdates } from '@renderer/stores/updates'
+import { askUpdateList } from '@renderer/stores/updates'
 import { showZoomHint } from '@renderer/stores/zoom-hint'
 import {
   openArtifacts,
@@ -93,7 +92,7 @@ export function useActionLog(): void {
 }
 
 /** Commands from main: the app menu, deep links and notification clicks. */
-export function useAppCommands(): void {
+export function useAppCommands(setScreenshotOpen: (open: boolean) => void): void {
   useEffect(() => {
     let stopWatching: (() => void) | null = null
 
@@ -218,6 +217,9 @@ export function useAppCommands(): void {
     const stopCommands = window.kettu.app.onCommand((command) => {
       recordAction(`command.${command.kind}`)
       switch (command.kind) {
+        case 'capture-selection':
+          setScreenshotOpen(true)
+          break
         case 'open-project':
           void openProjectDialog()
           break
@@ -236,7 +238,6 @@ export function useAppCommands(): void {
           } else {
             openSettings((command.section as SettingsSection | undefined) ?? null)
           }
-          if (command.section === 'about') void checkForUpdates()
           break
         case 'remove-device':
           coordinator.cancel()
@@ -295,7 +296,7 @@ export function useAppCommands(): void {
           break
         case 'open-updates':
           coordinator.cancel()
-          openUpdatesFromCommand()
+          askUpdateList()
           break
         case 'open-task':
           coordinator.submit(command)
@@ -378,5 +379,5 @@ export function useAppCommands(): void {
       coordinator.dispose()
       detachWatchers()
     }
-  }, [])
+  }, [setScreenshotOpen])
 }

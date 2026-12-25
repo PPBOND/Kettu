@@ -980,7 +980,7 @@ describe('host-admin-remote', () => {
           name: 'Owner iPhone',
         }),
       ).toEqual({ result: null })
-      expect(remote.answerPairing).toHaveBeenCalledWith(42, true, 'Owner iPhone')
+      expect(remote.answerPairing).toHaveBeenCalledWith(42, true, 'Owner iPhone', undefined)
 
       // Disconnecting the owning desktop client automatically closes an active pairing code.
       events.length = 0
@@ -1711,7 +1711,7 @@ describe('host-admin-remote', () => {
           name: 'Phone',
         }),
       ).toEqual({ result: null })
-      expect(daemon.remote.answerPairing).toHaveBeenCalledWith(101, true, 'Phone')
+      expect(daemon.remote.answerPairing).toHaveBeenCalledWith(101, true, 'Phone', undefined)
 
       const desktopCode = await daemon.admin.answer(DESKTOP_ID, 'remote.pair', undefined)
       expect(desktopCode).toEqual({ result: 102 })

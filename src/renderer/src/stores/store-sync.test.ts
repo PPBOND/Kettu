@@ -25582,9 +25582,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       // Close the attached tab and reopen via the persisted composer comment's resolved target.
       filesMod.closeFileTab(panel, mainRoot, attachedTabId)
       readRequests.length = 0
-      const resolvedFromDraft = fileReviewsMod.resolveFileReviewTarget(
-        parsedDraft.comments[0]!.file!,
-      )
+      const resolvedFromDraft = fileReviewsMod.resolveFileReviewTarget({
+        ...parsedDraft.comments[0]!.file!,
+        projectPath: mainRoot,
+      })
       filesMod.openFile(
         resolvedFromDraft.projectPath,
         resolvedFromDraft.path,

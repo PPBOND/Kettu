@@ -89,7 +89,7 @@ describe('resolvePiPath', () => {
       }),
     ).toBe('/work/app/docs/my file.md')
     expect(
-      resolvePiPath(pathToFileURL('/etc/hosts').href, '/work/app', {
+      resolvePiPath(pathToFileURL('/etc/hosts', { windows: false }).href, '/work/app', {
         homeDir: '/Users/dev',
         platform: 'darwin',
       }),

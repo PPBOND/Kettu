@@ -173,7 +173,13 @@ export function formatExitReason(
       ? truncateText(redact(stripAnsi(detail.info.error).trim()), maxChars)
       : ''
 
-  const detailText = stderrInfo?.summary || infoError || rawError
+  // An explicit transport failure is more specific than old warnings from a long-lived agent.
+  const transportError = detail.info?.transportError
+  const detailText =
+    (transportError && truncateText(redact(stripAnsi(transportError)), maxChars)) ||
+    stderrInfo?.summary ||
+    infoError ||
+    rawError
   const diskFull = Boolean(
     detail.diskFull ||
     stderrInfo?.diskFull ||

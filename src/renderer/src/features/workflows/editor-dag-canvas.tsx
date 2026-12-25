@@ -51,7 +51,14 @@ import {
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { StepMode, StepOutput, TaskEnd, Workflow } from '@shared/workflow'
+import {
+  workflowStartIds,
+  type StepMode,
+  type StepOutput,
+  type StepPick,
+  type TaskEnd,
+  type Workflow,
+} from '@shared/workflow'
 import type { StepMoveBlock, WorkflowAstStep } from '@shared/workflow-ast'
 import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -95,6 +102,8 @@ type NodeControl = 'up' | 'down' | 'node'
 type StepNodeData = {
   step: WorkflowAstStep
   index: number
+  startsHere: boolean
+  pin?: StepPick
   selected: boolean
   canMoveUp: boolean
   canMoveDown: boolean
@@ -150,6 +159,7 @@ function stepModeLabelKey(
 export interface EditorDagCanvasProps {
   workflow: Workflow | null
   steps: WorkflowAstStep[]
+  pins: Record<string, StepPick>
   selectedStepId: string
   /** Why the selected step cannot move in a direction, or null when it can. */
   moveUpBlock: StepMoveBlock | null
@@ -164,6 +174,7 @@ export interface EditorDagCanvasProps {
   onRemoveStep: (stepId: string) => void
   onAddStep: (mode: StepMode) => void
   onAddParallelSplit: () => void
+  onAddParallelSibling: () => void
   onUndo: () => void
   onRedo: () => void
   onOpenWorkflowSettings?: () => void
@@ -181,6 +192,7 @@ export const EditorDagCanvas = memo(function EditorDagCanvas(props: EditorDagCan
 function CanvasInner({
   workflow,
   steps,
+  pins,
   selectedStepId,
   moveUpBlock,
   moveDownBlock,
@@ -194,6 +206,7 @@ function CanvasInner({
   onRemoveStep,
   onAddStep,
   onAddParallelSplit,
+  onAddParallelSibling,
   onUndo,
   onRedo,
   onOpenWorkflowSettings,
@@ -246,6 +259,7 @@ function CanvasInner({
 
   const nodes = useMemo<Node[]>(() => {
     if (!layout) return []
+    const starts = new Set(workflowStartIds(workflow ?? { steps }))
     const stepNodes: Node[] = []
     for (const n of layout.nodes) {
       const entry = stepMap.get(n.id)
@@ -257,8 +271,10 @@ function CanvasInner({
         width: METRICS.nodeW,
         height: n.length,
         data: {
-          step: entry.step,
+          step: workflow?.placement?.mode === 'single' ? { ...entry.step, host: '' } : entry.step,
           index: entry.index,
+          startsHere: starts.has(n.id),
+          pin: pins[n.id],
           selected: selectedStepId === n.id,
           canMoveUp: entry.index > 0,
           canMoveDown: entry.index < steps.length - 1,
@@ -286,7 +302,9 @@ function CanvasInner({
   }, [
     layout,
     stepMap,
-    steps.length,
+    steps,
+    workflow,
+    pins,
     selectedStepId,
     moveUpBlock,
     moveDownBlock,
@@ -475,6 +493,17 @@ function CanvasInner({
             >
               <Glyph icon={RedoIcon} size={13} />
             </Button>
+            <Button
+              size="xs"
+              variant="outline"
+              className="bg-surface/95 shadow-(--thread-card-shadow) backdrop-blur-xs"
+              onClick={onAddParallelSibling}
+              disabled={!!syntaxError || !selectedStepId}
+              title={t('editor.addParallelSiblingHint')}
+            >
+              <Glyph icon={Add01Icon} size={11} />
+              <span>{t('editor.addParallelSibling')}</span>
+            </Button>
           </Panel>
 
           {/* 右上角轻量来源与多语言角标，点击直达右侧「流程设置」Tab */}
@@ -606,6 +635,8 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
   const {
     step,
     index,
+    startsHere,
+    pin,
     selected,
     canMoveUp,
     canMoveDown,
@@ -687,6 +718,11 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
             selected ? 'bg-(--control-on-tint) text-(--control-on)' : 'bg-subtle text-secondary',
           )}
         >
+          {startsHere && (
+            <span className="rounded bg-(--control-on-tint) px-1.5 py-0.5 text-(--control-on)">
+              {t('editor.entryStep')}
+            </span>
+          )}
           {String(index + 1).padStart(2, '0')}
         </span>
         <span className="min-w-0 flex-1 truncate text-ui font-medium text-primary">
@@ -748,6 +784,13 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
           <span className="inline-flex items-center gap-0.5 text-(--attention)">
             <Glyph icon={UserIcon} size={10} />
             <span>{t('editor.badgeByYou')}</span>
+          </span>
+        ) : pin ? (
+          <span
+            title={pin.model ?? pin.agentId}
+            className="max-w-28 truncate rounded bg-subtle px-1.5 py-0.5 text-secondary"
+          >
+            {pin.model ?? pin.agentId}
           </span>
         ) : step.host ? (
           <span className="inline-flex max-w-28 items-center gap-0.5 truncate rounded bg-(--control-on-tint) px-1.5 py-0.5 font-medium text-(--control-on)">

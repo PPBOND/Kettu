@@ -200,6 +200,7 @@ interface Known {
   version?: string
   etag?: string
   transfer?: WebDownloadTransfer
+  downloadVersion?: string
 }
 
 const files = new Map<string, Known>()
@@ -319,8 +320,14 @@ async function readPart(
     if (read.kind !== 'granted') {
       return { kind: 'failed', error: 'The file is no longer available on its host' }
     }
-    if (read.bytes.byteLength !== read.length) {
+    if (read.bytes.byteLength !== read.length || read.offset !== offset) {
       return { kind: 'failed', error: 'Incomplete file chunk received from host' }
+    }
+    if (
+      known.downloadVersion &&
+      (read.media.version !== known.downloadVersion || read.media.size !== known.size)
+    ) {
+      return { kind: 'failed', error: FILE_CHANGED_ERROR }
     }
     const meta = read.media as VersionedMeta
     const mtimeMs = normalizeMtimeMs(meta.mtimeMs)
@@ -468,6 +475,7 @@ async function grant(link: HostLink, params: MediaReadParams): Promise<MediaOpen
     ...(mtimeMs === undefined ? {} : { mtimeMs }),
     ...(version === undefined ? {} : { version }),
     ...(etag === undefined ? {} : { etag }),
+    ...(media.kind === 'download' && { downloadVersion: media.version }),
   })
   const versionStamp = Math.trunc(media.mtimeMs ?? media.size)
   const shown: MediaGrant = {
@@ -480,6 +488,7 @@ async function grant(link: HostLink, params: MediaReadParams): Promise<MediaOpen
     ...(media.width === undefined ? {} : { width: media.width }),
     ...(media.height === undefined ? {} : { height: media.height }),
   }
+  if (media.kind === 'download') return { kind: 'granted', grant: shown }
   const streamed = await worker
   // The worker plays any clip by ranges; a picture still decodes whole.
   const tooLarge = media.size > MAX_MEDIA_BYTES && (!streamed || media.kind === 'image')
@@ -568,6 +577,7 @@ export function mediaRequest(
       projectPath,
       path: content.path,
       ...(sessionId ? { grantSessionId: sessionId } : {}),
+      ...(content.media.kind === 'download' && { download: true }),
     })
     if (opened.kind !== 'granted') {
       return { kind: 'binary', path: content.path, size: content.media.size } satisfies FileContent

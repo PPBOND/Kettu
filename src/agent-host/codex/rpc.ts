@@ -12,6 +12,8 @@ export interface MessageStream {
 
 interface RpcChannel {
   readonly broken?: boolean
+  /** Whether reading ended with an error rather than with the stream. */
+  readonly readError?: boolean
   write(message: unknown): Promise<void>
   read(onMessage: (message: unknown) => void): Promise<void>
   close(): void
@@ -103,6 +105,7 @@ function stdioChannel(
   }
   let closed = false
   let readFailed = false
+  let readError = false
   let failure: Error | null = null
   let lastWrite: Promise<void> = Promise.resolve()
   let stopRead: (() => void) | null = null
@@ -116,6 +119,7 @@ function stdioChannel(
   }
   const onStdoutError = (): void => {
     readFailed = true
+    readError = true
     stopRead?.()
   }
   const onStdoutClose = (): void => {
@@ -199,6 +203,10 @@ function stdioChannel(
     })
 
   return {
+    get readError(): boolean {
+      return readError
+    },
+
     write(message: unknown): Promise<void> {
       if (
         closed ||
@@ -394,6 +402,7 @@ export class RpcPeer {
   private readonly channel: RpcChannel
   private nextId = 1
   private ended = false
+  private failure?: string
   private readonly done: Promise<void>
   private markDone!: () => void
 
@@ -417,6 +426,10 @@ export class RpcPeer {
 
   get isClosed(): boolean {
     return this.ended
+  }
+
+  get closeReason(): string | undefined {
+    return this.failure
   }
 
   request<T>(
@@ -483,11 +496,12 @@ export class RpcPeer {
   private send(message: unknown): void {
     if (this.ended) return
     this.handlers.traffic('out', message)
+    const failed = (): void => this.finish('Codex app-server stream write failed')
     try {
       const pending = this.channel.write(message)
-      void Promise.resolve(pending).catch(() => this.finish())
+      void Promise.resolve(pending).catch(failed)
     } catch {
-      this.finish()
+      failed()
     }
   }
 
@@ -499,7 +513,8 @@ export class RpcPeer {
     } catch {
       // A stream that failed ends the connection like one that closed.
     } finally {
-      this.finish()
+      // Never the error itself: it can hold a frame of the conversation.
+      this.finish(this.channel.readError ? 'Codex app-server stream read failed' : undefined)
     }
   }
 
@@ -554,9 +569,11 @@ export class RpcPeer {
     }
   }
 
-  private finish(): void {
+  private finish(reason?: string): void {
     if (this.ended) return
     this.ended = true
+    this.failure = reason
+    if (reason) this.handlers.log('warn', reason)
     for (const pending of this.pending.values()) {
       pending.cleanup?.()
       pending.reject(new RpcClosed())

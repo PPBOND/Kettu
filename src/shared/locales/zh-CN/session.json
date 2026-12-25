@@ -1137,6 +1137,7 @@
     "alreadyUndone": "这一轮的文件改动已撤销",
     "undoBusy": "会话运行中，结束后可撤销",
     "review": "查看对比",
+    "reviewTurn": "本轮会话改动",
     "reviewRepo": "查看 {{repo}} 的对比",
     "commit": "提交并创建 PR",
     "commitShort": "提交",
@@ -1683,6 +1684,7 @@
       "pickerFooter": "选中后直接在主屏预览完整执行蓝图",
       "browseMarketplace": "去市场找",
       "editSchema": "编排",
+      "newSchema": "新建",
       "reviewBadge": "审阅",
       "crossReviewBadge": "换人",
       "byYouNode": "由你拍板",
@@ -1698,6 +1700,7 @@
       "stepAutoWithHint": "选模型提示（hint）：{{hint}}",
       "stepAutoNoHint": "运行时由交棒 Agent 结合你的需求复杂度与套餐余量自动选模型。",
       "stepFixedAgentLabel": "固定 Agent 与模型：",
+      "chooseFixedModel": "选择智能体和模型",
       "executionSettings": "执行设置",
       "executionSettingsTitle": "执行设置",
       "executionSettingsHint": "本次运行的可选高级设置，默认配置即可直接执行。",
@@ -2226,7 +2229,7 @@
     "quote": "引用的文字",
     "side": "侧聊",
     "add": "加入",
-    "addKeys": "{{add}} 加入 · {{send}} 加入并立即发送"
+    "addKeys": "{{add}} 暂存批注"
   },
   "planCard": {
     "label": "计划",
@@ -2432,6 +2435,9 @@
       "inheritBadge": "继承 · {{mode}}",
       "inheritHintNamed": "沿用当前会话的权限模式（{{mode}}）",
       "inheritHintDefault": "沿用各步骤智能体的默认权限模式",
+      "saved": "工作流默认",
+      "noDefault": "运行时继承",
+      "noDefaultHint": "继承发起会话的权限或各步骤默认",
       "modes": {
         "ask": {
           "name": "每次询问",
@@ -2494,6 +2500,9 @@
     "card": {
       "label": "{{agent}} 的建议",
       "labelWaiting": "{{agent}} 的建议 · 等你处理",
+      "runOptions": "智能体、模型和速度",
+      "pinnedModels_other": "{{count}} 步已固定模型",
+      "runStep": "工作流步骤",
       "labelSave": "{{agent}} 写的工作流 · 等你处理",
       "title": "我打算这样做",
       "saveTitle": "存一个新工作流「{{name}}」",

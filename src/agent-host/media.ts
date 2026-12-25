@@ -26,8 +26,12 @@ import {
   PPTX_TYPE,
 } from '@shared/media'
 import { startsWithSvg } from '@shared/leading-markup'
+import type { DeviceFileContent } from '@shared/files'
 import type { Platform } from '@shared/platform'
+import type { PortDevice } from '@shared/remote/device'
+import { invalidParams, notFound } from './errors'
 import { readBytes } from './files'
+import { t } from './i18n'
 import { isAbsolutePath, pathKey } from './paths'
 
 /** Enough for any signature, and for a JPEG's frame header behind its metadata. */
@@ -440,6 +444,44 @@ export class MediaService {
       const file = await this.describe(found.real, found.info, sessionId === null)
       return file ? { kind: 'granted', file: { path: found.real, ...file } } : { kind: 'not_media' }
     })
+  }
+
+  /** As `authorize`, but for any file inside `root`, which a device saves as it is. */
+  authorizeDownload(root: string, written: string): Promise<MediaAuthorization> {
+    return this.withSlot(async () => {
+      const found = await this.find(root, written, null)
+      if (found.kind !== 'found') return found
+      const { real, info } = found
+      return {
+        kind: 'granted',
+        file: {
+          path: real,
+          name: this.paths.basename(real),
+          kind: 'download',
+          mimeType: 'application/octet-stream',
+          size: info.size,
+          mtimeMs: info.mtimeMs,
+          version: `${info.size}:${info.mtimeMs}:${info.ctimeMs}`,
+        },
+      }
+    })
+  }
+
+  /** The answer to a paired device that asks for a file to save rather than to show. */
+  async downloadFor(
+    device: PortDevice | null,
+    root: string,
+    written: string,
+  ): Promise<Extract<DeviceFileContent, { kind: 'media' }>> {
+    if (!device) throw invalidParams('Download requires a paired device')
+    const answer = await this.authorizeDownload(root, written)
+    if (answer.kind !== 'granted') throw notFound(t('files.notFile', { path: written }))
+    const { name, kind, mimeType, size, mtimeMs, version } = answer.file
+    return {
+      kind: 'media',
+      path: written,
+      media: { name, kind, mimeType, size, mtimeMs, version },
+    }
   }
 
   /**

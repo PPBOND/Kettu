@@ -560,6 +560,19 @@ describe('providerModelEffortLevels and buildProviderEffortOption', () => {
     })
   })
 
+  it('limits Pi Claude effort choices to levels the model can distinguish', () => {
+    const levels = (id: string) =>
+      providerModelEffortLevels('pi', {
+        id,
+        reasoning: true,
+        reasoningLevels: ['low', 'high', 'xhigh', 'max'],
+      })
+    expect(levels('claude-opus-4-5-20251101')).toEqual(['low', 'high'])
+    expect(levels('anthropic/claude-sonnet-4.6')).toEqual(['low', 'high', 'max'])
+    expect(levels('claude/claude-opus-5-6')).toEqual(['low', 'high', 'xhigh', 'max'])
+    expect(levels('deepseek-v4-pro')).toEqual(['low', 'high', 'xhigh', 'max'])
+  })
+
   it('preserves configured max and xhigh levels for Pi without remapping max to xhigh', () => {
     expect(
       providerModelEffortLevels('pi', {

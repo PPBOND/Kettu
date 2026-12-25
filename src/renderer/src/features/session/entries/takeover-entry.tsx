@@ -14,9 +14,8 @@ import {
 import { Marker, MarkerContent, MarkerIcon } from '@renderer/components/ui/marker'
 import { cn } from '@renderer/lib/utils'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { AGENT_NAMES, agentsOn, useAgentsStore } from '@renderer/stores/agents'
+import { agentsOn, fallbackAgentName, useAgentsStore } from '@renderer/stores/agents'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { harnessOf } from '@shared/thread'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { PANEL } from './helpers'
 import type { EntryProps } from './basic'
@@ -32,7 +31,7 @@ export const TakeoverEntry = memo(function TakeoverEntry({ sessionId, entryId }:
   const hostId = useSessionsStore((s) => hostOfPath(s.byId[sessionId]?.projectPath ?? ''))
   const name = useAgentsStore((s) =>
     entry
-      ? (agentsOn(s, hostId).byId[entry.agentId]?.name ?? AGENT_NAMES[harnessOf(entry.agentId)])
+      ? (agentsOn(s, hostId).byId[entry.agentId]?.name ?? fallbackAgentName(entry.agentId))
       : '',
   )
   const [open, setOpen] = useState(false)

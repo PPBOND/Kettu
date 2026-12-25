@@ -179,6 +179,8 @@ export interface SessionTarget {
 export interface ConnectionHooks {
   traffic(direction: 'in' | 'out', message: unknown): void
   account(account: AgentAccount): void
+  /** Confirm access when app-server reports no account after a failed renewal. */
+  verifyCodexAccess?(workspace: string, user: string): Promise<boolean>
   /** The account's balances read alongside its plan limits (such as Codex credits). */
   balances?(balances: ProviderBalance[]): void
   /**
@@ -741,6 +743,7 @@ export interface SessionOptions {
   leaveOwnOut?: true
   /** Set for a session Kettu opens for itself, which no thread shows and nobody sees. */
   hidden?: HiddenPurpose
+  isolatedRemote?: true
   /**
    * The user let the folder's own settings for this agent's harness apply, which the harness then
    * loads; without it, a harness Kettu can hold them for starts the session without them.
@@ -943,6 +946,8 @@ export interface AgentConnection {
    */
   readonly supportsCompact?: boolean
   readonly isClosed: boolean
+  /** Safe transport diagnostic without any message content. */
+  readonly closeReason?: string
   close(): void
 
   initialize(appVersion: string, signal?: AbortSignal): Promise<AgentInit>

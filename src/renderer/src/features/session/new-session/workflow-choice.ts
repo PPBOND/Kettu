@@ -9,6 +9,7 @@ import {
   type RoleCheckStep,
   type StepPick,
   type WireWorkflowEntry,
+  type WorkflowPlacement,
 } from '@shared/workflow'
 import {
   beginProjectAiPlan,
@@ -267,7 +268,7 @@ export function clearWorkflowSelection(projectPath: string): void {
 
 export function chooseWorkflowPermissionMode(
   scopeKey: string | null,
-  permissionMode: WorkflowPermissionMode | null,
+  permissionMode: WorkflowPermissionMode | 'inherit' | null,
 ): void {
   useWorkflowChoice.setState((s) => {
     const draftOverrides = updateWorkflowDraftOverrides(s.draftOverrides, scopeKey, (current) =>
@@ -275,6 +276,15 @@ export function chooseWorkflowPermissionMode(
     )
     return draftOverrides === s.draftOverrides ? s : { draftOverrides }
   })
+}
+
+export function setDraftPlacement(scopeKey: string | null, placement: WorkflowPlacement): void {
+  useWorkflowChoice.setState((s) => ({
+    draftOverrides: updateWorkflowDraftOverrides(s.draftOverrides, scopeKey, (current) => ({
+      ...current,
+      placement,
+    })),
+  }))
 }
 
 export function setDraftStepPin(

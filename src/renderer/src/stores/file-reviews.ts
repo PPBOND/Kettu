@@ -2,11 +2,13 @@
 // range when the floating popover dismisses on outside click.
 
 import { create } from 'zustand'
+import { useMemo } from 'react'
 import { isRelativePathWithin, remapMovedRelativePath } from '@shared/files'
 import type { Platform } from '@shared/platform'
 import { randomId } from '@shared/random-id'
 import { resolveRootFileRef, type ResolvedRootFileRef } from '@renderer/features/files/multi-root'
 import { sameRepoPath } from './project-repos'
+import { useReplyComments } from './reply-comments'
 
 export interface FileReviewItem {
   id: string
@@ -102,6 +104,36 @@ export function reviewsOf(panel: string): FileReviewItem[] {
 
 export function useFileReviews(panel: string): FileReviewItem[] {
   return useFileReviewsStore((s) => s.byPanel[panel] ?? NO_REVIEWS)
+}
+
+export interface FileReviewMarker {
+  item: Pick<FileReviewItem, 'id' | 'projectPath' | 'root' | 'path' | 'startLine' | 'endLine'>
+  number: number
+}
+
+/** Editor marks use the same numbers as the pending comments in the session's composer. */
+export function useFileReviewMarkers(panel: string): FileReviewMarker[] {
+  const local = useFileReviews(panel)
+  const comments = useReplyComments(panel)
+  return useMemo(() => {
+    const markers: FileReviewMarker[] = local.map((item, index) => ({ item, number: index + 1 }))
+    comments.forEach(({ id, file }, index) => {
+      if (!file?.projectPath || file.prose || file.startLine === null || file.endLine === null)
+        return
+      markers.push({
+        item: {
+          id,
+          projectPath: file.projectPath,
+          ...(file.root && { root: file.root }),
+          path: file.path,
+          startLine: file.startLine,
+          endLine: file.endLine,
+        },
+        number: index + 1,
+      })
+    })
+    return markers
+  }, [local, comments])
 }
 
 export function addFileReview(

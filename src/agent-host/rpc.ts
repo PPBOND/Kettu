@@ -23,7 +23,7 @@ import type { FromPort, PortError } from '@shared/port-rpc'
 import { withOperation, writeLog } from '@shared/log/process-log'
 import { isReadMethod, logDeviceAnswer, logRequest } from '@shared/log/requests'
 import { forbiddenToDevices } from '@shared/remote/allow-list'
-import type { PortDevice } from '@shared/remote/device'
+import { hasHiddenProjects, type PortDevice } from '@shared/remote/device'
 import { findPlaces, isBinary } from '@shared/remote/places'
 import type { DigestedThreadEntry, ThreadEntry } from '@shared/thread'
 import { HostError, isHostError } from './errors'
@@ -53,6 +53,9 @@ export interface PortHubDeps {
   closed(portId: string): void
   /** Sees every event broadcast, whether or not a port is open. */
   broadcasted?(event: HostEvent): void
+  authorizeGuest?(method: HostMethod, params: unknown, device: PortDevice): Promise<void>
+  /** The event as a device with hidden projects may see it; null for none of it. */
+  guestEvent?(device: PortDevice, event: HostEvent): HostEvent | null
   log(level: 'info' | 'warn' | 'error', message: string): void
 }
 
@@ -433,20 +436,26 @@ export class PortHub {
     return found
   }
 
-  broadcast(event: HostEvent): void {
-    this.deps.broadcasted?.(event)
-    this.send(this.ports.keys(), event)
+  /** `guestsOnly` sends it again to the devices with hidden projects, whose view of it changed. */
+  broadcast(event: HostEvent, guestsOnly = false): void {
+    if (!guestsOnly) this.deps.broadcasted?.(event)
+    this.send(this.ports.keys(), event, guestsOnly)
   }
 
-  send(portIds: Iterable<string>, event: HostEvent): void {
+  send(portIds: Iterable<string>, event: HostEvent, guestsOnly = false): void {
     const cache: OutboundEventCache = {}
     for (const portId of portIds) {
       if (!this.takesEvent(portId, event)) continue
+      const device = this.devices.get(portId)
+      const guest = hasHiddenProjects(device)
+      if (guestsOnly && !guest) continue
+      const seen = guest ? (this.deps.guestEvent?.(device, event) ?? null) : event
+      if (!seen) continue
       const adapted = adaptOutboundEvent(
-        event,
+        seen,
         this.readsImageRefs(portId),
         this.readsStructuredDiffs(portId),
-        cache,
+        guest ? {} : cache,
       )
       const sent = this.takesPluginAgents(portId) ? adapted : eventWithoutPluginAgents(adapted)
       if (!sent) continue
@@ -722,6 +731,10 @@ export class PortHub {
       throw new HostError('invalid_params', (error as Error).message)
     }
     logRequest(method, params, ctx.device?.id ?? null)
+    if (ctx.device?.projectAccess === 'isolated') {
+      if (!this.deps.authorizeGuest) throw new HostError('forbidden', 'Isolated device')
+      await this.deps.authorizeGuest(method, params, ctx.device)
+    }
     return this.deps.handlers[method](params, ctx)
   }
 }

@@ -245,6 +245,12 @@ export function tasksValidators(
       const o = fields(params)
       return { taskId: taskId(o), stepId: stepId(o) }
     },
+    'tasks.setSendBackLimit': (params) => {
+      const o = fields(params)
+      const limit = optionalPositiveCap(o, 'limit', MAX_WORKFLOW_ROUNDS)
+      if (limit === undefined) throw invalidParams('limit is required')
+      return { taskId: taskId(o), stepId: stepId(o), outcome: string(o, 'outcome', 256), limit }
+    },
     'tasks.extendCircuitBreaker': (params) => {
       const o = fields(params)
       const addRounds = optionalPositiveCap(o, 'addRounds', MAX_WORKFLOW_ROUNDS)
@@ -302,7 +308,13 @@ export function tasksValidators(
     },
     'tasks.pin': (params) => {
       const o = fields(params)
-      return { taskId: taskId(o), stepId: stepId(o), pick: stepPickOf(o.pick ?? null) }
+      const afterRoundId = optionalString(o, 'afterRoundId', 64)
+      return {
+        taskId: taskId(o),
+        stepId: stepId(o),
+        pick: stepPickOf(o.pick ?? null),
+        ...(afterRoundId === undefined ? {} : { afterRoundId }),
+      }
     },
     'tasks.saveWorkflow': (params) => ({ taskId: taskId(fields(params)) }),
     'tasks.publishWorkflow': (params) => ({ taskId: taskId(fields(params)) }),

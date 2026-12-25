@@ -23,7 +23,8 @@ export type WorkflowDraftSelection =
   { kind: 'library'; workflowId: string } | { kind: 'market'; listingId: string } | { kind: 'ai' }
 
 export interface WorkflowDraftOverrides {
-  readonly permissionMode: WorkflowPermissionMode | null
+  readonly permissionMode: WorkflowPermissionMode | 'inherit' | null
+  readonly placement?: import('./workflow').WorkflowPlacement
   readonly stepPins: Record<string, StepPick>
   /** Roles for this launch only, by step id: another role's reference, or null for none. */
   readonly stepRoles: Record<string, string | null>
@@ -46,6 +47,7 @@ export const EMPTY_WORKFLOW_DRAFT_OVERRIDES: WorkflowDraftOverrides = Object.fre
 export function isWorkflowDraftOverridesEmpty(overrides: WorkflowDraftOverrides): boolean {
   return (
     overrides.permissionMode === null &&
+    !overrides.placement &&
     Object.keys(overrides.stepPins).length === 0 &&
     Object.keys(overrides.stepRoles).length === 0 &&
     overrides.stepModelMode === 'default' &&

@@ -1,13 +1,24 @@
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { buildPiPermission, type PiPermissionGatePayload } from './permissions'
 import { evaluatePiPermission, PiSessionGrants, type PiPolicyContext } from './policy'
 
 const CWD = '/kettu-virtual-workspace/project'
 const HOME = '/Users/tester'
 const PLATFORM = 'darwin' as const
+
+// Do not map the virtual POSIX fixtures onto a Windows drive. Real native paths still
+// go through the filesystem, including every symlink and dangling-link case below.
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...fs,
+    realpath: async (file: string) =>
+      process.platform === 'win32' && file.startsWith('/') ? file : fs.realpath(file),
+  }
+})
 
 const tempDirsToClean: string[] = []
 

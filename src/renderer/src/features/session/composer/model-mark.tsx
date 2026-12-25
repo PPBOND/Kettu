@@ -3,11 +3,12 @@ import type { AgentColor } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
 import type { AgentMarkModule } from '@renderer/components/agents/marks'
+import { NEUTRAL_MARK } from '@renderer/components/agents/neutral-mark'
 import { brandKeyForModelFamily } from '@renderer/components/providers/brand-icons'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import { cn } from '@renderer/lib/utils'
 import type { ModelRead } from './model-list'
-import { MODEL_VENDOR_MARKS, NEUTRAL_MODEL_MARK } from './vendor-marks'
+import { MODEL_VENDOR_MARKS } from './vendor-marks'
 
 function renderStandaloneMark({
   mark,
@@ -22,7 +23,7 @@ function renderStandaloneMark({
   dot: AgentColor | null
   className?: string
 }) {
-  const { viewBox, Body } = mark
+  const { viewBox, Body } = mark ?? NEUTRAL_MARK
   const svg = (
     <svg
       width={size}
@@ -106,6 +107,9 @@ export function ModelMark({
   dot?: AgentColor | null
   className?: string
 }) {
+  if (typeof agentId !== 'string' || !agentId) {
+    return renderStandaloneMark({ mark: NEUTRAL_MARK, size, mono, dot, className })
+  }
   const resolution = resolveModelMark(
     read
       ? {
@@ -134,7 +138,7 @@ export function ModelMark({
   const family = read ? familyBrand(read.choice.canonicalId, read.choice.modelId, read.value) : null
   if (resolution.kind === 'neutral') {
     if (family) return <BrandMark brand={family} size={size} dot={dot} className={className} />
-    return renderStandaloneMark({ mark: NEUTRAL_MODEL_MARK, size, mono, dot, className })
+    return renderStandaloneMark({ mark: NEUTRAL_MARK, size, mono, dot, className })
   }
   return (
     <VendorMark
@@ -227,5 +231,5 @@ export function NamedModelMark({
     return <VendorMark mark={mark} family={family} size={size} mono={false} dot={null} />
   }
   if (family) return <BrandMark brand={family} size={size} dot={null} />
-  return renderStandaloneMark({ mark: NEUTRAL_MODEL_MARK, size, mono: false, dot: null })
+  return renderStandaloneMark({ mark: NEUTRAL_MARK, size, mono: false, dot: null })
 }

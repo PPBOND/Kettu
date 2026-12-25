@@ -1365,10 +1365,15 @@ export function projectsValidators(
     'media.authorize': (params) => {
       const o = fields(params)
       const grantSessionId = optionalString(o, 'grantSessionId', ID_CHARS)
+      const download = optionalFlag(o, 'download')
+      if (download && (o.sessionId !== undefined || grantSessionId !== undefined)) {
+        throw invalidParams('Download requires a project file')
+      }
       return {
         ...mediaFile(o),
         ...(o.sessionId === undefined ? {} : { sessionId: sessionId(o) }),
         ...(grantSessionId === undefined ? {} : { grantSessionId }),
+        ...(download ? { download } : {}),
       }
     },
     'attachments.add': (params) => {
@@ -1469,11 +1474,16 @@ export function projectsValidators(
       const o = fields(params)
       const asText = optionalFlag(o, 'asText')
       const sid = optionalString(o, 'sessionId', ID_CHARS)
+      const download = optionalFlag(o, 'download')
+      if (download && (asText || sid !== undefined)) {
+        throw invalidParams('Download requires a project file')
+      }
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         path: relativePath(o, 'path', platform),
         ...(asText === undefined ? {} : { asText }),
         ...(sid === undefined ? {} : { sessionId: sid }),
+        ...(download ? { download } : {}),
       }
     },
     'files.setEncoding': (params) => {

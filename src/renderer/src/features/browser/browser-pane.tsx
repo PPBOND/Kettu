@@ -27,6 +27,7 @@ import { useDefaultLayout } from 'react-resizable-panels'
 import { useTranslation } from 'react-i18next'
 import { useSessionBotWorkReadOnly } from '@renderer/stores/bots'
 import {
+  BROWSER_ANNOTATION_LIMITS,
   browserSplitMinHeight,
   fitPageViewport,
   isAgentOwnedBrowserTab,
@@ -49,6 +50,10 @@ import {
   type SessionBrowserEngine,
 } from '@shared/browser'
 import { onAppEvent } from '@renderer/app/events'
+import {
+  finishBrowserComment,
+  usePendingBrowserComment,
+} from '@renderer/features/session/composer/browser-annotations'
 import { useControlAgent } from '@renderer/components/control/use-control-agent'
 import {
   DropdownMenu,
@@ -85,6 +90,8 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { newSessionPanelHost, panelBrowserSession, panelSession } from '@renderer/stores/view'
 import { addressText } from './address'
 import { AddressField } from './address-field'
+import { BrowserCommentCard } from '@renderer/features/session/composer/browser-annotation-chips'
+import { BrowserCommentPopover } from './browser-comment-popover'
 import { BrowserDevToolsDock } from './browser-devtools-dock'
 import { BrowserFindBar } from './browser-find-bar'
 import { attachBrowserGlideController } from './browser-glide'
@@ -137,6 +144,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   const externalState = useBrowserStore((s) =>
     sessionId ? s.externalBySession[sessionId] : undefined,
   )
+  const pendingComment = usePendingBrowserComment(sessionId)
   const still = useBrowserStore((s) => (sessionId ? s.stills[sessionId] : undefined))
   const devtoolsStill = useBrowserStore((s) =>
     sessionId ? s.devtoolsStills[sessionId] : undefined,
@@ -614,6 +622,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
         useBrowserStore.getState().setStill(sessionId, null)
         useBrowserStore.getState().setDevToolsStill(sessionId, null)
         void window.kettu.browser.hide(sessionId)
+        finishBrowserComment(sessionId)
       },
       checkCover: onCheckCover,
     })
@@ -746,6 +755,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     live.current = sessionId
     return () => {
       live.current = null
+      finishBrowserComment(sessionId)
       freezeOp.current += 1
       const hadPageFreeze =
         Boolean(useBrowserStore.getState().stills[sessionId]) ||
@@ -837,6 +847,16 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
       : !canAnnotate
         ? t('annotate.disabledNoPage')
         : t('annotate.startHint')
+  const commentOnPage =
+    pendingComment &&
+    !readOnly &&
+    state?.selected === pendingComment.tabId &&
+    url?.slice(0, BROWSER_ANNOTATION_LIMITS.url) === pendingComment.url
+      ? pendingComment
+      : undefined
+  useEffect(() => {
+    if (sessionId && pendingComment && !commentOnPage) finishBrowserComment(sessionId)
+  }, [commentOnPage, pendingComment, sessionId])
   const fitted =
     frameSize && state?.viewport
       ? fitPageViewport(
@@ -1066,31 +1086,6 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                 )}
               </div>
             </ThemePart>
-            {!readOnly && annotating && sessionId && (
-              <div role="status" className="kp-annotate-bar" data-browser-annotate-bar="">
-                <span className="kp-annotate-bar__text">
-                  <PaneIcon
-                    icon={CursorRectangleSelection01Icon}
-                    size={14}
-                    className="kp-annotate-bar__icon"
-                  />
-                  <span className="truncate">{t('annotate.activeHint')}</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void window.kettu.browser
-                      .setAnnotate(sessionId, false)
-                      .catch((error: unknown) =>
-                        console.error('Could not exit page annotation', error),
-                      )
-                  }
-                  className="kp-link"
-                >
-                  {t('annotate.done')}
-                </button>
-              </div>
-            )}
             {!readOnly && sessionId && state.originRequest && (
               <OriginBar
                 request={state.originRequest}
@@ -1150,6 +1145,20 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                 onNavigate={navigate}
               />
             )}
+            {/* Reserve space above the native view. A slow page capture must not hide the editor. */}
+            {sessionId && commentOnPage?.selection && (
+              <div
+                data-browser-comment-popover=""
+                className="flex shrink-0 justify-center overflow-y-auto px-3 py-2"
+              >
+                <BrowserCommentCard
+                  key={commentOnPage.id}
+                  annotation={commentOnPage}
+                  onCancel={() => finishBrowserComment(sessionId)}
+                  onSubmit={(text) => finishBrowserComment(sessionId, text)}
+                />
+              </div>
+            )}
             <ResizablePanelGroup
               orientation="vertical"
               defaultLayout={splitLayout.defaultLayout}
@@ -1188,6 +1197,15 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                     />
                   ) : (
                     still && <img src={still} alt="" aria-hidden className="kp-view__still" />
+                  )}
+                  {sessionId && commentOnPage && !commentOnPage.selection && frameSize && (
+                    <BrowserCommentPopover
+                      key={commentOnPage.id}
+                      sessionId={sessionId}
+                      annotation={commentOnPage}
+                      frame={hasLetterbox && fitted ? fitted.bounds : { x: 0, y: 0, ...frameSize }}
+                      zoom={zoom}
+                    />
                   )}
                 </div>
               </ResizablePanel>

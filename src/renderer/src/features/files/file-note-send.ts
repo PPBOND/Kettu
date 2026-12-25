@@ -2,13 +2,54 @@
 // active session's agent, reusing the Files pane's selection-quote representation.
 
 import type { SessionSummary } from '@shared/agent-host'
+import { randomId } from '@shared/random-id'
 import type { SessionView, UserContent } from '@shared/thread'
 import { host, sessionHost } from '@renderer/lib/host'
 import { sendOnce } from '@renderer/lib/send-once'
+import { addComment } from '@renderer/stores/reply-comments'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { showSending, useThreadsStore } from '@renderer/stores/threads'
-import { fileNoteMessage, type FilePassage } from './file-quote'
+import { clipPassageText, fileNoteMessage, lineRef, type FilePassage } from './file-quote'
 import { quoteInComposer, type MentionMiss } from './mention-lines'
+import { rootFileDisplayPath } from './multi-root'
+
+/** Adds a comment on a passage of a file, or of a diff of it, to the session's composer draft. */
+export function stageFileComment(
+  sessionId: string,
+  comment: {
+    projectPath?: string | null
+    root?: string
+    path: string
+    passage: FilePassage
+    note: string
+    context?: string
+    label?: string
+  },
+): void {
+  const { projectPath = null, root, path, passage, context, label } = comment
+  const note = comment.note.trim()
+  if (!note) return
+  const shown = rootFileDisplayPath(root, path, projectPath ?? undefined)
+  const [startLine, endLine] = passage.lines ?? [null, null]
+  addComment(sessionId, {
+    id: randomId(),
+    entryId: `file:${shown}`,
+    passage: label ?? (passage.lines ? lineRef(shown, passage.lines) : shown),
+    start: startLine ?? 0,
+    end: endLine ?? 0,
+    comment: note,
+    file: {
+      projectPath,
+      ...(root && { root }),
+      path,
+      startLine,
+      endLine,
+      text: clipPassageText(passage.text),
+      ...(passage.prose && { prose: true }),
+      ...(context && { context }),
+    },
+  })
+}
 
 export type NoteDisabledReason =
   'no-session' | 'subagent' | 'starting' | 'held-outside' | 'unavailable'

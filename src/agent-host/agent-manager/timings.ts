@@ -42,6 +42,9 @@ export const DEFERRED_LIMITS_LOG_INTERVAL_MS = 15 * 60_000
 /** Retry cooldown after a busy-period ACP `/usage` attempt yields no usable limits (#7227). */
 export const AGY_ACP_DEFER_COOLDOWN_MS = 5 * 60_000
 
+/** How long a process whose connection broke may take to exit before it is ended. */
+export const DISCONNECTED_EXIT_WAIT_MS = 1_000
+
 /** Waits for `promise`, which never rejects, for at most `ms`. */
 export function settledWithin(promise: Promise<void>, ms: number): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | null = null

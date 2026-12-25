@@ -45,13 +45,13 @@ import {
 } from '@renderer/components/ui/alert-dialog'
 import { longAgo } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
+import { formatShortcut, isPlainEnter } from '@renderer/lib/platform'
 import { sendErrorMessage } from '@renderer/lib/send-once'
-import { formatShortcut } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { anchorLabel } from './anchors'
 import { StateTag, Writer } from './comments-card'
 import { threadState } from './comment-threads'
-import { sendKey, usePopPlace, type LiveAnchor, type OffscreenEdge } from './pop-place'
+import { usePopPlace, type LiveAnchor, type OffscreenEdge } from './pop-place'
 
 const POP_W = 320
 
@@ -234,8 +234,9 @@ export function CommentDraft({
               updateDraft(editCommentDraft(draftRef.current, event.target.value))
             }
             onKeyDown={(event) => {
-              if (!sendKey(event)) return
+              if (!isPlainEnter(event)) return
               event.preventDefault()
+              event.stopPropagation()
               save()
             }}
             className="k-av-text k-vt-field"
@@ -257,7 +258,7 @@ export function CommentDraft({
             </Button>
             <Button size="sm" disabled={!draft.text.trim()} loading={busy} onClick={save}>
               {draft.error ? t('viewer.retry') : t('comments.comment')}
-              <kbd className="k-vt-kbd">{formatShortcut('Mod+Enter')}</kbd>
+              <kbd className="k-vt-kbd">{formatShortcut('Enter')}</kbd>
             </Button>
           </span>
         </>
@@ -482,14 +483,9 @@ export function ThreadPop({
                   updateReplyDraft(editCommentDraft(replyDraftRef.current, event.target.value))
                 }
                 onKeyDown={(event) => {
-                  if (
-                    !(event.key === 'Enter' && !event.shiftKey) ||
-                    event.nativeEvent.isComposing ||
-                    event.keyCode === 229
-                  ) {
-                    return
-                  }
+                  if (!isPlainEnter(event)) return
                   event.preventDefault()
+                  event.stopPropagation()
                   send()
                 }}
                 className="k-vt-reply__field"

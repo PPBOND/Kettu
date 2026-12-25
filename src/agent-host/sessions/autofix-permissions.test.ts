@@ -93,7 +93,7 @@ describe('AutoFix permission answers', () => {
       connection,
     }
     const sessions = new SessionManager({
-      platform: 'darwin',
+      platform: process.platform,
       agents: {
         has: () => true,
         assertEnabled: () => {},

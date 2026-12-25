@@ -803,7 +803,7 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
         },
         readAll: () => ({ ...persisted }),
       },
-      platform: 'darwin',
+      platform: process.platform,
       home: root,
       port,
       backups: new SealedConfigBackups({
@@ -1066,7 +1066,7 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
         },
         readAll: () => ({ ...persisted }),
       },
-      platform: 'darwin',
+      platform: process.platform,
       home: userHome,
       harnessHomes,
       port: {

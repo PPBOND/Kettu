@@ -433,9 +433,10 @@ describe('HostClient relay preference routing and credential isolation', () => {
     async () => {
       const t = await setupMultiRelay({
         initialPreference: 'official:main',
-        // Make MAIN (260 ms) and SH (250 ms) decisively slower than HK/OWN/LAN (0 ms) so their
-        // composite scores clear MIN_MOVE_GAIN (25) with wide headroom under CI load.
-        latencyMs: { [MAIN]: 260, [HK]: 0, [SH]: 250, [OWN]: 0 },
+        // Make MAIN slow (90 ms) and HK fast (0 ms) so automatic comparison would eagerly switch away.
+        // At 80 ms SH scores just 28, barely above the 25-point move threshold even
+        // with a zero-cost LAN handshake. Keep SH outside the compressed RTT range.
+        latencyMs: { [MAIN]: 90, [HK]: 0, [SH]: 220, [OWN]: 0 },
       })
 
       t.client.start()

@@ -17,7 +17,7 @@ import type { Platform } from '@shared/platform'
 import { windowContent, type WindowContent } from '@shared/window-content'
 import { normalizeWindowsUrlPathname } from '@shared/windows-path'
 import { addressKey, parseDirectAddress } from '@shared/remote/address'
-import { DEVICE_ID } from '@shared/remote/device'
+import { DEVICE_ID, isDeviceProjectAccess } from '@shared/remote/device'
 import {
   accountComputers,
   attachClientKinds,
@@ -103,13 +103,7 @@ import type {
 } from '@shared/ipc'
 import { settingsPatchForLog } from '@shared/log/report-bundle'
 import { THEME_ID, type ThemesState } from '@shared/themes'
-import {
-  isReleaseHighlightLang,
-  isReleaseHighlightTheme,
-  type ReleaseHighlightRequestOptions,
-  type ReleaseNotesRangeRequestOptions,
-  type ReleaseNotesRequestOptions,
-} from '@shared/updates'
+import type { UpdateStatus } from '@shared/updates'
 import { parseReportRequest, type PreparedReport } from '@shared/report'
 import { isHarnessId, type HarnessId } from '@shared/thread'
 import { isTraySwitch, isTraySwitchAction, isTrayTarget, isTrayWidgetList } from '@shared/tray'
@@ -233,9 +227,7 @@ import { exportPluginFile } from './plugin-export'
 import { exportUsageFile } from './usage-export'
 import { exportBotFile, saveBotWorkspaceFile } from './bot-export'
 import type { ThemeStore } from './themes'
-import type { BetaVerificationService } from './beta-verification'
 import type { BrowserExtensionUpdater } from './browser/extension-updates'
-import type { Updater } from './updater'
 import {
   isComputerOverlay,
   isDevToolsContents,
@@ -300,8 +292,6 @@ export interface IpcDeps {
   hostsStatus(): HostsStatus
   /** The computer's model, read once per run. */
   computerModel(): Promise<string>
-  updater: Updater
-  betaVerification: BetaVerificationService
   quit: QuitFlow
   reports: Reports
   storage: AdminStorage
@@ -489,68 +479,6 @@ function harnessId(value: unknown): HarnessId {
   if (!isHarnessId(value) || isRetiredHarness(value))
     throw new Error(`Unknown harness "${String(value)}"`)
   return value
-}
-
-function releaseHighlightOptions(value: unknown): ReleaseHighlightRequestOptions {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new Error('Release highlight options must be an object')
-  }
-  const record = value as { lang?: unknown; theme?: unknown; revalidate?: unknown }
-  if (!isReleaseHighlightLang(record.lang)) {
-    throw new Error('Release highlight "lang" must be "zh" or "en"')
-  }
-  if (!isReleaseHighlightTheme(record.theme)) {
-    throw new Error('Release highlight "theme" must be "light" or "dark"')
-  }
-  if (record.revalidate !== undefined && typeof record.revalidate !== 'boolean') {
-    throw new Error('Release highlight "revalidate" must be a boolean')
-  }
-  return {
-    lang: record.lang,
-    theme: record.theme,
-    ...(record.revalidate ? { revalidate: true } : {}),
-  }
-}
-
-function releaseNotesOptions(value: unknown): ReleaseNotesRequestOptions | undefined {
-  if (value === undefined || value === null) return undefined
-  if (typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error('Release notes options must be an object')
-  }
-  const revalidate = (value as { revalidate?: unknown }).revalidate
-  if (revalidate !== undefined && typeof revalidate !== 'boolean') {
-    throw new Error('Release notes "revalidate" must be a boolean')
-  }
-  return revalidate ? { revalidate: true } : undefined
-}
-
-function releaseNotesRangeOptions(value: unknown): ReleaseNotesRangeRequestOptions | undefined {
-  if (value === undefined || value === null) return undefined
-  if (typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error('Release notes range options must be an object')
-  }
-  const record = value as { revalidate?: unknown; fromVersion?: unknown; limit?: unknown }
-  if (record.revalidate !== undefined && typeof record.revalidate !== 'boolean') {
-    throw new Error('Release notes "revalidate" must be a boolean')
-  }
-  if (
-    record.fromVersion !== undefined &&
-    record.fromVersion !== null &&
-    typeof record.fromVersion !== 'string'
-  ) {
-    throw new Error('Release notes "fromVersion" must be a string or null')
-  }
-  if (
-    record.limit !== undefined &&
-    (typeof record.limit !== 'number' || !Number.isFinite(record.limit) || record.limit <= 0)
-  ) {
-    throw new Error('Release notes "limit" must be a positive number')
-  }
-  return {
-    ...(record.revalidate ? { revalidate: true } : {}),
-    ...(record.fromVersion !== undefined ? { fromVersion: record.fromVersion } : {}),
-    ...(record.limit !== undefined ? { limit: record.limit } : {}),
-  }
 }
 
 const SESSION_ID_MAX_CHARS = 256
@@ -1074,8 +1002,6 @@ export function registerIpcHandlers({
   configSync,
   hostsStatus,
   computerModel,
-  updater,
-  betaVerification,
   quit,
   reports,
   storage,
@@ -1597,44 +1523,36 @@ export function registerIpcHandlers({
   registerUnreadFilesIpc(handle)
   registerCaretIpc(handle)
 
-  handle('update:get-status', 0, () => updater.getStatus())
-  handle('update:check', 0, () => updater.check())
-  handle('update:download', 0, () => updater.download())
-  handle('update:cancel', 0, () => {
-    updater.cancel()
+  const updateStatus = (): UpdateStatus => ({
+    state: { kind: 'off', reason: 'unsupported' },
+    mode: 'install',
+    readOnly: false,
+    current: app.getVersion(),
+    updatedFrom: null,
+    dismissed: null,
+    restartWhenIdle: null,
   })
-  handle('update:restart', 0, () => {
-    updater.restart()
-  })
+  const updatesUnavailable = (): never => {
+    throw new Error(t('hostAdmin.noUpdates'))
+  }
+  handle('update:get-status', 0, updateStatus)
+  handle('update:check', 0, updateStatus)
+  handle('update:download', 0, updatesUnavailable)
+  handle('update:cancel', 0, updatesUnavailable)
+  handle('update:restart', 0, updatesUnavailable)
   handle('update:running-work', 0, () => quit.runningWork())
-  handle('update:restart-confirmed', 0, () => updater.restartConfirmed())
-  handle('update:restart-when-idle', 0, () => updater.restartWhenIdle())
-  handle('update:cancel-restart-when-idle', 0, () => updater.cancelRestartWhenIdle())
-  handle('update:dismiss', 0, () => updater.dismiss())
-  handle('update:skip', 1, (_, version) => {
-    if (version !== null && typeof version !== 'string') {
-      throw new Error('"update:skip" takes a version string or null')
-    }
-    return updater.skip(version)
-  })
-  handle('update:release-notes', 2, (_, version, options) =>
-    updater.releaseNotes(version, releaseNotesOptions(options)),
-  )
-  handle('update:release-notes-range', 2, (_, version, options) =>
-    updater.releaseNotesRange(version, releaseNotesRangeOptions(options)),
-  )
-  handle('update:release-notes-highlight', 2, (_, version, options) =>
-    updater.releaseNotesHighlight(version, releaseHighlightOptions(options)),
-  )
-  handle('update:beta-status', 1, (_, revalidate) => {
-    if (revalidate !== undefined && typeof revalidate !== 'boolean') {
-      throw new Error('revalidate must be a boolean')
-    }
-    return betaVerification.getStatus(revalidate === true)
-  })
-  handle('update:beta-vote', 1, (_, input) => betaVerification.vote(input))
-  handle('update:dismiss-beta-prompt', 0, () => betaVerification.dismissPrompt())
-  handle('update:snooze-beta-prompt', 0, () => betaVerification.snoozePrompt())
+  handle('update:restart-confirmed', 0, updatesUnavailable)
+  handle('update:restart-when-idle', 0, updatesUnavailable)
+  handle('update:cancel-restart-when-idle', 0, updatesUnavailable)
+  handle('update:dismiss', 0, updatesUnavailable)
+  handle('update:skip', 1, updatesUnavailable)
+  handle('update:release-notes', 2, updatesUnavailable)
+  handle('update:release-notes-range', 2, updatesUnavailable)
+  handle('update:release-notes-highlight', 2, updatesUnavailable)
+  handle('update:beta-status', 1, updatesUnavailable)
+  handle('update:beta-vote', 1, updatesUnavailable)
+  handle('update:dismiss-beta-prompt', 0, updatesUnavailable)
+  handle('update:snooze-beta-prompt', 0, updatesUnavailable)
 
   handle('agent-host:restart', 0, () => {
     agentHost.restart()
@@ -1821,10 +1739,12 @@ export function registerIpcHandlers({
     codeOwners.release(owned)
     remoteHost.closePairing(owned)
   })
-  handle('remote:pair-answer', 3, ({ event }, codeId, add, name) => {
+  handle('remote:pair-answer', 4, ({ event }, codeId, add, name, access) => {
     if (typeof add !== 'boolean') throw new Error('"remote:pair-answer" takes whether to add')
+    if (access !== undefined && !isDeviceProjectAccess(access))
+      throw new Error('Invalid device access')
     const owned = ownCode(event.sender, codeId)
-    if (owned !== null) remoteHost.answerPairing(owned, add, add ? deviceName(name) : '')
+    if (owned !== null) remoteHost.answerPairing(owned, add, add ? deviceName(name) : '', access)
   })
   handle('remote:short-code-create', 2, async (_, value, expiresAt) => {
     if (!settings.get().cloud.enabled) return null
@@ -1877,6 +1797,10 @@ export function registerIpcHandlers({
   handle('remote:rename-device', 2, async (_, id, name) =>
     (await remoteHost.renameDevice(deviceIdArg(id), deviceName(name))) ? null : 'not_renamed',
   )
+  handle('remote:device-project-access', 2, async (_, id, access) => {
+    if (!isDeviceProjectAccess(access)) throw new Error('Invalid device access')
+    return (await remoteHost.setDeviceProjectAccess(deviceIdArg(id), access)) ? null : 'not_changed'
+  })
   handle('remote:remove-device', 1, async (_, id) =>
     (await remoteHost.removeDevice(deviceIdArg(id))) ? null : 'not_removed',
   )

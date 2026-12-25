@@ -6,6 +6,7 @@ import { agentColorVar, agentDotGeometry } from '@shared/agent-color'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
 import type { AgentColor } from '@shared/settings'
 import type { AgentMarkModule } from '@renderer/components/agents/marks'
+import { NEUTRAL_MARK } from '@renderer/components/agents/neutral-mark'
 
 const files = import.meta.glob<AgentMarkModule>('../../components/agents/marks/*.tsx', {
   query: '?tray',
@@ -18,17 +19,22 @@ const SHARED: Partial<Record<HarnessId, string>> = { 'qoder-cn': 'qoder' }
 
 const loaded = new Map<HarnessId, AgentMarkModule>()
 
-function useMark(harness: HarnessId): AgentMarkModule | null {
-  const [mark, setMark] = useState(() => loaded.get(harness) ?? null)
+function useMark(harness: HarnessId | null): AgentMarkModule {
+  const [resolved, setResolved] = useState<{ harness: HarnessId; mark: AgentMarkModule } | null>(
+    null,
+  )
+  const mark = harness
+    ? (loaded.get(harness) ?? (resolved?.harness === harness ? resolved.mark : null))
+    : null
   useEffect(() => {
-    if (mark) return
+    if (mark || !harness) return
     const load = loaders.get(SHARED[harness] ?? harness)
     if (!load) return
     let current = true
     void load().then(
       (module) => {
         loaded.set(harness, module)
-        if (current) setMark(module)
+        if (current) setResolved({ harness, mark: module })
       },
       (error: unknown) => console.warn(`Could not load the mark of ${harness}`, error),
     )
@@ -36,7 +42,7 @@ function useMark(harness: HarnessId): AgentMarkModule | null {
       current = false
     }
   }, [harness, mark])
-  return mark
+  return mark ?? NEUTRAL_MARK
 }
 
 /** Corner palette dot ringed in `--tray-badge-ring`, shared by marks and quota rings. */
@@ -75,7 +81,7 @@ export function TrayColorDot({ dot, size = 6 }: { dot: AgentColor; size?: number
   )
 }
 
-/** The mark in its own colors, an added agent's with its dot; empty room until it is read. */
+/** Keep the neutral mark until the current agent's icon is available. */
 export function Mark({
   agent,
   size,
@@ -85,13 +91,11 @@ export function Mark({
   size: number
   dot: AgentColor | null
 }) {
-  const mark = useMark(harnessOf(agent))
-  const svg = mark ? (
+  const mark = useMark(typeof agent === 'string' && agent ? harnessOf(agent) : null)
+  const svg = (
     <svg width={size} height={size} viewBox={mark.viewBox} aria-hidden className="block shrink-0">
       <mark.Body mono={false} />
     </svg>
-  ) : (
-    <span aria-hidden className="block shrink-0" style={{ width: size, height: size }} />
   )
   if (!dot) return svg
   return (

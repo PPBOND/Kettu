@@ -1,5 +1,5 @@
 import type { ComponentType } from 'react'
-import type { HarnessId } from '@shared/thread'
+import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
 import * as agoragentic from './agoragentic'
 import * as amp from './amp'
 import * as antigravity from './antigravity'
@@ -122,4 +122,11 @@ export const AGENT_MARKS: Record<HarnessId, AgentMarkModule> = {
   plugin,
   external,
   'fake-agent': fakeAgent,
+}
+
+/** A remote host may support a harness this build has never seen. */
+export function findAgentMark(agent: AgentId | null | undefined): AgentMarkModule | undefined {
+  if (typeof agent !== 'string' || !agent) return undefined
+  const key = harnessOf(agent)
+  return Object.hasOwn(AGENT_MARKS, key) ? AGENT_MARKS[key] : undefined
 }

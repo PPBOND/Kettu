@@ -66,7 +66,9 @@ async function tempDir(): Promise<string> {
 
 afterEach(async () => {
   for (const connection of connections.splice(0)) connection.close()
-  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+  await Promise.all(
+    dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true, maxRetries: 3 })),
+  )
 })
 
 /** An ACP agent over a pair of streams, which answers what a session needs to open. */

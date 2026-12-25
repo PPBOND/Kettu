@@ -9,6 +9,8 @@ import { isWeb } from './platform'
 export type HostFeature = keyof Pick<
   HostInfo,
   | 'sharing'
+  | 'deviceProjectAccess'
+  | 'hiddenProjectAccess'
   | 'updates'
   | 'remoteSwitch'
   | 'remotePair'

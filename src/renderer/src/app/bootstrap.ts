@@ -230,12 +230,6 @@ import {
 import { receiveExternalQuotasChanged } from '@renderer/stores/external-quotas'
 import { hostScopeEvent, hostScopeOpened } from '@renderer/stores/host-scope'
 import {
-  fleetHostClosed,
-  fleetHostEvent,
-  fleetHostOpened,
-  initFleetUpdates,
-} from '@renderer/stores/fleet-updates'
-import {
   initHosts,
   loadHosts,
   otherHosts,
@@ -266,7 +260,7 @@ import {
   receiveSessionBrowserTabs,
 } from '@renderer/stores/session-browser-tabs'
 import { forgetViewers, receiveViewers } from '@renderer/stores/viewers'
-import { initUpdates } from '@renderer/stores/updates'
+
 import { initBrowserExtensionUpdates } from '@renderer/stores/browser-extension-updates'
 import { initDebug } from '@renderer/stores/debug'
 import {
@@ -582,7 +576,6 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     return
   }
   if (hostId !== null) {
-    fleetHostEvent(hostId, event)
     return hostScopeEvent(hostId, event)
   }
   switch (event.type) {
@@ -1149,15 +1142,11 @@ export function bootstrap(): Promise<unknown> {
   void initRemote()
   // A host without them, as the daemon, is never asked.
   whenHostHas('sharing', () => void initSharing())
-  whenHostHas('updates', () => {
-    initUpdates().catch((error: unknown) => console.error('Could not read the updates', error))
-  })
   // What the desktop app's main does for its windows; the web client has none of it.
   if (!isWeb) {
     window.kettu.app.onFullScreen?.(setWindowFullScreen)
     initScreenWindows()
     initDebug().catch((error: unknown) => console.error('Could not read debug mode', error))
-    initFleetUpdates()
     initBrowserExtensionUpdates()
   }
   // The computers shown beside the window's own.
@@ -1188,7 +1177,6 @@ export function bootstrap(): Promise<unknown> {
         void loadReminders(hostId)
         hostScopeOpened(hostId)
         void agentProvidersHostOpened(hostId)
-        fleetHostOpened(hostId)
         hostRequestsOpened(hostId)
         hostRestarted(hostId)
         botPreparedHostRestarted(hostId)
@@ -1216,14 +1204,12 @@ export function bootstrap(): Promise<unknown> {
         agentInboxHostClosed(hostId)
         remindersHostClosed(hostId)
         hostLoadClosed(hostId)
-        fleetHostClosed(hostId)
         gitHostClosed(hostId)
         receiveSshForwards(hostId, [])
         sshSignInHostClosed(hostId)
         autoFixHostClosed(hostId)
       },
       resync: (hostId) => {
-        fleetHostOpened(hostId)
         rewatchAll((sessionId) => sessionHost(sessionId) === hostId)
         showFront(true)
         rewatchGit(hostId)

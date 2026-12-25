@@ -496,6 +496,8 @@ export type Account =
 export interface GetAccountResponse {
   account: Account | null
   requiresOpenaiAuth: boolean
+  userId?: string | null
+  workspaceRouting?: { chatgptAccountId: string } | null
 }
 
 export type AuthMode = string

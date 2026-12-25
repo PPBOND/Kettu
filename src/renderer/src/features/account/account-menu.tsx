@@ -15,7 +15,7 @@ import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { AccountStatus } from '@shared/account'
 import { accountValues, UNLIMITED, type UsageValue } from '@shared/account-usage'
-import { RELEASES_URL, resolveUpdateStatusReleaseNotesTarget } from '@shared/updates'
+import { RELEASES_URL } from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ProfileMenu } from '@renderer/components/affect/profile-menu'
 import { RingSpinner } from '@renderer/components/ui/spinner'
@@ -36,7 +36,6 @@ import {
 } from '@renderer/stores/account'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { openReleaseNotes, useUpdatesStore } from '@renderer/stores/updates'
 import { openSettingsRow, openUsage, showShortcuts } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { triggerWebLock, useWebLockStore } from '@renderer/stores/web-lock'
@@ -291,14 +290,10 @@ function Avatar({ identity, hidden }: { identity: Identity; hidden: boolean }) {
   )
 }
 
-/** Usage, which the sidebar may hide, then help, laid open: what's new with the version, the keyboard shortcuts, the docs and the star. */
+/** Usage, which the sidebar may hide, then help, laid open: what's new, the keyboard shortcuts, the docs and the star. */
 function useHelpItems(close: () => void): AccountEntry[] {
   const { t } = useTranslation(['sidebar', 'usage'])
-  const status = useUpdatesStore((s) => s.status)
   const info = useAppInfo()
-  const state = status?.state
-  const latest =
-    state && 'version' in state ? state.version : (status?.current ?? info?.version ?? null)
   const star = useStarMenuItem()
   const showShortcutsKey = useFormattedShortcut('showShortcuts')
   return [
@@ -316,15 +311,10 @@ function useHelpItems(close: () => void): AccountEntry[] {
       label: t('sidebar:account.whatsNew'),
       icon: <MenuIcon icon={News01Icon} />,
       // Not a shortcut, which phones hide.
-      note: latest ?? undefined,
+      note: info?.version,
       onSelect: () => {
         close()
-        const target = resolveUpdateStatusReleaseNotesTarget(status)
-        if (target) {
-          openReleaseNotes(target)
-        } else {
-          openPage(RELEASES_URL)
-        }
+        openPage(RELEASES_URL)
       },
     },
     {

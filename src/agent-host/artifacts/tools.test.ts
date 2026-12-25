@@ -27,6 +27,7 @@ let tools: ArtifactTools
 let store: ArtifactStore
 let threads: ThreadStore
 let caller: Caller
+const closeThreads: Array<() => void> = []
 
 /** The thread service in this thread, answering as the worker would. */
 function threadsAt(folder: string): ThreadStore {
@@ -42,6 +43,7 @@ function threadsAt(folder: string): ThreadStore {
       else waiting?.reject(new ThreadStoreError(reply.message, reply.code, reply.data))
     },
   )
+  closeThreads.push(() => handle({ id: ++next, op: 'close' }))
   const ask =
     (op: 'artifact' | 'runtime') =>
     (name: string, params: unknown): Promise<unknown> =>
@@ -72,7 +74,10 @@ beforeEach(() => {
   caller = { sessionId: 's1', project: work }
 })
 
-afterEach(() => rmSync(dir, { recursive: true, force: true }))
+afterEach(() => {
+  for (const close of closeThreads.splice(0)) close()
+  rmSync(dir, { recursive: true, force: true, maxRetries: 4 })
+})
 
 async function call(name: string, input: unknown) {
   const result = await tools.call(caller, name, input)

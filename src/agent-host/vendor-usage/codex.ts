@@ -89,9 +89,21 @@ function workspaceOf(tokens: Record<string, unknown> | null): string | null {
 }
 
 /**
- * `AgentAccount.id` of the sign-in: a hash of the email and the workspace, since an email may have
- * several workspaces and a workspace several members. Null when the folder keeps no sign-in of
- * `email`, as with one in the system's credential store; the email alone tells the account then.
+ * `AgentAccount.id` of a sign-in: a hash of the email and the workspace, since an email may have
+ * several workspaces and a workspace several members. Null when either is unknown.
+ */
+export function codexAccountId(
+  email: string | null,
+  workspace: string | null | undefined,
+): string | null {
+  const owner = email?.trim().toLowerCase()
+  if (!owner || !workspace) return null
+  return createHash('sha256').update(['codex', owner, workspace].join('\0')).digest('hex')
+}
+
+/**
+ * `codexAccountId` of the sign-in the folder keeps. Null when it keeps none of `email`, as with one
+ * in the system's credential store; the email alone tells the account then.
  */
 export async function readCodexAccountId(
   folder: string | null,
@@ -106,7 +118,7 @@ export async function readCodexAccountId(
     const signedIn = claims(tokens?.id_token)?.email
     // A file left from before the sign-in moved elsewhere may be another account's.
     if (typeof signedIn === 'string' && signedIn.trim().toLowerCase() !== owner) return null
-    return createHash('sha256').update(['codex', owner, workspace].join('\0')).digest('hex')
+    return codexAccountId(owner, workspace)
   } catch {
     return null
   }
@@ -358,6 +370,28 @@ export function parseCodexWhamUsage(usage: unknown, now: number): CodexWhamUsage
     planType,
     ...mapped,
     authoritativeSpendControl: true,
+  }
+}
+
+/** A failed renewal can hide a still usable sign-in. Require live proof for both IDs. */
+export async function verifyCodexAccess(
+  place: CodexPlace,
+  workspace: string,
+  user: string,
+): Promise<boolean> {
+  const saved = await signIn(place)
+  if (!saved || !workspace || !user || saved.account !== workspace) return false
+  const exp = number(claims(saved.token)?.exp)
+  if (!exp || exp * 1000 <= place.now) return false
+  try {
+    const usage = object(await ask(saved, place, { path: '/usage', timeoutMs: DETAILS_MS }))
+    if (usage?.account_id !== workspace || usage.user_id !== user) return false
+    const current = await signIn(place)
+    return current?.account === workspace && current.token === saved.token
+  } catch (error) {
+    if (error instanceof UsageReadError && (error.status === 401 || error.status === 403))
+      return false
+    throw error
   }
 }
 

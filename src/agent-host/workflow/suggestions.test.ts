@@ -150,6 +150,7 @@ async function setupSuggestions() {
   })
 
   return {
+    library,
     suggestions,
     tools,
     changed,
@@ -162,6 +163,34 @@ async function setupSuggestions() {
 }
 
 describe('workflow suggestion card invalidation and revocation (#4410)', () => {
+  it('keeps saved library permissions when a suggestion has no explicit override', async () => {
+    const ctx = await setupSuggestions()
+    const { entry } = await ctx.library.saveUserWorkflow({
+      text: FLOW_V1,
+      permission: 'ask',
+      approve: true,
+    })
+    const propose = () =>
+      ctx.suggestions.suggest('s-1', {
+        workflowId: entry.id,
+        task: 'review',
+        title: 'Review',
+        pace: 'balanced',
+        paceReason: null,
+      })
+    const first = await propose()
+    await (
+      await ctx.suggestions.start(first.id, {})
+    ).done
+    expect(ctx.startedCalls[0]?.permissionMode).toBeUndefined()
+    expect(ctx.library.permission(entry.id)).toBe('ask')
+    const second = await propose()
+    await (
+      await ctx.suggestions.start(second.id, { permissionMode: 'inherit' })
+    ).done
+    expect(ctx.startedCalls[1]?.permissionMode).toBe('inherit')
+  })
+
   it('auto-supersedes prior unstarted suggestion cards in the same session while isolating other sessions and started cards', async () => {
     const ctx = await setupSuggestions()
     const d1 = await ctx.suggestions.draft('s-1', FLOW_V1)

@@ -1,3 +1,4 @@
+import path from 'node:path'
 // The Cline connection against a stand-in for its host process that replays what the real one
 // sent (@cline/sdk 0.2.0), and the pieces it converts Kettu's prompts, servers and answers with.
 
@@ -294,7 +295,7 @@ describe('Cline connection', () => {
       // The variables that only start the process are named, for it to drop before the SDK loads.
       args: [
         '/app/out/cline-host.js',
-        '/data/harnesses/cline/3.0.74/node_modules/@cline/sdk/dist/index.js',
+        path.normalize('/data/harnesses/cline/3.0.74/node_modules/@cline/sdk/dist/index.js'),
         'ELECTRON_RUN_AS_NODE',
         'NODE_COMPILE_CACHE',
       ],
@@ -304,7 +305,9 @@ describe('Cline connection', () => {
       // The launch's own variables, such as the one that keeps Cline from updating itself.
       CLINE_NO_AUTO_UPDATE: '1',
       ELECTRON_RUN_AS_NODE: '1',
-      NODE_COMPILE_CACHE: '/data/harnesses/cline/3.0.74/node_modules/.cache/kettu-compile',
+      NODE_COMPILE_CACHE: path.normalize(
+        '/data/harnesses/cline/3.0.74/node_modules/.cache/kettu-compile',
+      ),
     })
     expect(init.capabilities).toMatchObject({
       resumeSession: true,
@@ -697,7 +700,7 @@ describe('Cline connection', () => {
 describe('Cline conversions', () => {
   it('finds the SDK beside the installed package', () => {
     expect(sdkEntry('/d/cline/3.0.74/node_modules/cline/bin/cline')).toBe(
-      '/d/cline/3.0.74/node_modules/@cline/sdk/dist/index.js',
+      path.normalize('/d/cline/3.0.74/node_modules/@cline/sdk/dist/index.js'),
     )
   })
 

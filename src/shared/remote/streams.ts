@@ -76,6 +76,8 @@ export interface MediaReadParams {
   sessionId?: string
   /** Optional Bot session id authorizing reads from a Bot-granted directory without thread-mention bypass. */
   grantSessionId?: string
+  /** Save a regular project file as bytes. Requires project access without a session exception. */
+  download?: true
   /** The first byte, 0 unless given. */
   offset?: number
   /** How many bytes, to the end of the file unless given. */

@@ -1,5 +1,7 @@
+import type { SelectedLineRange } from '@pierre/diffs'
 import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
+import type { DiffCommentControls } from '@renderer/features/files/diff-comment'
 import type { DiffHunk } from '@shared/thread'
 import { cn } from '@renderer/lib/utils'
 import { loadedMarkdown, loadMarkdown } from './preload'
@@ -75,7 +77,11 @@ export interface DiffProps {
   overflow?: 'wrap' | 'scroll'
   /** Keeps the diff in a single unified column even inside a wide container. */
   layout?: 'auto' | 'unified'
+  expandUnchanged?: boolean
   className?: string
+  selected?: SelectedLineRange | null
+  onSelect?: (range: SelectedLineRange | null) => void
+  comments?: DiffCommentControls
 }
 
 /**

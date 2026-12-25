@@ -126,6 +126,7 @@ export const DEVICE_LIST_WATCH_FEATURE = 'device-list-watch'
  * ownership metadata for cross-host Bot work dispatches.
  */
 export const SESSION_SCOPE_FEATURE = 'session-scope'
+export const ISOLATED_PROJECTS_FEATURE = 'isolated-projects'
 
 /**
  * The welcome's feature of a host whose `sessions.create` enforces realpath containment of

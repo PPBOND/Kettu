@@ -80,6 +80,13 @@ export function sameEmail(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase()
 }
 
+/** Whether two sign-ins are known to be of different accounts. */
+export function otherAccount(before: AgentAccount, after: AgentAccount): boolean {
+  if (before.kind !== after.kind) return true
+  if (before.id && after.id && before.id !== after.id) return true
+  return Boolean(before.email && after.email) && before.email !== after.email
+}
+
 /** Tells the accounts of one agent apart, for what is kept in memory for each. */
 export function accountKey({ account }: Slot): string {
   return JSON.stringify([account?.kind, account?.id, account?.email, account?.label])

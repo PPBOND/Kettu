@@ -12,6 +12,7 @@ import { useDiffsPool } from '@renderer/features/session/markdown/diff-pool'
 import { useDark } from '@renderer/hooks/use-dark'
 import { cn } from '@renderer/lib/utils'
 import type { DiffStyle } from '@renderer/stores/diff-style'
+import { DIFF_COMMENT_CSS, type DiffCommentControls } from './diff-comment'
 import { applyUnifiedWordHighlights, computeUnifiedWordHighlights } from './unified-word-diff'
 
 // @pierre/diffs mixes a changed row's tint into the background once more, which leaves a
@@ -83,6 +84,7 @@ function FilesDiffImpl<LAnnotation = undefined>({
   twoNumbers: showTwoNumbersOption = true,
   lineAnnotations,
   renderAnnotation,
+  comments,
   expandUnchanged = false,
   className,
 }: {
@@ -98,10 +100,13 @@ function FilesDiffImpl<LAnnotation = undefined>({
   twoNumbers?: boolean
   lineAnnotations?: DiffLineAnnotation<LAnnotation>[]
   renderAnnotation?: (annotation: DiffLineAnnotation<LAnnotation>) => ReactNode
+  /** The button that comments on a line, and the comment being written under it. */
+  comments?: DiffCommentControls
   expandUnchanged?: boolean
   className?: string
 }) {
   const dark = useDark()
+  const enableGutterUtility = Boolean(comments?.renderGutterUtility)
   const theme = useCodeThemes()
   const translate = useDiffLabels()
   const oneSided = fileDiff.type === 'new' || fileDiff.type === 'deleted'
@@ -133,6 +138,7 @@ function FilesDiffImpl<LAnnotation = undefined>({
       preferredHighlighter: 'shiki-js' as const,
       enableLineSelection: selectable,
       ...(selectable && onSelect ? { onLineSelected: onSelect } : {}),
+      enableGutterUtility,
       onPostRender: (container: HTMLElement, _: unknown, phase: PostRenderPhase) => {
         if (phase === 'unmount') return
         translate(container)
@@ -149,6 +155,7 @@ function FilesDiffImpl<LAnnotation = undefined>({
         LINE_ANNOTATIONS +
         CURRENT_CHANGE +
         FIND_HIGHLIGHTS +
+        DIFF_COMMENT_CSS +
         (twoNumbers ? TWO_NUMBERS : ''),
     }),
     [
@@ -164,6 +171,7 @@ function FilesDiffImpl<LAnnotation = undefined>({
       onSelect,
       translate,
       onDrawn,
+      enableGutterUtility,
     ],
   )
   const { pool, generation } = useDiffsPool()
@@ -173,8 +181,13 @@ function FilesDiffImpl<LAnnotation = undefined>({
         key={generation}
         fileDiff={fileDiff}
         options={options}
-        lineAnnotations={lineAnnotations}
-        renderAnnotation={renderAnnotation}
+        lineAnnotations={
+          comments?.lineAnnotations
+            ? (comments.lineAnnotations as DiffLineAnnotation<LAnnotation>[])
+            : lineAnnotations
+        }
+        renderAnnotation={comments?.renderAnnotation ?? renderAnnotation}
+        renderGutterUtility={comments?.renderGutterUtility}
         selectedLines={selectable ? selected : undefined}
         className={cn(
           'files-diff',

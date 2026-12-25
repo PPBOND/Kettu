@@ -2901,17 +2901,30 @@ describe('selectable desktop app icon', () => {
 })
 
 describe('prompt cache expiry notice setting', () => {
-  it('defaults to true for fresh and legacy files, loads stored booleans, and falls back to true on invalid values', async () => {
-    expect((await SettingsStore.load(dir)).get().thread.promptCacheExpiryNotice).toBe(true)
+  it('defaults to off and persists independently of the measured drop notice', async () => {
+    const store = await SettingsStore.load(dir)
+    expect(store.get().thread.promptCacheExpiryNotice).toBe(false)
+    const patch = validateSettingsPatch({ thread: { promptCacheExpiryNotice: true } })
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    store.update(patch)
+    await store.flush()
+    const { thread } = (await SettingsStore.load(dir)).get()
+    expect(thread.promptCacheExpiryNotice).toBe(true)
+    expect(thread.promptCacheDropNotice).toBe(false)
+    expect(() => validateSettingsPatch({ thread: { promptCacheExpiryNotice: 'true' } })).toThrow()
+  })
+
+  it('defaults to false for fresh and legacy files, loads stored booleans, and falls back to false on invalid values', async () => {
+    expect((await SettingsStore.load(dir)).get().thread.promptCacheExpiryNotice).toBe(false)
     await save({ version: 1, thread: { outlineSummaries: true } })
-    expect((await SettingsStore.load(dir)).get().thread.promptCacheExpiryNotice).toBe(true)
+    expect((await SettingsStore.load(dir)).get().thread.promptCacheExpiryNotice).toBe(false)
     await save({ version: 1, thread: { promptCacheExpiryNotice: false } })
     expect((await SettingsStore.load(dir)).get().thread.promptCacheExpiryNotice).toBe(false)
     await save({ version: 1, thread: { promptCacheExpiryNotice: true } })
     expect((await SettingsStore.load(dir)).get().thread.promptCacheExpiryNotice).toBe(true)
     for (const bad of ['no', 0, null, {}]) {
       await save({ version: 1, thread: { promptCacheExpiryNotice: bad } })
-      expect((await SettingsStore.load(dir)).get().thread.promptCacheExpiryNotice).toBe(true)
+      expect((await SettingsStore.load(dir)).get().thread.promptCacheExpiryNotice).toBe(false)
     }
   })
 
@@ -2929,7 +2942,7 @@ describe('prompt cache expiry notice setting', () => {
     expect(entry.section).toBe('notifications')
     expect(entry.part).toBe('desktop')
     expect(entry.kind).toBe('switch')
-    expect(entry.get?.(DEFAULT_SETTINGS, null)).toBe(true)
+    expect(entry.get?.(DEFAULT_SETTINGS, null)).toBe(false)
     expect(entry.patch?.(false, DEFAULT_SETTINGS, null)).toEqual({
       thread: { promptCacheExpiryNotice: false },
     })

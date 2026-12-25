@@ -17,9 +17,8 @@ import {
   type ExternalBrowserNotice,
   type ExternalBrowserSessionState,
 } from '@shared/browser'
-import { emitAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
-import { addDraftBrowserAnnotation } from '@renderer/features/session/composer/browser-annotations'
+import { beginBrowserComment } from '@renderer/features/session/composer/browser-annotations'
 import { newSessionDraftId } from '@renderer/features/session/composer/drafts'
 import { allPanes, focusedPane } from '@renderer/features/split/layout'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -515,7 +514,7 @@ export function markTakenOverBrowserTabClosing(sessionId: string): void {
 /** Resolves the composer draft key and pane id backing a draft New session browser panel. */
 function resolveDraftComposerForBrowser(
   panel: string,
-): { status: 'ready'; draft: string; paneId: string } | { status: 'starting' } | null {
+): { status: 'ready'; draft: string } | { status: 'starting' } | null {
   const view = useViewStore.getState()
   if (!sessionsShown(view.main)) return null
   const projectsState = useProjectsStore.getState()
@@ -539,7 +538,6 @@ function resolveDraftComposerForBrowser(
     startPath === null ? (pane.view.hostId ?? newSessionPanelHost(panel)) : hostOfPath(startPath)
   return {
     status: 'ready',
-    paneId: pane.id,
     draft: newSessionDraftId({
       projectPath: startPath,
       noProject: pane.view.noProject || !!parent?.scratch,
@@ -551,9 +549,7 @@ function resolveDraftComposerForBrowser(
 }
 
 /**
- * Handles a picked page element from the built-in browser: attaches it to the active session's
- * composer draft and focuses the composer, or shows a clear non-crashing notice when the target
- * session cannot accept composer references.
+ * Opens the session's comment editor for a pick, when the session can accept browser references.
  */
 export function handleBrowserAnnotatedEvent(event: BrowserElementAnnotatedEvent): boolean {
   if (isDraftBrowserSession(event.sessionId)) {
@@ -566,19 +562,7 @@ export function handleBrowserAnnotatedEvent(event: BrowserElementAnnotatedEvent)
       toast(i18n.t('composer:browserAnnotations.sessionStarting'), undefined, { tone: 'info' })
       return false
     }
-    const result = addDraftBrowserAnnotation(target.draft, event.annotation)
-    if (result.limitReached) {
-      toast(
-        i18n.t('composer:browserAnnotations.limit', { count: MAX_BROWSER_ANNOTATIONS }),
-        undefined,
-        {
-          tone: 'warning',
-        },
-      )
-      return false
-    }
-    emitAppEvent({ kind: 'focus-composer', paneId: target.paneId })
-    return true
+    return openBrowserComment(event, target.draft)
   }
   const session = useSessionsStore.getState().byId[event.sessionId]
   const threadSession = useThreadsStore.getState().replicas[event.sessionId]?.state?.session
@@ -596,8 +580,16 @@ export function handleBrowserAnnotatedEvent(event: BrowserElementAnnotatedEvent)
     toast(i18n.t('composer:browserAnnotations.sessionStarting'), undefined, { tone: 'info' })
     return false
   }
-  const result = addDraftBrowserAnnotation(event.sessionId, event.annotation)
-  if (result.limitReached) {
+  return openBrowserComment(event, event.sessionId)
+}
+
+function openBrowserComment(event: BrowserElementAnnotatedEvent, draft: string): boolean {
+  const result = beginBrowserComment(
+    event.sessionId,
+    { ...event.annotation, tabId: event.tabId },
+    draft,
+  )
+  if (result === 'limit') {
     toast(
       i18n.t('composer:browserAnnotations.limit', { count: MAX_BROWSER_ANNOTATIONS }),
       undefined,
@@ -607,7 +599,10 @@ export function handleBrowserAnnotatedEvent(event: BrowserElementAnnotatedEvent)
     )
     return false
   }
-  emitAppEvent({ kind: 'focus-composer', sessionId: event.sessionId })
+  if (result === 'busy') {
+    toast(i18n.t('composer:browserAnnotations.finishComment'), undefined, { tone: 'info' })
+    return false
+  }
   return true
 }
 

@@ -19,6 +19,7 @@ import {
 } from '@shared/thread'
 import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
 import { replayedBlock } from '../acp/mapper'
+import { providerErrorMessage } from '../errors'
 import { currentLocale, hasMessage, t } from '../i18n'
 import { isSleepMcpTool, isSleepToolName } from '../interruptible-wait'
 import { imageType } from '../media'
@@ -618,6 +619,7 @@ export class ThreadMapper {
             id: ctx.nextId(),
             severity: 'warning',
             title: message,
+            ...(typeof p.description === 'string' ? { description: p.description } : {}),
           })
         }
         break
@@ -1431,6 +1433,22 @@ export function streamRetryEffect(error: TurnError | null | undefined, now: numb
     ...(cleaned ? { error: cleaned } : {}),
     observedAt: now,
   }
+}
+
+/** What the thread keeps of such a retry: what the provider said, and its HTTP status. */
+export function streamRetryNotice(error: TurnError | null | undefined): {
+  message: string
+  description?: string
+} {
+  const status = turnErrorStatus(error ?? null)
+  const message = providerErrorMessage(error?.message)
+  const details = providerErrorMessage(error?.additionalDetails)
+  const description = providerErrorMessage(
+    details !== message ? details : undefined,
+    status === undefined ? undefined : `HTTP ${status}`,
+  )
+  if (!message) return { message: description ?? t('codex.notice.retry') }
+  return { message, ...(description ? { description } : {}) }
 }
 
 /** The subagent state a child thread's turn reports to its parent. */

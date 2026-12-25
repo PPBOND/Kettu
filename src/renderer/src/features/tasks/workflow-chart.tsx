@@ -1,70 +1,102 @@
-// A workflow drawn on cards across the app (suggestion cards, task deliveries, publish cards):
-// unified vertical (top-to-bottom) layout matching the Stage 1 planning blueprint and Stage 2
-// task workbench. Each step tile shows its order/prefix, name, mode badge, and concise metadata;
-// full prompt and tool details appear on hover.
+// A workflow as the cards of a session draw it: a still chart from the left, each step a tile with
+// who does it, its name and a line under it, each on up to two lines rather than cut off; what a
+// step does shows on hover. The suggestion card, a task's delivery and the publish card draw it.
 
 import { memo, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
-import {
-  BubbleChatIcon,
-  CheckmarkCircle02Icon,
-  SparklesIcon,
-  Tick02Icon,
-  UserIcon,
-} from '@hugeicons/core-free-icons'
+import { SparklesIcon, Tick02Icon, UserIcon } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
-import {
-  isLocalHostAlias,
-  stepModeOf,
-  type StepMode,
-  type SuggestedTool,
-  type Workflow,
-  type WorkflowStep,
+import type {
+  StepPick,
+  SuggestedTool,
+  Workflow,
+  WorkflowPlacement,
+  WorkflowStep,
 } from '@shared/workflow'
 import type { AgentId } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { listOf, localStepName } from '@renderer/features/session/new-session/workflow-picks'
+import { workflowHostName } from '@renderer/lib/host-paths'
+import { useUiScale } from '@renderer/lib/ui-scale'
 import { cn } from '@renderer/lib/utils'
-import {
-  headOf,
-  intoJoin,
-  laneMiddle,
-  layoutFlow,
-  pathOf,
-  type FlowEdge,
-  type FlowMetrics,
-} from './flow-layout'
+import { useOtherHosts } from '@renderer/stores/hosts'
+import { layoutFlow, sideways, type FlowEdge, type FlowMetrics } from './flow-layout'
 import { outcomeTitle, whoPicksText } from './model'
+import { SidewaysFlow } from './sideways-flow'
 import { Phrase } from './phrase'
+import { textWidth, wrappedLines } from './wrapped-lines'
 
-/** Vertical top-to-bottom metrics matching the Stage 1 blueprint visual rhythm. */
-const STANDARD_METRICS: FlowMetrics = {
-  nodeW: 256,
-  nodeH: 52,
-  endSize: 20,
-  colGap: 14,
-  rowGap: 24,
-  laneStart: 28,
-  laneGap: 18,
-  labelRoom: 108,
-  slot: 12,
-  inset: 14,
-  bend: 10,
-  pad: 20,
+/** Steps from the left, each a tile with who does it, its name and one line under it. */
+const METRICS: FlowMetrics = {
+  nodeW: 44,
+  nodeH: 136,
+  endSize: 18,
+  colGap: 10,
+  rowGap: 26,
+  laneStart: 20,
+  laneGap: 16,
+  labelRoom: 0,
+  slot: 10,
+  inset: 12,
+  bend: 8,
+  pad: 14,
+}
+/** Narrower steps for a long chart, so it shrinks less to fit. */
+const NARROW: FlowMetrics = { ...METRICS, nodeH: 112, rowGap: 22 }
+/** A chart is shrunk to fit the card, but no further than this, so its names stay readable. */
+const MIN_FIT = 0.66
+// A tile's insides: its padding, who does it and the gap after it, and its two kinds of line.
+const TILE_X = 8 + 24 + 8 + 8
+const TILE_Y = 10
+const NAME = { size: 12, weight: 500, line: 16, lines: 3 }
+const UNDER = { size: 11, weight: 400, line: 14, lines: 2 }
+/** The widest a name's text grows to keep to its lines. */
+const NAME_MAX_W = 112
+
+const nameLines = (name: string, width: number, scale: number) =>
+  wrappedLines(name, NAME.size * scale, NAME.weight, width)
+
+const NO_PINS: Readonly<Record<string, StepPick>> = {}
+
+/** Another computer a step runs on, by the name to show, with its project when one is set. */
+interface StepTarget {
+  host: string
+  project: string | null
 }
 
-const COMPACT_PARALLEL_METRICS: FlowMetrics = {
-  ...STANDARD_METRICS,
-  nodeW: 196,
-  nodeH: 56,
-  colGap: 12,
-  rowGap: 24,
-  labelRoom: 92,
+/**
+ * The other computer each step runs on, as the host picks it when the task starts: none in a
+ * single-computer workflow, whose one computer the card shows; else a pin's, then the step's own.
+ */
+function stepTargets(
+  workflow: Workflow,
+  placement: WorkflowPlacement | undefined,
+  pins: Readonly<Record<string, StepPick>>,
+  hosts: ReadonlyArray<{ id: string; name: string }>,
+): (StepTarget | null)[] {
+  if ((placement ?? workflow.placement)?.mode === 'single') return workflow.steps.map(() => null)
+  return workflow.steps.map((step) => {
+    const pin = pins[step.id]
+    const host = workflowHostName(pin?.host !== undefined ? pin.host : step.host, hosts)
+    const project = pin?.project !== undefined ? pin.project : step.project
+    return host ? { host, project: project ?? null } : null
+  })
 }
 
-const MIN_FIT = 0.72
+/** The narrowest text width, up to the cap, at which a name takes at most `lines` lines. */
+function widthFor(name: string, lines: number, scale: number): number {
+  let low = 0
+  let high = NAME_MAX_W * scale
+  if (nameLines(name, high, scale) > lines) return high
+  while (high - low > 2) {
+    const mid = Math.floor((low + high) / 2)
+    if (nameLines(name, mid, scale) > lines) low = mid
+    else high = mid
+  }
+  return high
+}
 
 export interface WorkflowChartProps {
   workflow: Workflow
@@ -77,6 +109,10 @@ export interface WorkflowChartProps {
   hostId: string | null
   /** The tools the workflow names, for their titles. */
   tools?: readonly SuggestedTool[]
+  /** Where the task is to run, as the card has it set; the workflow's own placement otherwise. */
+  placement?: WorkflowPlacement
+  /** Picks the card made for steps, whose computers take the place of the steps' own. */
+  pins?: Readonly<Record<string, StepPick>>
   className?: string
   chartRef?: Ref<HTMLDivElement>
 }
@@ -87,10 +123,18 @@ export const WorkflowChart = memo(function WorkflowChart({
   agentName = '',
   hostId,
   tools = [],
+  placement,
+  pins = NO_PINS,
   className,
   chartRef,
 }: WorkflowChartProps) {
   const { t } = useTranslation(['session', 'tasks'])
+  const scale = useUiScale()
+  const hosts = useOtherHosts()
+  const targets = useMemo(
+    () => stepTargets(workflow, placement, pins, hosts),
+    [workflow, placement, pins, hosts],
+  )
   const box = useRef<HTMLDivElement>(null)
   const [room, setRoom] = useState(0)
   useLayoutEffect(() => {
@@ -99,6 +143,7 @@ export const WorkflowChart = memo(function WorkflowChart({
     let raf = 0
     const read = () => setRoom((prev) => (prev === el.clientWidth ? prev : el.clientWidth))
     read()
+    // 使用 rAF 合并防抖，避免容器缩放时重复触发二分排版测量。
     const observer = new ResizeObserver(() => {
       if (raf) cancelAnimationFrame(raf)
       raf = requestAnimationFrame(read)
@@ -109,8 +154,7 @@ export const WorkflowChart = memo(function WorkflowChart({
       observer.disconnect()
     }
   }, [])
-
-  // Review steps show their mode badge on the tile itself rather than a noisy self-loop arrow.
+  // A step the user sees says so on its tile, so its send-back is not drawn as a loop.
   const drawn = useMemo(
     () => ({
       ...workflow,
@@ -118,197 +162,113 @@ export const WorkflowChart = memo(function WorkflowChart({
     }),
     [workflow],
   )
-
-  const { layout, metrics } = useMemo(() => {
-    const probe = layoutFlow(drawn, STANDARD_METRICS)
-    const rowCounts = new Map<number, number>()
-    for (const node of probe.nodes) rowCounts.set(node.row, (rowCounts.get(node.row) ?? 0) + 1)
-    const maxParallel = Math.max(1, ...rowCounts.values())
-    if (maxParallel >= 2 && room > 0 && probe.width > room - 16) {
-      return {
-        layout: layoutFlow(drawn, COMPACT_PARALLEL_METRICS),
-        metrics: COMPACT_PARALLEL_METRICS,
-      }
-    }
-    return { layout: probe, metrics: STANDARD_METRICS }
-  }, [drawn, room])
-
-  const fit = room > 0 ? Math.min(1, Math.max(MIN_FIT, (room - 16) / layout.width)) : 1
-
-  const labelOf = (edge: FlowEdge): string | null =>
+  const metrics = useMemo(() => {
+    if (room === 0) return METRICS
+    const base = sideways(layoutFlow(drawn, METRICS)).width * 0.85 > room ? NARROW : METRICS
+    // Wide enough for every name on two lines when the chart then fits, else on three, so a long
+    // chart scrolls as little as it can; as tall as the wordiest tile then needs. No name ends in
+    // an ellipsis.
+    const names = workflow.steps.map((step) => localStepName(workflow, step.id))
+    // A line under a name that fits the widest tile keeps to one line, so a short phrase such as
+    // "换一个智能体" is never broken.
+    const oneLine = Math.max(
+      0,
+      ...workflow.steps
+        .map((step, index) => stepLine(tools, step, index, t, targets[index] ?? null)?.text ?? '')
+        .map((text) => Math.ceil(textWidth(text, UNDER.size * scale, UNDER.weight)) + 1)
+        .filter((width) => width <= NAME_MAX_W * scale),
+    )
+    const least = Math.max(base.nodeH - TILE_X, oneLine)
+    const two = Math.max(least, ...names.map((name) => widthFor(name, 2, scale)))
+    const fits = sideways(layoutFlow(drawn, { ...base, nodeH: TILE_X + two })).width * MIN_FIT
+    const width =
+      fits <= room - 20 ? two : Math.max(least, ...names.map((name) => widthFor(name, 3, scale)))
+    const tallest = Math.max(
+      ...workflow.steps.map((step, index) => {
+        const name = Math.min(NAME.lines, nameLines(names[index]!, width, scale))
+        const under = stepLine(tools, step, index, t, targets[index] ?? null)
+        const lines = under
+          ? Math.min(UNDER.lines, wrappedLines(under.text, UNDER.size * scale, UNDER.weight, width))
+          : 0
+        return TILE_Y + (name * NAME.line + lines * UNDER.line) * scale
+      }),
+    )
+    return { ...base, nodeH: TILE_X + width, nodeW: Math.max(base.nodeW, tallest) }
+  }, [drawn, workflow, tools, targets, room, scale, t])
+  // Only the lanes are named, where there is room; a forward arrow's gap is too short.
+  const label = (edge: FlowEdge): string | null =>
     (edge.back || (edge.to === 'end:dropped' && edge.points.length > 4)) && edge.outcomes.length > 0
       ? edge.outcomes.map((o) => outcomeTitle(workflow, edge.from, o)).join(t('tasks:or'))
       : null
-
-  const stepIndexById = useMemo(
-    () => new Map(workflow.steps.map((s, i) => [s.id, i])),
-    [workflow.steps],
-  )
-
-  // The chart scales to the width inside the scroller, so the scrollbar keeps its room even while
-  // hidden: coming and going, it would resize the chart back and forth.
   return (
     <div
       ref={box}
       className={cn(
-        'flex max-h-[380px] min-w-0 justify-center overflow-auto scrollbar-gutter-stable rounded-xl bg-(--bg-code-block) bg-[radial-gradient(var(--thread-line-strong)_0.8px,transparent_1px)] bg-size-[14px_14px] px-2 py-2',
+        'flex min-w-0 scroll-fade-x overflow-x-auto rounded-xl bg-(--bg-code-block) bg-[radial-gradient(var(--thread-line-strong)_0.8px,transparent_1px)] bg-size-[14px_14px] px-2 py-1',
         className,
       )}
     >
       {room > 0 && (
-        <div
-          ref={chartRef}
-          className="relative shrink-0"
-          style={{ width: layout.width * fit, height: layout.height * fit }}
-        >
-          <div
-            className="relative origin-top-left"
-            style={{
-              width: layout.width,
-              height: layout.height,
-              transform: fit === 1 ? undefined : `scale(${fit})`,
-            }}
-          >
-            <svg
-              aria-hidden
-              width={layout.width}
-              height={layout.height}
-              className="pointer-events-none absolute inset-0"
-            >
-              {layout.edges.map((edge) => {
-                const { points, dot } = edge.join
-                  ? intoJoin(edge.points)
-                  : { points: edge.points, dot: null }
-                const dashed = edge.back || edge.to === 'end:dropped'
-                return (
-                  <g key={edge.id} className={edge.back ? 'text-warning' : 'text-(--thread-faint)'}>
-                    <path
-                      d={pathOf(points, 8)}
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth={1.35}
-                      strokeOpacity={edge.back ? 0.72 : 0.65}
-                      strokeDasharray={dashed ? '4 3.5' : undefined}
-                    />
-                    {!edge.join && (
-                      <path
-                        d={headOf(points)}
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth={1.35}
-                        strokeOpacity={edge.back ? 0.85 : 0.8}
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    )}
-                    {dot && <circle cx={dot[0]} cy={dot[1]} r={3} fill="currentColor" />}
-                  </g>
-                )
-              })}
-            </svg>
-
-            {layout.edges.map((edge) => {
-              const text = labelOf(edge)
-              if (!text) return null
-              const [lx, ly] = laneMiddle(edge.points)
-              return (
-                <span
-                  key={`lbl:${edge.id}`}
-                  className={cn(
-                    'pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded bg-(--bg-code-block) px-1 py-0.5 text-[calc(10px*var(--ui-scale))] leading-none whitespace-nowrap',
-                    edge.back ? 'text-warning' : 'text-(--thread-muted)',
-                  )}
-                  style={{ left: lx, top: ly }}
-                >
-                  {text}
-                </span>
-              )
-            })}
-
-            {layout.nodes.map((node) => {
-              const index = stepIndexById.get(node.id) ?? 0
-              const step = workflow.steps[index]!
-              return (
-                <div
-                  key={node.id}
-                  className="absolute"
-                  style={{
-                    left: node.x,
-                    top: node.y,
-                    width: metrics.nodeW,
-                    height: node.length,
-                  }}
-                >
-                  <StepTile
-                    workflow={workflow}
-                    tools={tools}
-                    step={step}
-                    index={index}
-                    agentId={agentId}
-                    agentName={agentName}
-                    hostId={hostId}
-                  />
-                </div>
-              )
-            })}
-
-            {layout.ends.map((end) => (
-              <div
-                key={`end:${end.end}`}
-                className="absolute"
-                style={{
-                  left: end.x - metrics.endSize / 2,
-                  top: end.y - metrics.endSize / 2,
-                  width: metrics.endSize,
-                  height: metrics.endSize,
-                }}
-              >
-                <span className="relative grid size-full place-items-center rounded-full bg-card text-(--thread-faint) shadow-(--thread-card-shadow)">
-                  {end.end === 'done' ? (
-                    <Glyph icon={Tick02Icon} size={11} className="text-(--thread-done)" />
-                  ) : (
-                    <span className="size-1.5 rounded-[2px] bg-current" />
-                  )}
-                  {end.end === 'done' && (
-                    <span className="absolute top-[calc(100%+3px)] text-[calc(10px*var(--ui-scale))] whitespace-nowrap text-(--thread-muted)">
-                      {t('tasks:flow.end.done')}
-                    </span>
-                  )}
-                </span>
-              </div>
-            ))}
-          </div>
+        <div ref={chartRef} className="mx-auto shrink-0">
+          <SidewaysFlow
+            workflow={drawn}
+            metrics={metrics}
+            scale={(width) => Math.max(MIN_FIT, (room - 20) / width)}
+            labelOf={label}
+            labelClassName="bg-(--bg-code-block)"
+            step={(_, index) => (
+              <StepTile
+                workflow={workflow}
+                tools={tools}
+                step={workflow.steps[index]!}
+                index={index}
+                target={targets[index] ?? null}
+                agentId={agentId}
+                agentName={agentName}
+                hostId={hostId}
+              />
+            )}
+            end={(end) => (
+              <span className="relative grid size-full place-items-center rounded-full bg-card text-(--thread-faint) shadow-(--thread-card-shadow)">
+                {end === 'done' ? (
+                  <Glyph icon={Tick02Icon} size={11} className="text-(--thread-done)" />
+                ) : (
+                  <span className="size-1.5 rounded-[2px] bg-current" />
+                )}
+                {end === 'done' && (
+                  <span className="absolute top-[calc(100%+3px)] text-[calc(10px*var(--ui-scale))] whitespace-nowrap text-(--thread-muted)">
+                    {t('tasks:flow.end.done')}
+                  </span>
+                )}
+              </span>
+            )}
+          />
         </div>
       )}
     </div>
   )
 })
 
-function modeBadgeTone(mode: StepMode): string {
-  switch (mode) {
-    case 'input':
-      return 'bg-warning-tint text-warning'
-    case 'collab':
-      return 'bg-[color-mix(in_srgb,var(--control-on)_12%,transparent)] text-(--control-on)'
-    case 'review':
-      return 'bg-[color-mix(in_srgb,var(--agent-violet)_12%,transparent)] text-(--agent-violet)'
-    default:
-      return 'bg-subtle text-tertiary'
-  }
-}
-
-/** Concise secondary line under a step's name: remote host, independent review, or tools. */
+/** The line under a step's name: what the user does there, a second agent, or its tools. */
 function stepLine(
   tools: readonly SuggestedTool[],
   step: WorkflowStep,
+  index: number,
   t: TFunction<['session', 'tasks']>,
-): string | null {
-  if (step.reviewOf.length > 0) return t('workflow.card.node.other')
-  if (step.host && !isLocalHostAlias(step.host)) {
-    return t('tasks:flow.onHost', { host: step.host })
+  target: StepTarget | null,
+): { text: string; you: boolean } | null {
+  if (step.by === 'you') return { text: t('workflow.card.node.yours'), you: true }
+  if (step.youReview) {
+    return {
+      text: t(index === 0 ? 'workflow.card.node.firstSee' : 'workflow.card.node.see'),
+      you: true,
+    }
   }
+  if (step.reviewOf.length > 0) return { text: t('workflow.card.node.other'), you: false }
+  if (target) return { text: t('tasks:flow.onHost', { host: target.host }), you: false }
   const titles = toolTitles(tools, step)
-  if (titles.length > 0) return t('workflow.card.node.uses', { tools: listOf(titles) })
+  if (titles.length > 0)
+    return { text: t('workflow.card.node.uses', { tools: listOf(titles) }), you: false }
   return null
 }
 
@@ -327,6 +287,7 @@ function StepTile({
   tools,
   step,
   index,
+  target,
   agentId,
   agentName,
   hostId,
@@ -335,23 +296,21 @@ function StepTile({
   tools: readonly SuggestedTool[]
   step: WorkflowStep
   index: number
+  target: StepTarget | null
   agentId: AgentId | null
   agentName: string
   hostId: string | null
 }) {
   const { t } = useTranslation(['session', 'tasks'])
   const name = localStepName(workflow, step.id)
-  const mode = stepModeOf(step)
-  const line = stepLine(tools, step, t)
+  const line = stepLine(tools, step, index, t, target)
   const titles = toolTitles(tools, step)
-  const stepNum = String(index + 1).padStart(2, '0')
   const who =
-    mode === 'input'
+    step.by === 'you'
       ? t('workflow.card.tip.yours')
       : index === 0 && agentId
         ? t('workflow.card.tip.first', { agent: agentName })
         : t('workflow.card.tip.picks', { who: whoPicksText({ workflow, pins: {} }, step.id) })
-
   return (
     <HoverCard>
       <HoverCardTrigger
@@ -360,63 +319,40 @@ function StepTile({
         render={
           <span
             tabIndex={0}
-            className={cn(
-              'flex size-full min-w-0 cursor-default items-center gap-2 rounded-[10px] bg-card px-2.5 shadow-(--thread-card-shadow) outline-none focus-visible:ring-[1.5px] focus-visible:ring-(--focus)',
-              mode === 'input' && 'border border-dashed border-(--border-strong)',
-            )}
+            className="flex size-full min-w-0 cursor-default items-center gap-2 rounded-[9px] bg-card px-2 shadow-(--thread-card-shadow) outline-none focus-visible:ring-[1.5px] focus-visible:ring-(--focus)"
           />
         }
       >
-        <WhoMark step={step} mode={mode} index={index} agentId={agentId} hostId={hostId} />
+        <WhoMark step={step} index={index} agentId={agentId} hostId={hostId} />
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="flex min-w-0 items-center gap-1.5">
-            <span className="shrink-0 font-mono text-[calc(10.5px*var(--ui-scale))] font-medium text-tertiary tabular-nums">
-              {stepNum}
-            </span>
-            <span className="truncate text-small leading-4 font-medium text-(--thread-ink)">
-              <Phrase text={name} />
-            </span>
+          <span className="line-clamp-3 text-small leading-4 font-medium break-keep break-words text-(--thread-ink)">
+            <Phrase text={name} />
           </span>
           {line && (
-            <span className="truncate text-[calc(11px*var(--ui-scale))] leading-3.5 text-(--thread-muted)">
-              <Phrase text={line} />
-            </span>
-          )}
-        </span>
-        <span
-          className={cn(
-            'shrink-0 rounded-full px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] leading-none font-medium',
-            modeBadgeTone(mode),
-          )}
-        >
-          {t(`newSession.workflow.mode.${mode}`)}
-        </span>
-      </HoverCardTrigger>
-      <HoverCardContent side="right" align="start" sideOffset={8} className="w-72 p-3">
-        <div className="flex flex-col gap-1.5 text-meta leading-relaxed">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-ui font-medium text-primary">
-              {stepNum} {name}
-            </span>
             <span
               className={cn(
-                'shrink-0 rounded-full px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium',
-                modeBadgeTone(mode),
+                'line-clamp-2 text-[calc(11px*var(--ui-scale))] leading-3.5 break-keep break-words',
+                line.you ? 'text-warning' : 'text-(--thread-muted)',
               )}
             >
-              {t(`newSession.workflow.mode.${mode}`)}
+              <Phrase text={line.text} />
             </span>
-          </div>
+          )}
+        </span>
+      </HoverCardTrigger>
+      <HoverCardContent side="bottom" align="start" sideOffset={6} className="w-72 p-3">
+        <div className="flex flex-col gap-1.5 text-meta leading-relaxed">
+          <span className="text-ui font-medium text-primary">{name}</span>
           {step.prompt && (
             <span className="line-clamp-5 whitespace-pre-line text-secondary">{step.prompt}</span>
           )}
-          {mode === 'review' && (
+          {step.youReview && step.by === 'agent' && (
             <span className="text-secondary">{t('workflow.card.tip.see')}</span>
           )}
-          {step.host && !isLocalHostAlias(step.host) && (
+          {target && (
             <span className="text-secondary">
-              {t('tasks:flow.onHost', { host: step.host })}
-              {step.project ? ` · ${step.project}` : ''}
+              {t('tasks:flow.onHost', { host: target.host })}
+              {target.project ? ` · ${target.project}` : ''}
             </span>
           )}
           {titles.length > 0 && (
@@ -431,15 +367,14 @@ function StepTile({
   )
 }
 
-/** Who does a step: mode-aware icon, pinned/first agent mark, or Auto spark. */
+/** Who does a step: the user, the first step's agent, or the spark of a pick to come. */
 function WhoMark({
-  mode,
+  step,
   index,
   agentId,
   hostId,
 }: {
   step: WorkflowStep
-  mode: StepMode
   index: number
   agentId: AgentId | null
   hostId: string | null
@@ -448,21 +383,11 @@ function WhoMark({
     <span
       className={cn(
         'grid size-6 shrink-0 place-items-center rounded-[7px]',
-        mode === 'input'
-          ? 'bg-warning-tint text-warning'
-          : mode === 'collab'
-            ? 'bg-[color-mix(in_srgb,var(--control-on)_12%,transparent)] text-(--control-on)'
-            : mode === 'review'
-              ? 'bg-[color-mix(in_srgb,var(--agent-violet)_12%,transparent)] text-(--agent-violet)'
-              : 'bg-(--thread-chip)',
+        step.by === 'you' ? 'bg-warning-tint text-warning' : 'bg-(--thread-chip)',
       )}
     >
-      {mode === 'input' ? (
+      {step.by === 'you' ? (
         <Glyph icon={UserIcon} size={12} />
-      ) : mode === 'collab' ? (
-        <Glyph icon={BubbleChatIcon} size={12} />
-      ) : mode === 'review' ? (
-        <Glyph icon={CheckmarkCircle02Icon} size={12} />
       ) : index === 0 && agentId ? (
         <AgentMark agent={agentId} size={12} hostId={hostId} />
       ) : (

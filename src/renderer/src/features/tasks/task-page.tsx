@@ -44,6 +44,7 @@ import {
   taskStepDraftKey,
 } from '@shared/task-workbench'
 import {
+  workflowStartIds,
   MAX_STEP_INPUT_ATTACHMENTS,
   stepPrefixOf,
   type TaskSummary,
@@ -145,7 +146,7 @@ function defaultStepOf(view: TaskView): string {
     view.steps.find((s) => s.state === 'running' || s.state === 'needs_you' || s.state === 'error')
       ?.id ??
     [...view.steps].reverse().find((s) => s.state === 'done')?.id ??
-    view.workflow.steps[0]?.id ??
+    workflowStartIds(view.workflow)[0] ??
     ''
   return active
 }

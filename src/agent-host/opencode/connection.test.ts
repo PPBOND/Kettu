@@ -2,6 +2,8 @@
 // the user, and what a dropped event stream leaves to catch up on. The server here is scripted,
 // and sends the events OpenCode 2.3.2 sent for the same work.
 
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Platform } from '@shared/platform'
 import {
@@ -1533,6 +1535,8 @@ describe('steering', () => {
 })
 
 describe('what a prompt carries', () => {
+  const file = (name: string) => path.resolve('/work/app', name)
+  const uri = (name: string) => pathToFileURL(file(name)).href
   const size = async (file: string): Promise<number | null> =>
     file.endsWith('huge.bin') ? 50_000_000 : file.endsWith('gone.txt') ? null : 10
 
@@ -1543,9 +1547,9 @@ describe('what a prompt carries', () => {
         { type: 'image', mimeType: 'image/png', data: 'AAAA' },
         {
           type: 'resource',
-          resource: { uri: 'file:///work/app/paste.txt', mimeType: 'text/plain', text: 'hi' },
+          resource: { uri: uri('paste.txt'), mimeType: 'text/plain', text: 'hi' },
         },
-        { type: 'resource_link', uri: 'file:///work/app/src', name: 'src' },
+        { type: 'resource_link', uri: uri('src'), name: 'src' },
       ],
       size,
     )
@@ -1554,7 +1558,7 @@ describe('what a prompt carries', () => {
       files: [
         { uri: 'data:image/png;base64,AAAA', name: 'image.png', source: { type: 'inline' } },
         { uri: 'data:text/plain;base64,aGk=', name: 'paste.txt', source: { type: 'inline' } },
-        { uri: 'file:///work/app/src', name: 'src' },
+        { uri: uri('src'), name: 'src' },
       ],
     })
   })
@@ -1564,13 +1568,13 @@ describe('what a prompt carries', () => {
       [
         { type: 'text', text: 'See' },
         { type: 'resource_link', uri: 'https://example.com/page', name: 'page' },
-        { type: 'resource_link', uri: 'file:///work/app/huge.bin', name: 'huge.bin' },
-        { type: 'resource_link', uri: 'file:///work/app/gone.txt', name: 'gone.txt' },
+        { type: 'resource_link', uri: uri('huge.bin'), name: 'huge.bin' },
+        { type: 'resource_link', uri: uri('gone.txt'), name: 'gone.txt' },
       ],
       size,
     )
     expect(input).toEqual({
-      text: 'See\n\n@https://example.com/page\n@/work/app/huge.bin\n@/work/app/gone.txt',
+      text: `See\n\n@https://example.com/page\n@${file('huge.bin')}\n@${file('gone.txt')}`,
       files: [],
     })
   })

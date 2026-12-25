@@ -94,7 +94,12 @@ export function WorkflowStepInspector({
   const localHostLabel = useLocalHostLabel(t('tasks:pin.thisComputer'))
   const currentPin = draftPin ?? workflowPin
 
-  const initialHostSpec = currentPin?.host ?? step.host ?? null
+  const initialHostSpec =
+    draftPin?.host !== undefined
+      ? draftPin.host
+      : workflowPin?.host !== undefined
+        ? workflowPin.host
+        : (step.host ?? null)
   const matchedInitialHost =
     initialHostSpec && !isLocalHostAlias(initialHostSpec)
       ? (otherHosts.find(
@@ -137,14 +142,17 @@ export function WorkflowStepInspector({
       nextHost === '' ? hostId : otherHosts.some((h) => h.id === nextHost) ? nextHost : hostId
     const entry = optionsOn(useAgentOptionsStore.getState(), resolvedHostId)[nextAgentId]
     const hostSpec =
-      nextHost !== '' ? nextHost : step.host && !isLocalHostAlias(step.host) ? 'local' : null
+      nextHost || (matchedInitialHost || workflowPin?.host || step.host ? 'local' : null)
     const permissionSpec =
       nextPermission !== '' ? nextPermission : workflowPin?.permissionMode ? null : undefined
-    setDraftStepPin(
-      draftScopeKey,
-      step.id,
-      pickFromOptions(entry, nextAgentId, nextValues, hostSpec, permissionSpec),
-    )
+    setDraftStepPin(draftScopeKey, step.id, {
+      ...pickFromOptions(entry, nextAgentId, nextValues, hostSpec, permissionSpec),
+      ...(nextHost !== matchedInitialHost
+        ? { project: null }
+        : currentPin?.project !== undefined
+          ? { project: currentPin.project }
+          : {}),
+    })
   }
 
   const switchToPin = () => {

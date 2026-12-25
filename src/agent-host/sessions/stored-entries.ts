@@ -33,6 +33,20 @@ function sanitizeEntry(entry: ThreadEntry): ThreadEntry {
   return { ...withoutBot, markdown: stripped.text }
 }
 
+/**
+ * The entries a session shows. Codex replies to `/root` once left a card of the parent in its
+ * subagent's thread, which stored threads still hold.
+ */
+export function visibleEntries(
+  record: Pick<SessionRecord, 'agentId' | 'origin' | 'parentId'>,
+  entries: ThreadEntry[],
+): ThreadEntry[] {
+  if (record.origin !== 'subagent' || !record.parentId || harnessOf(record.agentId) !== 'codex') {
+    return entries
+  }
+  return entries.filter((entry) => entry.kind !== 'subagent' || entry.sessionId !== record.parentId)
+}
+
 export function sanitizeEntries(entries: ThreadEntry[]): ThreadEntry[] {
   let out: ThreadEntry[] | null = null
   entries.forEach((entry, index) => {

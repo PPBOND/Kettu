@@ -1090,7 +1090,7 @@ export function BotTopBar({
       </BarGroup>
       <BarRoom />
       <BarGroup className="kbw-bar-actions">
-        {inChat && (
+        {inChat && !bot.guestMainOnly && (
           <>
             {own && chatSessionId && onToggleSwarm && (
               <SwarmHeaderChip

@@ -48,6 +48,7 @@ import {
 } from '../connection'
 import type { HostedContext } from '../driver'
 import { formFields, isWebUrl } from '../elicitation'
+import { providerErrorMessage } from '../errors'
 import { deleteEnv, getEnv, type Env } from '../find-command'
 import { t } from '../i18n'
 import { frontmatter } from '../marketplace/frontmatter'
@@ -1645,7 +1646,7 @@ export class ClaudeConnection implements AgentConnection {
     const previous = this.sessions.get(sessionId)
     if (previous) void this.stop(previous)
     const hidden = options.hidden
-    const bare = hidden === 'sample' || hidden === 'titles'
+    const bare = hidden === 'sample' || hidden === 'titles' || options.isolatedRemote === true
     const sources = hidden === 'titles' || hidden === 'limits' || bare ? [] : USER_SOURCES
     const settings = await this.settings(cwd, sources)
     const cliPlatform: Platform =
@@ -1737,7 +1738,7 @@ export class ClaudeConnection implements AgentConnection {
       ...this.env,
       CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1',
       // Kettu's memory stands in for Claude Code's own, which would load and write beside it.
-      ...(options.memory ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' } : {}),
+      ...(options.memory || options.isolatedRemote ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' } : {}),
       ...(providerFlagEnv ?? {}),
     }
     const flags: Record<string, unknown> = {}
@@ -2055,7 +2056,11 @@ export class ClaudeConnection implements AgentConnection {
           : {
               type: 'preset',
               preset: 'claude_code',
-              ...(prompts.length > 0 && !bare ? { append: prompts.join('\n\n') } : {}),
+              ...(options.isolatedRemote && options.role
+                ? { append: options.role }
+                : prompts.length > 0 && !bare
+                  ? { append: prompts.join('\n\n') }
+                  : {}),
             },
       // Hidden utility sessions (`sample`, `titles`) get no tools or user MCP servers at all.
       tools: bare ? [] : { type: 'preset', preset: 'claude_code' },
@@ -2066,8 +2071,8 @@ export class ClaudeConnection implements AgentConnection {
       // Kettu keeps a session in its folder: the panels, the diffs and the permission scope follow
       // that folder, and a worktree is Kettu's to make.
       ...(bare ? {} : { disallowedTools: [...WORKTREE_TOOLS] }),
-      permissionMode: mode,
-      allowDangerouslySkipPermissions: allowBypass,
+      permissionMode: options.isolatedRemote ? 'default' : mode,
+      allowDangerouslySkipPermissions: !options.isolatedRemote && allowBypass,
       canUseTool: (name, toolInput, permission) =>
         this.canUseTool(session, name, toolInput, permission),
       onElicitation: (request, { signal, requestId }) =>
@@ -2471,7 +2476,7 @@ export class ClaudeConnection implements AgentConnection {
           )
           .join('\n')
         if (turn && top) {
-          turn.notice = text || assistant.error || null
+          turn.notice = providerErrorMessage(text || assistant.error) ?? null
           turn.failure = assistant.error ?? null
           turn.lastReply = null
         }
@@ -2869,10 +2874,9 @@ export class ClaudeConnection implements AgentConnection {
     else if (result.subtype === 'error_max_turns' || result.subtype === 'error_max_budget_usd') {
       turn.stopReason = 'max_turn_requests'
     } else if (result.is_error && !isFalseErrorClaudeResult(result, turn.lastReply, turn.failure)) {
-      const text =
-        (result.subtype === 'success' ? result.result : result.errors?.join('\n')) ||
-        turn.notice ||
-        result.subtype
+      const said = result.subtype === 'success' ? result.result : result.errors?.join('\n')
+      const notice = turn.notice && !said?.includes(turn.notice) ? turn.notice : undefined
+      const text = providerErrorMessage(said, notice) ?? result.subtype
       turn.error = this.requestError(session, turn, text)
       if (turn.error.code === RESOURCE_NOT_FOUND) session.stale = true
     } else {

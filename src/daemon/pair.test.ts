@@ -1,3 +1,4 @@
+import { privateSocketPath } from '@shared/socket-port'
 // Daemon `kettu pair` 非交互 `-y`/`--yes` 确认、二维码/链接输出及参数解析单元测试。
 
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -59,7 +60,10 @@ function sampleDevice(overrides: Partial<PairingDevice> = {}): PairingDevice {
 
 async function startControl(overrides: Partial<ControlHandlers>): Promise<string> {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-pair-yes-'))
-  const socketPath = path.join(dir, 'control.sock')
+  const socketPath =
+    process.platform === 'win32'
+      ? (await privateSocketPath('control-test')).path
+      : path.join(dir, 'control.sock')
   const stub = async () => {
     throw new Error('unexpected call')
   }

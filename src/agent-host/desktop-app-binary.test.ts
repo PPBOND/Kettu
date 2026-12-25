@@ -3,10 +3,10 @@
 // real desktop GUI `.app` bundles and helpers blocked without executing them.
 
 import { execFile } from 'node:child_process'
-import { chmod, mkdir, symlink, writeFile } from 'node:fs/promises'
-import path from 'node:path'
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { posix as path } from 'node:path'
 import { promisify } from 'node:util'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { runnableProgram } from '../main/host-admin'
 import {
   isDesktopAppBinary,
@@ -15,7 +15,26 @@ import {
 } from './desktop-app-binary'
 import { CLI_FILES, CliVersions, CODEX_CLI, findInstalledCli } from './installed-cli'
 import { TextRing } from './ring'
-import { tempFolder } from './testing/temp'
+import { tempFolder as systemTempFolder } from './testing/temp'
+
+// Use real files and links, but give the macOS path parser POSIX paths even on Windows.
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...fs,
+    realpath: async (file: string) => {
+      const real = await fs.realpath(file)
+      return process.platform === 'win32' ? real.slice(2).replaceAll('\\', '/') : real
+    },
+  }
+})
+
+async function tempFolder(prefix: string): Promise<string> {
+  if (process.platform !== 'win32') return systemTempFolder(prefix)
+  const dir = await mkdtemp(path.join(process.cwd().slice(2).replaceAll('\\', '/'), prefix))
+  onTestFinished(() => rm(dir, { recursive: true, force: true, maxRetries: 5 }))
+  return dir
+}
 
 const execFileAsync = promisify(execFile)
 
@@ -228,6 +247,7 @@ describe('macOS bundled CLI vs desktop GUI app detection', () => {
     await symlink(
       path.join(dir, 'ChatGPT.app', 'Contents', 'Resources', 'codex-cli', 'CodexCLI.app'),
       bundleDirLink,
+      'dir',
     )
     const codexViaLinkedBundle = path.join(bundleDirLink, 'Contents', 'MacOS', 'codex')
 
@@ -248,6 +268,7 @@ describe('macOS bundled CLI vs desktop GUI app detection', () => {
     await symlink(
       path.join(dir, 'VendorIDE.app', 'Contents', 'Resources', 'cli', 'VendorCLI.app'),
       genericBundleLink,
+      'dir',
     )
     const genericViaLinkedBundle = path.join(genericBundleLink, 'Contents', 'MacOS', 'vendor-cli')
 

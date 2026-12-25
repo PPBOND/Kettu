@@ -1,3 +1,4 @@
+import path from 'node:path'
 // What the DeepSeek Harness mapper makes of its session events, as dsh 0.3.0-rc.2 sends them.
 
 import { describe, expect, it } from 'vitest'
@@ -164,16 +165,23 @@ describe('dsh mapper', () => {
       call('toolu_4', 'edit', { file_path: 'notes.txt', old_string: 'two', new_string: 'three' }),
       result('toolu_4', 'The file has been updated successfully.', {
         meta: {
-          path: `${CWD}/notes.txt`,
-          diffs: [{ path: `${CWD}/notes.txt`, oldText: 'one\ntwo', newText: 'one\nthree' }],
+          path: path.resolve(CWD, 'notes.txt'),
+          diffs: [
+            { path: path.resolve(CWD, 'notes.txt'), oldText: 'one\ntwo', newText: 'one\nthree' },
+          ],
         },
       }),
     ])
     expect(entries[0]).toMatchObject({
       toolKind: 'edit',
-      locations: [{ path: `${CWD}/notes.txt` }],
+      locations: [{ path: path.resolve(CWD, 'notes.txt') }],
       content: [
-        { type: 'diff', path: `${CWD}/notes.txt`, oldText: 'one\ntwo', newText: 'one\nthree' },
+        {
+          type: 'diff',
+          path: path.resolve(CWD, 'notes.txt'),
+          oldText: 'one\ntwo',
+          newText: 'one\nthree',
+        },
       ],
     })
   })
@@ -182,12 +190,19 @@ describe('dsh mapper', () => {
     const { entries } = run([
       call('toolu_3', 'write', { file_path: 'notes.txt', content: 'one\ntwo\n' }),
       result('toolu_3', 'Created file', {
-        meta: { operation: 'create', path: `${CWD}/notes.txt`, diffs: [] },
+        meta: { operation: 'create', path: path.resolve(CWD, 'notes.txt'), diffs: [] },
       }),
     ])
     expect(entries[0]).toMatchObject({
       status: 'completed',
-      content: [{ type: 'diff', path: `${CWD}/notes.txt`, oldText: null, newText: 'one\ntwo\n' }],
+      content: [
+        {
+          type: 'diff',
+          path: path.resolve(CWD, 'notes.txt'),
+          oldText: null,
+          newText: 'one\ntwo\n',
+        },
+      ],
     })
   })
 
@@ -195,7 +210,7 @@ describe('dsh mapper', () => {
     const { entries } = run([
       call('toolu_3', 'write', { file_path: 'notes.txt', content: 'one\ntwo\n' }),
       result('toolu_3', 'Updated file', {
-        meta: { operation: 'update', path: `${CWD}/notes.txt`, diffs: [] },
+        meta: { operation: 'update', path: path.resolve(CWD, 'notes.txt'), diffs: [] },
       }),
     ])
     expect(entries[0]).toMatchObject({ status: 'completed', content: [] })
@@ -223,10 +238,15 @@ describe('dsh mapper', () => {
     expect(entries[0]).toMatchObject({
       toolKind: 'edit',
       title: "Edit file 'notes.txt'",
-      locations: [{ path: `${CWD}/notes.txt` }],
+      locations: [{ path: path.resolve(CWD, 'notes.txt') }],
       status: 'completed',
       content: [
-        { type: 'diff', path: `${CWD}/notes.txt`, oldText: 'one\ntwo', newText: 'one\nthree' },
+        {
+          type: 'diff',
+          path: path.resolve(CWD, 'notes.txt'),
+          oldText: 'one\ntwo',
+          newText: 'one\nthree',
+        },
       ],
     })
   })
@@ -260,14 +280,16 @@ describe('dsh mapper', () => {
     ])
     expect(entries[0]).toMatchObject({
       toolKind: 'edit',
-      locations: [{ path: `${CWD}/made.txt` }],
-      content: [{ type: 'diff', path: `${CWD}/made.txt`, oldText: null, newText: 'hello' }],
+      locations: [{ path: path.resolve(CWD, 'made.txt') }],
+      content: [
+        { type: 'diff', path: path.resolve(CWD, 'made.txt'), oldText: null, newText: 'hello' },
+      ],
     })
     expect(entries[1]).toMatchObject({
       toolKind: 'edit',
-      locations: [{ path: `${CWD}/a.txt` }, { path: `${CWD}/gone.txt` }],
+      locations: [{ path: path.resolve(CWD, 'a.txt') }, { path: path.resolve(CWD, 'gone.txt') }],
       content: [
-        { type: 'diff', path: `${CWD}/a.txt`, oldText: 'old', newText: 'new' },
+        { type: 'diff', path: path.resolve(CWD, 'a.txt'), oldText: 'old', newText: 'new' },
         { type: 'markdown', markdown: 'Patch stopped after 1 of 2 operations.' },
       ],
     })

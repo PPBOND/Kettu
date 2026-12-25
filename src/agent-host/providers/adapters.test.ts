@@ -435,7 +435,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       agentId: 'opencode',
       harnessId: 'opencode',
       env: { XDG_CONFIG_HOME: path.join(root, '.config') },
-      platform: 'darwin',
+      platform: process.platform,
       home: root,
       provider,
       binding,
@@ -618,7 +618,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       agentId: 'claude-code',
       harnessId: 'claude-code',
       env: {},
-      platform: 'darwin',
+      platform: process.platform,
       home: root,
       presets: [],
       existingProviders: [],
@@ -716,7 +716,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       agentId: 'claude-code',
       harnessId: 'claude-code',
       env: {},
-      platform: 'darwin',
+      platform: process.platform,
       home: root,
       provider: makeProvider({
         id: 'magpie',
@@ -749,7 +749,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       agentId: 'claude-code',
       harnessId: 'claude-code',
       env: {},
-      platform: 'darwin',
+      platform: process.platform,
       home: root,
       providerId: 'magpie',
       backups,
@@ -764,7 +764,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       buildOfficialClaudeIsolationEnv(
         { env: { ANTHROPIC_BASE_URL: 'https://api.anthropic.com', ANTHROPIC_API_KEY: 'sk-ant' } },
         {},
-        'darwin',
+        process.platform,
       ),
     ).toEqual({})
 
@@ -779,7 +779,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
           },
         },
         {},
-        'darwin',
+        process.platform,
       ),
     ).toEqual({
       ANTHROPIC_BASE_URL: '',
@@ -803,7 +803,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
           },
         },
         {},
-        'darwin',
+        process.platform,
       ),
     ).toEqual({})
   })
@@ -827,7 +827,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
         agentId: 'claude-code',
         harnessId: 'claude-code',
         env: {},
-        platform: 'darwin',
+        platform: process.platform,
         home: root,
       }),
     ).toEqual({ customBaseUrl: true, hasApiKeyHelper: true })
@@ -846,7 +846,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
         agentId: 'claude-code',
         harnessId: 'claude-code',
         env: {},
-        platform: 'darwin',
+        platform: process.platform,
         home: root,
       }),
     ).toEqual({ customBaseUrl: false, hasApiKeyHelper: true })
@@ -1018,7 +1018,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
         agentId: 'deepseek',
         harnessId: 'deepseek',
         env: {},
-        platform: 'darwin',
+        platform: process.platform,
         home: root,
       }),
     ).toBeNull()
@@ -1028,7 +1028,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
         agentId: 'deepseek',
         harnessId: 'deepseek',
         env: {},
-        platform: 'darwin',
+        platform: process.platform,
         home: root,
         provider: makeProvider(),
         binding: { providerId: 'deepseek', mainModel: 'deepseek-chat' },
@@ -1114,7 +1114,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       agentId: 'gemini',
       harnessId: 'gemini',
       env: {},
-      platform: 'darwin',
+      platform: process.platform,
       home: root,
     } as const
     expect(terminalConfigPath(ctx)).toBeNull()
@@ -1139,7 +1139,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
         agentId: harnessId,
         harnessId,
         env: {},
-        platform: 'darwin',
+        platform: process.platform,
         home: root,
       })
       expect(supportsTerminalProviderConfig(harnessId)).toBe(pathForHarness !== null)
@@ -1284,6 +1284,72 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
         max: { thinking: { type: 'enabled', budgetTokens: 31_999 } },
       },
     })
+  })
+
+  it('uses adaptive effort for each supported Pi Anthropic model in sessions and terminal config', async () => {
+    const adaptive = [
+      'claude/claude-opus-5-6',
+      'claude/claude-sonnet-5-6',
+      'claude/claude-opus-5-5',
+      'claude/claude-fable-5-2',
+      'claude-haiku-5-5',
+      'anthropic/claude-opus-4.8',
+      'claude-opus-4-7',
+      'claude-sonnet-4-6',
+      'anthropic.claude-opus-4-6-v1',
+    ]
+    const ids = [...adaptive, 'claude-opus-4-5', 'claude-haiku-4-5', 'deepseek-v4-pro']
+    const provider = makeProvider({
+      id: 'relay',
+      models: ids.map((id) => ({
+        id,
+        name: id,
+        contextWindow: 128000,
+        price: null,
+        enabled: true,
+        source: 'custom',
+        reasoning: true,
+        reasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+      })),
+    })
+    const common = {
+      harnessId: 'pi' as const,
+      provider,
+      binding: { providerId: provider.id, mainModel: ids[0]! },
+      protocol: 'anthropic' as const,
+      baseUrl: 'https://relay.example.com',
+    }
+    const spec = buildSessionProviderLaunch({ ...common, model: ids[0]!, apiKey: null })
+    const models = spec.piProvider!.models
+    expect(models.filter((m) => m.compat?.forceAdaptiveThinking).map((m) => m.id)).toEqual(adaptive)
+    expect(models[0]?.thinkingLevelMap).toMatchObject({ xhigh: 'xhigh', max: 'max' })
+    expect(JSON.parse(spec.env.KETTU_MODEL_PROVIDERS!)[0].models).toEqual(models)
+    for (const protocol of ['chat', 'responses'] as const) {
+      const other = buildSessionProviderLaunch({
+        ...common,
+        protocol,
+        model: ids[0]!,
+        apiKey: null,
+      })
+      expect(other.piProvider!.models.every((m) => !m.compat)).toBe(true)
+    }
+    const root = await makeTempDir()
+    const { file } = await writeTerminalProviderConfig({
+      ...common,
+      agentId: 'pi',
+      env: {},
+      platform: 'darwin',
+      home: root,
+      token: null,
+      backups: makeBackups(root),
+    })
+    expect(JSON.parse(await readFile(file, 'utf8')).providers.kettu_relay.models).toEqual(models)
+    const fallback = buildSessionProviderLaunch({
+      ...common,
+      model: 'claude-sonnet-5',
+      apiKey: null,
+    })
+    expect(fallback.piProvider!.models[0]?.compat?.forceAdaptiveThinking).toBe(true)
   })
 
   it('passes configured Pi thinkingLevelMap with max/xhigh opt-in for session launch and terminal models.json', async () => {

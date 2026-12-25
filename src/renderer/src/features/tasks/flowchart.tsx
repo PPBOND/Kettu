@@ -28,6 +28,7 @@ import {
 import '@xyflow/react/dist/base.css'
 import {
   Add01Icon,
+  ArrowDown01Icon,
   ArrowExpand01Icon,
   ComputerIcon,
   MinusSignIcon,
@@ -39,6 +40,8 @@ import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import {
+  MAX_WORKFLOW_ROUNDS,
+  type ArrowView,
   stepModeOf,
   stepPrefixOf,
   type RoundView,
@@ -50,16 +53,21 @@ import {
 } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Badge } from '@renderer/components/ui/badge'
+import { Button } from '@renderer/components/ui/button'
+import { Input } from '@renderer/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { hostNoticeRoom } from '@renderer/features/shell/host-notice'
 import { runningFor } from '@renderer/lib/format'
+import { errorMessage, host, taskHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useOtherHosts, type OtherHost } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useTasksStore } from '@renderer/stores/tasks'
 import { useChartMorph, type ChartRect } from './chart-morph'
 import {
   headOf,
@@ -87,8 +95,7 @@ import {
 } from './model'
 import { PinEditor } from './pin-editor'
 
-/** Rounds that can still go on, so a step with one cannot be pinned. */
-const LIVE = new Set(['queued', 'starting', 'working', 'picking', 'reviewing', 'person', 'stuck'])
+const DEFER_PIN = new Set(['queued', 'starting', 'working', 'picking', 'reviewing'])
 
 /**
  * Top-down vertical swimlane flowchart metrics: each step is a generous card stacked downwards,
@@ -134,7 +141,12 @@ interface StepFacts {
   state: TaskView['steps'][number]['state']
 }
 
-function factsOf(view: TaskView, stepId: string, locale?: string): StepFacts {
+function factsOf(
+  view: TaskView,
+  stepId: string,
+  hosts: readonly OtherHost[],
+  locale?: string,
+): StepFacts {
   const step = view.workflow.steps.find((s) => s.id === stepId)!
   const summary = view.steps.find((s) => s.id === stepId)!
   const round = latestRound(view, stepId)
@@ -150,8 +162,14 @@ function factsOf(view: TaskView, stepId: string, locale?: string): StepFacts {
     youReview: step.youReview,
     round,
     waiting,
-    pick: live?.by ?? waiting?.pick?.by ?? view.pins[stepId] ?? round?.by ?? null,
-    remoteHost: stepHostLabel(view, stepId),
+    pick:
+      live?.by ??
+      waiting?.pick?.by ??
+      view.pins[stepId] ??
+      round?.by ??
+      view.workflowPins?.[stepId] ??
+      null,
+    remoteHost: stepHostLabel(view, stepId, hosts),
     stepHostId: round?.hostId ?? null,
     word: stepWord(summary, view),
     state: summary.state,
@@ -280,6 +298,7 @@ function Canvas({
 }) {
   const { t } = useTranslation(['tasks', 'session'])
   const hostId = hostOfPath(view.projectPath)
+  const hosts = useOtherHosts()
   // A step the user sees says so on its node, so its send-back is not drawn as a loop.
   const drawn = useMemo(
     () => ({
@@ -291,7 +310,7 @@ function Canvas({
   const who = useAgentOptionsStore(
     useShallow((s) =>
       view.workflow.steps.map((step) => {
-        const facts = factsOf(view, step.id)
+        const facts = factsOf(view, step.id, hosts)
         const effectiveHost = facts.stepHostId ?? hostId
         return whoLine(facts, hostId, modelTextOf(s, effectiveHost, facts.pick), t)
       }),
@@ -476,6 +495,123 @@ function ZoomControls({ onFit }: { onFit: () => void }) {
   )
 }
 
+function ReturnLimit({
+  taskId,
+  arrow,
+  label,
+}: {
+  taskId: string
+  arrow: ArrowView
+  label: string
+}) {
+  const { t } = useTranslation(['tasks', 'common'])
+  const [open, setOpen] = useState(false)
+  const [value, setValue] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const input = useRef<HTMLInputElement>(null)
+  if (!arrow.edit || arrow.limit === null) return <span>{label}</span>
+  const { min, resume } = arrow.edit
+  const max = MAX_WORKFLOW_ROUNDS
+  const limit = Number(value)
+  const valid = Number.isInteger(limit) && limit >= min && limit <= max
+  const save = async () => {
+    if (!valid || busy || limit === arrow.limit) return
+    setBusy(true)
+    setError(null)
+    try {
+      const view = await host('tasks.setSendBackLimit', {
+        taskId,
+        stepId: arrow.from,
+        outcome: arrow.outcome,
+        limit,
+      })
+      useTasksStore.getState().receive(view, taskHost(taskId))
+      setOpen(false)
+    } catch (reason) {
+      setError(errorMessage(reason))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        if (busy) return
+        if (next) {
+          setValue(String(Math.max(min, arrow.limit ?? min)))
+          setError(null)
+        }
+        setOpen(next)
+      }}
+    >
+      <PopoverTrigger
+        render={
+          <button
+            type="button"
+            title={t('flow.editLimit')}
+            aria-label={`${t('flow.editLimit')} · ${label}`}
+            className="nodrag nopan pointer-events-auto shrink-0 cursor-pointer rounded-sm font-medium tabular-nums underline decoration-dotted underline-offset-2 hover:decoration-solid focus-visible:ring-2 focus-visible:ring-(--focus)"
+          />
+        }
+      >
+        {label}
+      </PopoverTrigger>
+      <PopoverContent className="nodrag nopan nowheel w-64 p-3" initialFocus={input}>
+        <form
+          className="flex flex-col gap-2"
+          onSubmit={(event) => {
+            event.preventDefault()
+            void save()
+          }}
+        >
+          <label className="flex flex-col gap-2 text-small font-medium">
+            {t('flow.editLimit')}
+            <Input
+              ref={input}
+              type="number"
+              min={min}
+              max={max}
+              step={1}
+              required
+              disabled={busy}
+              value={value}
+              onFocus={(e) => e.currentTarget.select()}
+              onChange={(e) => {
+                setValue(e.currentTarget.value)
+                setError(null)
+              }}
+            />
+          </label>
+          <span className="text-small text-secondary">
+            {t('flow.limitScope', { count: arrow.taken })}
+          </span>
+          {(!valid || error) && (
+            <span role="alert" className="text-small text-danger">
+              {error ?? t('flow.limitRange', { min, max })}
+            </span>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              disabled={busy}
+              onClick={() => setOpen(false)}
+            >
+              {t('common:actions.cancel')}
+            </Button>
+            <Button type="submit" size="xs" disabled={busy || !valid || limit === arrow.limit}>
+              {resume ? t('flow.resumeLimit') : t('flow.saveLimit')}
+            </Button>
+          </div>
+        </form>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
 const FlowArrow = memo(function FlowArrow({ data }: EdgeProps) {
   const { view, edge } = data as EdgeData
   const { t } = useTranslation('tasks')
@@ -492,18 +628,11 @@ const FlowArrow = memo(function FlowArrow({ data }: EdgeProps) {
   const lane = edge.back || (edge.to === 'end:dropped' && edge.points.length > 4)
   const arrow = arrowsOf(view, edge)[0]
   const name = edge.outcomes.map((o) => outcomeTitle(view.workflow, edge.from, o)).join(t('or'))
-  const text = !lane
-    ? null
-    : edge.back
-      ? `${name}${t('separator')}${
-          arrow && arrow.taken > 0
-            ? t('flow.taken', {
-                taken: arrow.taken,
-                limit: arrow.limit ?? view.workflow.sendBackLimit,
-              })
-            : t('flow.upTo', { limit: arrow?.limit ?? view.workflow.sendBackLimit })
-        }`
-      : name
+  const limit = arrow?.limit ?? view.workflow.sendBackLimit
+  const count =
+    arrow && arrow.taken > 0
+      ? t('flow.taken', { taken: arrow.taken, limit })
+      : t('flow.upTo', { limit })
   const [x, y] = laneMiddle(edge.points)
   return (
     <>
@@ -531,18 +660,24 @@ const FlowArrow = memo(function FlowArrow({ data }: EdgeProps) {
           className={on ? 'fill-(--focus)' : 'fill-(--thread-line-strong)'}
         />
       )}
-      {text && (
+      {lane && (
         <EdgeLabelRenderer>
           <span
             className={cn(
-              'pointer-events-none absolute max-w-60 truncate rounded-[5px] px-1.5 text-[calc(11px*var(--ui-scale))] leading-4 whitespace-nowrap',
+              'pointer-events-none absolute flex max-w-60 items-center rounded-[5px] px-1.5 text-[calc(11px*var(--ui-scale))] leading-4 whitespace-nowrap',
               on && edge.back
                 ? 'bg-warning-tint text-warning'
                 : 'bg-(--thread-card) text-(--thread-muted)',
             )}
             style={{ transform: `translate(${x}px, ${y}px) translate(-50%, -50%)` }}
           >
-            {text}
+            <span className="truncate">{name || t('flow.youSendBack')}</span>
+            {edge.back && arrow && (
+              <>
+                <span className="whitespace-pre">{t('separator')}</span>
+                <ReturnLimit taskId={view.id} arrow={arrow} label={count} />
+              </>
+            )}
           </span>
         </EdgeLabelRenderer>
       )}
@@ -581,6 +716,7 @@ const EndNode = memo(function EndNode({ data }: NodeProps) {
 
 const StepNode = memo(function StepNode({ data }: NodeProps) {
   const { view, stepId, index, who, selected, onSelect } = data as StepNodeData
+  const hosts = useOtherHosts()
   const { i18n } = useTranslation('tasks')
   return (
     <>
@@ -593,7 +729,7 @@ const StepNode = memo(function StepNode({ data }: NodeProps) {
       />
       <StepCard
         view={view}
-        facts={factsOf(view, stepId, i18n.language)}
+        facts={factsOf(view, stepId, hosts, i18n.language)}
         index={index}
         who={who}
         selected={selected}
@@ -639,16 +775,25 @@ function StepCard({
   onSelect?: (stepId: string) => void
 }) {
   const { t } = useTranslation(['tasks', 'session'])
-  const [pinning, setPinning] = useState(false)
+  const [pinning, setPinning] = useState<{ afterRoundId?: string } | null>(null)
   const hostId = facts.stepHostId ?? hostOfPath(view.projectPath)
   const models = useModelText(hostId, facts.pick)
   const sessionId = facts.round?.sessionId
   const session = useSessionsStore((s) => (sessionId ? s.byId[sessionId] : undefined))
   const canOpenSession = Boolean(session || (sessionId && facts.round?.hostId))
-  const live = view.rounds.some((r) => r.stepId === facts.id && LIVE.has(r.state))
-  const canPin =
-    !onSelect && !canOpenSession && view.status === 'running' && facts.by === 'agent' && !live
   const round = facts.round
+  const canPin = view.status === 'running' && facts.by === 'agent'
+  const held =
+    round?.state === 'working' &&
+    view.needs.some(
+      (need) => need.kind === 'blocked' && need.stepId === facts.id && need.reason.kind === 'limit',
+    )
+  const next = canPin && round?.by && view.pins[facts.id]
+  const changed =
+    next &&
+    (next.agentId !== round?.by?.agentId ||
+      (next.model !== null && next.model !== round?.by?.model))
+  const modelLabel = changed ? t('pin.nextModel', { model: next.model ?? next.agentId }) : who
   const picked =
     facts.by === 'you'
       ? t('flow.yourCall')
@@ -675,7 +820,7 @@ function StepCard({
   const action = canOpenSession
     ? t('asking.open')
     : canPin
-      ? view.pins[facts.id]
+      ? view.pins[facts.id] || view.workflowPins?.[facts.id]
         ? t('pin.change')
         : t('pin.open')
       : null
@@ -700,11 +845,29 @@ function StepCard({
       'shadow-[0_0_0_1px_var(--control-on),0_0_0_4px_var(--control-on-tint)]',
     facts.state === 'waiting' &&
       'bg-transparent shadow-none outline-1 -outline-offset-1 outline-(--thread-line-strong) outline-dashed',
-    (selected || pinning) &&
+    (selected || pinning !== null) &&
       'shadow-[0_0_0_1.5px_var(--control-on),0_0_0_4.5px_var(--control-on-tint)]',
   )
-  const body = (
-    <>
+  return (
+    <div title={title} className={className}>
+      {(onSelect || canOpenSession) && (
+        <button
+          type="button"
+          className="absolute inset-0 cursor-pointer rounded-[inherit] focus-visible:ring-2 focus-visible:ring-(--focus)"
+          aria-label={title}
+          onClick={(event) => {
+            event.stopPropagation()
+            if (onSelect) onSelect(facts.id)
+            else if (sessionId)
+              openStepSession(sessionId, view.projectPath, round?.hostId, round?.projectPath)
+          }}
+          onDoubleClick={(event) => {
+            event.stopPropagation()
+            if (onSelect && canOpenSession && sessionId)
+              openStepSession(sessionId, view.projectPath, round?.hostId, round?.projectPath)
+          }}
+        />
+      )}
       <span className="flex h-6 min-w-0 items-center gap-2">
         <WhoMark facts={facts} hostId={hostId} />
         <span
@@ -740,14 +903,60 @@ function StepCard({
           </span>
         )}
       </span>
-      <span
-        className={cn(
-          'truncate pl-8 text-[calc(12px*var(--ui-scale))] leading-4',
-          facts.by === 'you' ? 'text-warning' : 'text-(--thread-muted)',
-        )}
-      >
-        {round?.generatedTitle?.trim() || who}
-      </span>
+      {canPin ? (
+        <Popover
+          open={pinning !== null}
+          onOpenChange={(open) => {
+            setPinning(
+              open
+                ? {
+                    afterRoundId:
+                      round && DEFER_PIN.has(round.state) && !held ? round.id : undefined,
+                  }
+                : null,
+            )
+          }}
+        >
+          <PopoverTrigger
+            render={
+              <button
+                type="button"
+                title={`${t('pin.chooseModel')} · ${who}`}
+                aria-label={`${t('pin.chooseModel')} · ${facts.name} · ${modelLabel}`}
+                className="nodrag nopan relative ml-8 flex min-w-0 cursor-pointer items-center gap-1 self-start rounded text-[calc(12px*var(--ui-scale))] leading-4 text-(--thread-muted) hover:text-link focus-visible:ring-2 focus-visible:ring-(--focus)"
+                onClick={(event) => event.stopPropagation()}
+                onDoubleClick={(event) => event.stopPropagation()}
+              />
+            }
+          >
+            <span className="truncate">{modelLabel}</span>
+            <Glyph icon={ArrowDown01Icon} size={12} className="shrink-0" />
+          </PopoverTrigger>
+          <PopoverContent
+            align="start"
+            className="nodrag nopan nowheel w-auto max-w-[min(32rem*var(--ui-scale),90vw)]"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <span className="text-small font-medium text-(--thread-ink)">{facts.name}</span>
+            <PinEditor
+              view={view}
+              stepId={facts.id}
+              initialPick={facts.pick}
+              afterRoundId={pinning?.afterRoundId}
+              onDone={() => setPinning(null)}
+            />
+          </PopoverContent>
+        </Popover>
+      ) : (
+        <span
+          className={cn(
+            'truncate pl-8 text-[calc(12px*var(--ui-scale))] leading-4',
+            facts.by === 'you' ? 'text-warning' : 'text-(--thread-muted)',
+          )}
+        >
+          {round?.generatedTitle?.trim() || who}
+        </span>
+      )}
       <span className="mt-0.5 flex h-5 min-w-0 items-center gap-1.5 pl-8">
         <StateChip facts={facts} />
         {(see || again) && (
@@ -758,59 +967,6 @@ function StepCard({
           </span>
         )}
       </span>
-    </>
-  )
-  if (onSelect) {
-    return (
-      <button
-        type="button"
-        title={title}
-        onClick={(event) => {
-          event.stopPropagation()
-          onSelect(facts.id)
-        }}
-        onDoubleClick={(event) => {
-          event.stopPropagation()
-          if (canOpenSession && sessionId) {
-            openStepSession(sessionId, view.projectPath, round?.hostId, round?.projectPath)
-          }
-        }}
-        className={className}
-      >
-        {body}
-      </button>
-    )
-  }
-  if (canOpenSession && sessionId) {
-    return (
-      <button
-        type="button"
-        title={title}
-        onClick={() =>
-          openStepSession(sessionId, view.projectPath, round?.hostId, round?.projectPath)
-        }
-        className={className}
-      >
-        {body}
-      </button>
-    )
-  }
-  if (canPin) {
-    return (
-      <Popover open={pinning} onOpenChange={setPinning}>
-        <PopoverTrigger render={<button type="button" title={title} className={className} />}>
-          {body}
-        </PopoverTrigger>
-        <PopoverContent align="start" className="w-auto max-w-[min(32rem*var(--ui-scale),90vw)]">
-          <span className="px-0.5 text-small font-medium text-(--thread-ink)">{facts.name}</span>
-          <PinEditor view={view} stepId={facts.id} onDone={() => setPinning(false)} />
-        </PopoverContent>
-      </Popover>
-    )
-  }
-  return (
-    <div title={title} className={className}>
-      {body}
     </div>
   )
 }

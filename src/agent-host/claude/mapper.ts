@@ -32,6 +32,7 @@ import {
   replayedAttachment,
   upgradeContext,
 } from '../replayed-content'
+import { providerErrorMessage } from '../errors'
 import {
   addEntry,
   commandDescription,
@@ -1425,12 +1426,10 @@ export class ClaudeMapper {
           message.max_retries > 0
             ? message.max_retries
             : undefined
-        const rawError =
-          typeof message.error === 'string'
-            ? message.error
-            : typeof message.error_status === 'number'
-              ? `HTTP ${message.error_status}`
-              : undefined
+        const http =
+          typeof message.error_status === 'number' ? 'HTTP ' + message.error_status : undefined
+        const reason = providerErrorMessage(message.message, message.error)
+        const rawError = reason ?? http
         const error = rawError ? sanitizeModelRetryError(rawError) || undefined : undefined
         const retryDelayMs =
           typeof message.retry_delay_ms === 'number' &&
@@ -1441,19 +1440,40 @@ export class ClaudeMapper {
         return [
           {
             sessionId: parent,
-            map: () => ({
-              patches: [],
-              effects: [
-                {
-                  kind: 'modelRetry',
-                  ...(attempt !== undefined ? { attempt } : {}),
-                  ...(maxAttempts !== undefined ? { maxAttempts } : {}),
-                  ...(error !== undefined ? { error } : {}),
-                  ...(retryDelayMs !== undefined ? { nextRetryAt: now + retryDelayMs } : {}),
-                  observedAt: now,
-                },
-              ],
-            }),
+            map: (ctx) => {
+              const out = output()
+              if (error) {
+                const retry =
+                  attempt && maxAttempts && retryDelayMs
+                    ? t('agent.retryAttemptIn', {
+                        attempt,
+                        total: maxAttempts,
+                        delay: retryDelayMs,
+                      })
+                    : undefined
+                const description = providerErrorMessage(reason ? http : undefined, retry)
+                addEntry(ctx, out, {
+                  kind: 'notice',
+                  id: ctx.nextId(),
+                  severity: 'warning',
+                  title: error,
+                  ...(description ? { description } : {}),
+                })
+              }
+              return {
+                patches: out.patches,
+                effects: [
+                  {
+                    kind: 'modelRetry',
+                    ...(attempt !== undefined ? { attempt } : {}),
+                    ...(maxAttempts !== undefined ? { maxAttempts } : {}),
+                    ...(error !== undefined ? { error } : {}),
+                    ...(retryDelayMs !== undefined ? { nextRetryAt: now + retryDelayMs } : {}),
+                    observedAt: now,
+                  },
+                ],
+              }
+            },
           },
         ]
       }

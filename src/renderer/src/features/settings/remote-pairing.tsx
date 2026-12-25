@@ -16,7 +16,7 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { DEVICE_NAME_CHARS } from '@shared/remote/device'
+import { DEVICE_NAME_CHARS, type DeviceProjectAccess } from '@shared/remote/device'
 import type { PairingEnd, PairingState } from '@shared/remote/pairing'
 import { ShortCodeRequest, type ShortCodeState } from '@shared/remote/short-pairing'
 import { DialogSub } from '@renderer/components/ui/dialog-parts'
@@ -26,7 +26,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { countdown } from '@renderer/lib/format'
 import { errorMessage, isWindowRevokedError, reloadAppWindow } from '@renderer/lib/host'
-import { useHostContext } from '@renderer/lib/host-features'
+import { useHostHas, useHostContext } from '@renderer/lib/host-features'
 import { isHosted, isWeb } from '@renderer/lib/platform'
 import { useSeconds } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -179,8 +179,8 @@ export function PairFlow({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
-  const answer = (add: boolean, name: string): void => {
-    if (code.current !== null) void api.remote.answerPairing(code.current, add, name)
+  const answer = (add: boolean, name: string, access?: DeviceProjectAccess): void => {
+    if (code.current !== null) void api.remote.answerPairing(code.current, add, name, access)
   }
   const confirm =
     shown.kind === 'pairing' && shown.pairing.state === 'confirm' ? shown.pairing : null
@@ -530,7 +530,7 @@ export function Confirm({
   ref,
 }: {
   pairing: Extract<PairingState, { state: 'confirm' }>
-  onAnswer: (add: boolean, name: string) => void
+  onAnswer: (add: boolean, name: string, access?: DeviceProjectAccess) => void
   ref?: Ref<ConfirmHandle>
 }) {
   const { t } = useTranslation(['settings', 'common'])
@@ -540,12 +540,16 @@ export function Confirm({
   const { device } = pairing
   const [name, setName] = useState(device.name)
   const [answered, setAnswered] = useState(false)
+  const hiddenAccess = useHostHas('hiddenProjectAccess') === true ? 'hidden' : 'isolated'
+  const [showExisting, setShowExisting] = useState(false)
+  const access: DeviceProjectAccess = showExisting ? 'all' : hiddenAccess
+  const accessSupported = useHostHas('deviceProjectAccess') === true
   const trimmed = name.trim()
   const valid = trimmed.length > 0 && [...trimmed].length <= DEVICE_NAME_CHARS
   const answer = (add: boolean): void => {
     if (answered || (add && !valid)) return
     setAnswered(true)
-    onAnswer(add, add ? trimmed : '')
+    onAnswer(add, add ? trimmed : '', add && accessSupported ? access : undefined)
   }
   useImperativeHandle(ref, () => ({ reject: () => answer(false) }))
   const submit = (event: FormEvent): void => {
@@ -607,6 +611,23 @@ export function Confirm({
             onChange={(event) => setName(event.target.value)}
           />
         </SettingsField>
+        {accessSupported && (
+          <SettingsField
+            label={t('remote.projectAccess.label')}
+            htmlFor="pair-project-access"
+            hint={t(`remote.projectAccess.${access}Hint`)}
+          >
+            <select
+              id="pair-project-access"
+              className={DIALOG_FIELD}
+              value={access}
+              onChange={(event) => setShowExisting(event.target.value === 'all')}
+            >
+              <option value={hiddenAccess}>{t(`remote.projectAccess.${hiddenAccess}`)}</option>
+              <option value="all">{t('remote.projectAccess.all')}</option>
+            </select>
+          </SettingsField>
+        )}
         {connectionRevoked && <WindowRevokedNotice showAction={false} />}
       </SettingsDialogBody>
       <SettingsDialogFooter>

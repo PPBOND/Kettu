@@ -188,7 +188,6 @@ const CONDITIONAL_ROWS: ReadonlySet<SettingId> = new Set<SettingId>([
   'account.storage',
   'account.points',
   'account.subscription',
-  'hosts.auto-update-ssh-daemons',
   'hosts.relay-nodes',
   'browser.external-connection',
   'browser.isolate-tabs',

@@ -4,7 +4,9 @@ import { encodeProviderModelChoice, type AgentProvidersConfig } from '@shared/ag
 import type { ModelProvider } from '@shared/providers'
 import { isStepPick, type StepPick } from '@shared/workflow'
 import { createValidators } from '../validate'
+import type { ConfigOption } from '@shared/thread'
 import {
+  mergeWorkflowOptions,
   optionsOfPick,
   pickOfOptions,
   workflowAgents,
@@ -13,6 +15,329 @@ import {
 import { parseWorkflowsFile } from './library'
 import { resolveStepPick } from './picks'
 import { remoteSessionOptions } from './remote'
+
+const CLAUDE_OPTIONS: AgentOptions = {
+  agentId: 'claude-code',
+  config: [
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'sonnet',
+      choices: [
+        { value: 'sonnet', name: 'Sonnet' },
+        { value: 'opus', name: 'Opus' },
+        { value: 'haiku', name: 'Haiku' },
+      ],
+    },
+    {
+      id: 'effort',
+      name: 'Effort',
+      category: 'thought_level',
+      type: 'select',
+      value: 'medium',
+      choices: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+      ],
+    },
+  ],
+  levels: {
+    opus: {
+      id: 'effort',
+      name: 'Effort',
+      category: 'thought_level',
+      type: 'select',
+      value: 'high',
+      choices: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+      ],
+    },
+  },
+  remembered: {},
+  observedAt: 1,
+}
+
+const CODEX_OPTIONS: AgentOptions = {
+  agentId: 'codex',
+  config: [
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'gpt-5',
+      choices: [
+        { value: 'gpt-5', name: 'GPT-5' },
+        { value: 'gpt-5-codex', name: 'GPT-5 Codex' },
+      ],
+    },
+    {
+      id: 'reasoning_effort',
+      name: 'Effort',
+      category: 'thought_level',
+      type: 'select',
+      value: 'medium',
+      choices: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+      ],
+    },
+  ],
+  levels: {
+    'gpt-5-codex': {
+      id: 'reasoning_effort',
+      name: 'Effort',
+      category: 'thought_level',
+      type: 'select',
+      value: 'medium',
+      choices: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+      ],
+    },
+  },
+  remembered: { model: 'gpt-5-codex', reasoning_effort: 'high' },
+  observedAt: 1,
+}
+
+describe('workflow host-agents option conversion', () => {
+  it('round-trips explicit Fast, Standard, and named speed tiers without inheriting a stale tier', () => {
+    const base = { model: 'gpt-5-codex', reasoning_effort: 'high' }
+    const speeds: Record<string, string | boolean>[] = [
+      { 'fast-mode': true },
+      { 'fast-mode': false },
+      { 'service-tier': 'ultrafast' },
+    ]
+    for (const speed of speeds) {
+      const values = { ...base, ...speed }
+      expect(optionsOfPick(null, pickOfOptions(null, 'codex', values))).toEqual(values)
+    }
+    expect(
+      mergeWorkflowOptions(null, 'codex', { ...base, 'fast-mode': true }, { model: 'other' }),
+    ).toEqual({ model: 'other' })
+  })
+
+  it('round-trips Claude Code Fast mode, whose option id is fast', () => {
+    for (const fast of [true, false]) {
+      const values = { model: 'opus', effort: 'high', fast }
+      const pick = pickOfOptions(null, 'claude-code', values)
+      expect(pick.fast).toBe(fast)
+      expect(optionsOfPick(null, pick)).toEqual(values)
+    }
+  })
+
+  it('preserves explicit model and effort even before agent options are cached', () => {
+    expect(pickOfOptions(null, 'claude-code', { model: 'opus', effort: 'high' })).toEqual({
+      agentId: 'claude-code',
+      model: 'opus',
+      effort: 'high',
+    })
+
+    expect(optionsOfPick(null, { agentId: 'claude-code', model: 'opus', effort: 'high' })).toEqual({
+      model: 'opus',
+      effort: 'high',
+    })
+
+    expect(optionsOfPick(null, { agentId: 'codex', model: 'gpt-5-codex', effort: 'high' })).toEqual(
+      {
+        model: 'gpt-5-codex',
+        reasoning_effort: 'high',
+      },
+    )
+
+    expect(
+      optionsOfPick(null, { agentId: 'antigravity', model: 'gemini-2.5-pro', effort: 'high' }),
+    ).toEqual({
+      model: 'gemini-2.5-pro',
+      thought_level: 'high',
+    })
+    expect(
+      pickOfOptions(null, 'antigravity~work', {
+        model: 'gemini-2.5-pro',
+        thought_level: 'medium',
+      }),
+    ).toEqual({
+      agentId: 'antigravity~work',
+      model: 'gemini-2.5-pro',
+      effort: 'medium',
+    })
+  })
+
+  it('does not attach the default model effort when a different model has no cached levels', () => {
+    expect(pickOfOptions(CLAUDE_OPTIONS, 'claude-code', { model: 'haiku' })).toEqual({
+      agentId: 'claude-code',
+      model: 'haiku',
+      effort: null,
+    })
+  })
+
+  it('falls back to the agent configured remembered model when a pick omits model', () => {
+    expect(optionsOfPick(CODEX_OPTIONS, { agentId: 'codex', model: null, effort: null })).toEqual({
+      model: 'gpt-5-codex',
+      reasoning_effort: 'high',
+    })
+  })
+
+  it('merges inherited and explicit workflow options without leaking stale effort across model overrides', () => {
+    expect(
+      mergeWorkflowOptions(CLAUDE_OPTIONS, 'claude-code', { model: 'opus', effort: 'high' }, {}),
+    ).toEqual({ model: 'opus', effort: 'high' })
+
+    expect(
+      mergeWorkflowOptions(
+        CLAUDE_OPTIONS,
+        'claude-code',
+        { model: 'opus', effort: 'high' },
+        { model: 'opus' },
+      ),
+    ).toEqual({ model: 'opus', effort: 'high' })
+
+    expect(
+      mergeWorkflowOptions(
+        CLAUDE_OPTIONS,
+        'claude-code',
+        { model: 'opus', effort: 'high' },
+        { model: 'sonnet' },
+      ),
+    ).toEqual({ model: 'sonnet' })
+
+    expect(
+      mergeWorkflowOptions(
+        CLAUDE_OPTIONS,
+        'claude-code',
+        { model: 'opus', effort: 'high' },
+        { model: 'sonnet', effort: 'low' },
+      ),
+    ).toEqual({ model: 'sonnet', effort: 'low' })
+
+    expect(
+      mergeWorkflowOptions(
+        CLAUDE_OPTIONS,
+        'claude-code',
+        { model: 'opus', effort: 'high' },
+        { effort: 'low' },
+      ),
+    ).toEqual({ model: 'opus', effort: 'low' })
+  })
+
+  it('inherits source session model and effort for same agent, adapts cross-account, and falls back safely cross-agent', () => {
+    const sourceConfig: ConfigOption[] = [
+      { id: 'mode', name: 'Mode', category: 'mode', type: 'select', value: 'bypassPermissions' },
+      { id: 'model', name: 'Model', category: 'model', type: 'select', value: 'opus' },
+      { id: 'effort', name: 'Effort', category: 'thought_level', type: 'select', value: 'high' },
+    ]
+
+    // Same agent inherits non-default model and effort (never permission mode).
+    expect(
+      workflowOptionsFromConfig('claude-code', sourceConfig, null, 'claude-code', CLAUDE_OPTIONS),
+    ).toEqual({ model: 'opus', effort: 'high' })
+
+    // Same agent falls back to remembered/default if the old source model is no longer offered.
+    const removedConfig: ConfigOption[] = [
+      { id: 'model', name: 'Model', category: 'model', type: 'select', value: 'retired-model' },
+    ]
+    expect(
+      workflowOptionsFromConfig('claude-code', removedConfig, null, 'claude-code', CLAUDE_OPTIONS),
+    ).toEqual({})
+
+    // Cross-agent without the source model falls back safely to target agent configured options.
+    expect(
+      workflowOptionsFromConfig('claude-code', sourceConfig, null, 'codex', CODEX_OPTIONS),
+    ).toEqual({ model: 'gpt-5-codex', reasoning_effort: 'high' })
+
+    // Cross-agent with no remembered options falls back to empty (agent default).
+    expect(
+      workflowOptionsFromConfig('claude-code', sourceConfig, null, 'codex', {
+        ...CODEX_OPTIONS,
+        remembered: {},
+      }),
+    ).toEqual({})
+
+    // Cross-account agent offering the same model inherits it and carries effort down if needed.
+    const claudeWork: AgentOptions = {
+      ...CLAUDE_OPTIONS,
+      agentId: 'claude-code~work',
+      levels: {
+        opus: {
+          id: 'effort',
+          name: 'Effort',
+          category: 'thought_level',
+          type: 'select',
+          value: 'medium',
+          choices: [
+            { value: 'low', name: 'Low' },
+            { value: 'medium', name: 'Medium' },
+          ],
+        },
+      },
+    }
+    expect(
+      workflowOptionsFromConfig('claude-code', sourceConfig, null, 'claude-code~work', claudeWork),
+    ).toEqual({ model: 'opus', effort: 'medium' })
+
+    // Cross-harness never carries the sentinel `default` model.
+    const defaultClaude: ConfigOption[] = [
+      { id: 'model', name: 'Model', category: 'model', type: 'select', value: 'default' },
+    ]
+    const piWithDefault: AgentOptions = {
+      agentId: 'pi',
+      config: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: 'default',
+          choices: [{ value: 'default', name: 'Default' }],
+        },
+      ],
+      levels: {},
+      remembered: {},
+      observedAt: 1,
+    }
+    expect(
+      workflowOptionsFromConfig('claude-code', defaultClaude, null, 'pi', piWithDefault),
+    ).toEqual({})
+  })
+
+  it('marks kettu false in workflowAgents when mcpHttp is false or kettuServer is off', () => {
+    const base = (id: AgentStatus['id'], more: Partial<AgentStatus> = {}): AgentStatus =>
+      ({
+        id,
+        name: id,
+        harnessId: id,
+        disabled: false,
+        registered: true,
+        uninstalled: false,
+        limits: [],
+        ...more,
+      }) as AgentStatus
+
+    const list = workflowAgents({
+      statuses: [
+        base('antigravity', { capabilities: { mcpHttp: true } as AgentStatus['capabilities'] }),
+        base('gemini', { capabilities: { mcpHttp: false } as AgentStatus['capabilities'] }),
+        base('pi', { kettuServer: { runs: false, active: false } }),
+      ],
+      options: () => null,
+      catalog: [],
+      marketplace: { mcp: [], skills: [] },
+    })
+
+    expect(list.map((a) => [a.id, a.kettu])).toEqual([
+      ['antigravity', true],
+      ['gemini', false],
+      ['pi', false],
+    ])
+  })
+})
 
 function codexOptions(fastDefault = true): AgentOptions {
   return {
@@ -694,6 +1019,24 @@ describe('a step pinned to Ultrafast (#9938)', () => {
     const saved = JSON.parse(JSON.stringify({ version: 2, entries: {}, pins }))
     expect(parseWorkflowsFile(saved)).toMatchObject({ pins })
     expect(optionsOfPick(withUltrafast(), older)['service-tier']).toBe('priority')
+  })
+
+  it('takes over the speed a 0.1.85 preview saved under its option', () => {
+    const base = { agentId: 'codex', model: '6-luna', effort: null }
+    const saved = {
+      fast: { ...base, speed: { id: 'fast-mode', value: true } },
+      standard: { ...base, speed: { id: 'service-tier', value: 'default' } },
+      tier: { ...base, speed: { id: 'service-tier', value: 'ultrafast' } },
+      blank: { ...base, speed: { id: 'service-tier', value: ' ' } },
+    }
+    const file = parseWorkflowsFile({ version: 2, entries: {}, pins: { flow: saved } })
+    if (typeof file === 'string') throw new Error(file)
+    expect(file.pins.flow).toEqual({
+      fast: { ...base, fast: true },
+      standard: { ...base, fast: false },
+      tier: { ...base, fast: true, serviceTier: 'ultrafast' },
+      blank: base,
+    })
   })
 
   it('runs at Standard rather than Fast on a model without it', () => {

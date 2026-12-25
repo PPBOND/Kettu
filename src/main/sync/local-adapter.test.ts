@@ -2294,7 +2294,7 @@ describe('DesktopLocalSyncAdapter 回归修复验证 (#5173, #5175, #5176, #5177
       on: true,
       projects: {
         mode: 'only',
-        paths: ['/Users/alice/private-project'],
+        paths: [path.join(root, 'private-project')],
       },
       importedFrom: [importedSource],
       importedWith: importedSource,
@@ -2341,7 +2341,7 @@ describe('DesktopLocalSyncAdapter 回归修复验证 (#5173, #5175, #5176, #5177
     expect(updated?.toolsOff).toEqual(['dangerous_tool'])
     expect(updated?.projects).toEqual({
       mode: 'only',
-      paths: ['/Users/alice/private-project'],
+      paths: [path.join(root, 'private-project')],
     })
     expect(updated?.importedFrom).toEqual([importedSource])
     expect(updated?.importedWith).toEqual(importedSource)

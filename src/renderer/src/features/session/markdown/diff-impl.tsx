@@ -1,6 +1,7 @@
 import { memo, useMemo, useState } from 'react'
 import { FileDiff, MultiFileDiff, WorkerPoolContext } from '@pierre/diffs/react'
 import { customCodeLanguageFromFilePath } from '@shared/code-language'
+import { DIFF_COMMENT_CSS } from '@renderer/features/files/diff-comment'
 import { useDark } from '@renderer/hooks/use-dark'
 import { cn } from '@renderer/lib/utils'
 import { useDiffStyle, type DiffStyle } from '@renderer/stores/diff-style'
@@ -30,12 +31,17 @@ function DiffImpl({
   newLineCount,
   overflow = 'wrap',
   layout = 'auto',
+  expandUnchanged,
   className,
+  selected,
+  onSelect,
+  comments,
 }: DiffProps) {
   const dark = useDark()
   const theme = useCodeThemes()
   const chosen = useDiffStyle((s) => s.style)
   const [box, setBox] = useState<HTMLDivElement | null>(null)
+  const enableGutterUtility = Boolean(comments?.renderGutterUtility)
   const wideEnough = useWideEnough(box, SPLIT_MIN_WIDTH, layout !== 'unified' && chosen === 'split')
   const diffStyle: DiffStyle = wideEnough ? 'split' : 'unified'
   // Render unified patches and structured diffs via <FileDiff> to preserve faithful line numbers.
@@ -86,13 +92,23 @@ function DiffImpl({
       overflow,
       diffIndicators: 'bars' as const,
       hunkSeparators: 'line-info-basic' as const,
+      expandUnchanged,
       lineDiffType: 'word' as const,
       disableFileHeader: true,
       preferredHighlighter: 'shiki-js' as const,
       onPostRender: translate,
+      enableGutterUtility,
+      unsafeCSS: enableGutterUtility ? DIFF_COMMENT_CSS : undefined,
+      ...(onSelect && { enableLineSelection: true, onLineSelected: onSelect }),
     }),
-    [dark, theme, diffStyle, overflow, translate],
+    [dark, theme, diffStyle, overflow, translate, onSelect, enableGutterUtility, expandUnchanged],
   )
+  const shownWith = {
+    selectedLines: selected,
+    lineAnnotations: comments?.lineAnnotations,
+    renderAnnotation: comments?.renderAnnotation,
+    renderGutterUtility: comments?.renderGutterUtility,
+  }
   const { pool, generation } = useDiffsPool()
   return (
     <WorkerPoolContext.Provider value={pool}>
@@ -102,6 +118,7 @@ function DiffImpl({
             key={generation}
             fileDiff={structuredFileDiff}
             options={options}
+            {...shownWith}
             className={cn('diff', className)}
           />
         ) : (
@@ -111,6 +128,7 @@ function DiffImpl({
               ? { oldFile: files.oldFile, newFile: files.newFile }
               : { oldFile: null, newFile: files.newFile })}
             options={options}
+            {...shownWith}
             className={cn('diff', className)}
           />
         )}

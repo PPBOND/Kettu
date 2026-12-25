@@ -2,7 +2,7 @@
 // and with what the session asks.
 
 import { spawn, type ChildProcess } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
@@ -65,7 +65,9 @@ afterEach(async () => {
     router.stdin?.end()
     if (router.exitCode === null) await new Promise((resolve) => router.once('exit', resolve))
   }
-  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+  await Promise.all(
+    dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true, maxRetries: 6 })),
+  )
 })
 
 async function startRouter(
@@ -83,8 +85,11 @@ async function startRouter(
   const child = path.join(dir, 'adapter.mjs')
   await writeFile(child, CHILD)
   // A copy of the runtime under another name stands for a program of another kind.
-  const program = path.join(dir, 'program')
-  await writeFile(program, `#!/bin/sh\nexec "${process.execPath}" "$@"\n`, { mode: 0o755 })
+  const program = path.join(dir, process.platform === 'win32' ? 'program.exe' : 'program')
+  if (options.folderPerSession) {
+    if (process.platform === 'win32') await copyFile(process.execPath, program)
+    else await writeFile(program, `#!/bin/sh\nexec "${process.execPath}" "$@"\n`, { mode: 0o755 })
+  }
   const words = options.folderPerSession
     ? ['--folder-per-session', program, child, ...(options.childArgs ?? [])]
     : [process.execPath, child, ...(options.childArgs ?? [])]

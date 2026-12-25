@@ -702,6 +702,12 @@ export function agentName(agentId: AgentId, hostId: string | null = null): strin
   )
 }
 
+export function fallbackAgentName(agentId: AgentId): string {
+  if (typeof agentId !== 'string') return '—'
+  const harness = harnessOf(agentId)
+  return Object.hasOwn(AGENT_NAMES, harness) ? AGENT_NAMES[harness] : harness.trim() || '—'
+}
+
 function configuredAgentName(agentId: AgentId): string | undefined {
   const { settings } = useSettingsStore.getState()
   if (isDefaultAgent(agentId)) return settings.agents[agentId]?.name
