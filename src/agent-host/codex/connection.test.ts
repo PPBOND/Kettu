@@ -236,71 +236,44 @@ describe('the handshake', () => {
     expect(server.requests.some((r) => r.method.startsWith('account/login'))).toBe(false)
   })
 
-  it('reloads the external terminal login without restarting app-server', async () => {
+  it('reads the account from memory, never asking app-server to renew the sign-in', async () => {
     const { connection, server, accounts } = await connect()
     await until(() => accounts.length > 0)
-    expect(server.sent('account/read')).toEqual([{ refreshToken: false }])
-    server.on('account/read', (params) => {
-      expect(params).toEqual({ refreshToken: true })
-      return {
-        requiresOpenaiAuth: true,
-        account: { type: 'chatgpt', email: 'refreshed@example.com', planType: 'pro' },
-      }
-    })
-    await connection.readAuthStatus({ force: true })
-    expect(accounts.at(-1)).toMatchObject({
-      kind: 'account',
-      email: 'refreshed@example.com',
-    })
-    expect(server.sent('initialize')).toHaveLength(1)
+    await connection.readAuthStatus()
+    await connection.readAuthStatus()
+    server.notify('account/updated', {})
+    await until(() => server.sent('account/read').length === 3)
+    await connection.readLimits()
+    expect(server.sent('account/read')).toEqual(Array(3).fill({ refreshToken: false }))
   })
 
   it.each(['empty', '401', 'offline'])(
-    'rechecks %s once without forcing, shares the read and backs off per connection',
+    'asks once more after %s, for all who ask meanwhile, and takes none of it for a sign-out',
     async (failure) => {
       const { connection, server, accounts, logs } = await connect()
       await connection.readAuthStatus()
-      const other = await connect()
-      await other.connection.readAuthStatus()
-      const flags: boolean[] = []
-      let restored = false
-      server.on('account/read', (p) => {
-        flags.push(Boolean(p.refreshToken))
-        if (p.refreshToken && !restored) {
+      const read = accounts.length
+      let failing = true
+      server.on('account/read', () => {
+        if (failing) {
+          failing = false
           if (failure === 'empty') return { account: null, requiresOpenaiAuth: true }
           throw new FakeRpcError(-32603, failure + ' synthetic-private-value')
         }
         return {
-          account: {
-            type: 'chatgpt',
-            email: 'developer@example.com',
-            planType: restored ? 'pro' : 'plus',
-          },
+          account: { type: 'chatgpt', email: 'developer@example.com', planType: 'plus' },
           requiresOpenaiAuth: true,
         }
       })
-      vi.useFakeTimers({ toFake: ['Date'] })
-      try {
-        const refresh = () => connection.readAuthStatus({ force: true })
-        await Promise.all([refresh(), refresh(), refresh()])
-        expect(flags).toEqual([true, false])
-        expect(accounts.some((a) => a.kind === 'none')).toBe(false)
-        expect(accounts.at(-1)?.kind).toBe('account')
-        await refresh()
-        expect(flags).toEqual([true, false, false])
-        expect(logs.join(' ')).not.toContain('synthetic-private-value')
-        await other.connection.readAuthStatus({ force: true })
-        expect(other.server.sent('account/read').at(-1)).toEqual({ refreshToken: true })
-        restored = true
-        vi.setSystemTime(Date.now() + 61_000)
-        await refresh()
-        expect(flags.at(-1)).toBe(true)
-        expect(accounts.at(-1)?.label).toBe('ChatGPT Pro 200')
-      } finally {
-        vi.useRealTimers()
-        connection.close()
-        other.connection.close()
-      }
+      const refresh = () => connection.readAuthStatus()
+      const before = server.sent('account/read').length
+      await Promise.all([refresh(), refresh(), refresh()])
+      expect(server.sent('account/read').slice(before)).toEqual([
+        { refreshToken: false },
+        { refreshToken: false },
+      ])
+      expect(accounts.slice(read).map((account) => account.kind)).toEqual(['account'])
+      expect(logs.join(' ')).not.toContain('synthetic-private-value')
     },
   )
 
@@ -349,7 +322,7 @@ describe('the handshake', () => {
     await connection.initialize('1')
     await connection.readAuthStatus()
     hidden = true
-    await connection.readAuthStatus({ force: true })
+    await connection.readAuthStatus()
     expect(verify).toHaveBeenCalledWith('workspace', 'owner')
     expect(h.accounts.at(-1)?.email).toBe('original@example.com')
     valid = false
@@ -2166,6 +2139,33 @@ describe('a turn', () => {
       }),
     })
     await expect(expired).rejects.toMatchObject({ kind: 'auth_required' })
+  })
+
+  it('takes a refusal of a gateway for its key, and its turns for no proof of the sign-in', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/start', () => threadResponse('thread-1', { modelProvider: 'proxy' }))
+    await connection.newSession('/project')
+    const send = async (turns: number) => {
+      const answer = connection.prompt('thread-1', [{ type: 'text', text: 'go' }])
+      await until(() => server.sent('turn/start').length === turns)
+      return { answer }
+    }
+    const refused = await send(1)
+    server.notify('turn/completed', {
+      threadId: 'thread-1',
+      turn: turn('turn-1', 'failed', {
+        message: 'Unauthorized',
+        codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 401 } },
+        additionalDetails: null,
+      }),
+    })
+    await expect(refused.answer).rejects.toMatchObject({
+      kind: 'agent_error',
+      data: { reason: 'provider_key', status: 401 },
+    })
+    const answered = await send(2)
+    server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-2', 'completed') })
+    await expect(answered.answer).resolves.toMatchObject({ gateway: true })
   })
 
   it('reports a lost stream Codex retries, with its count and a cleaned error', async () => {
@@ -8280,26 +8280,14 @@ describe('inter-session notifications', () => {
     expect(modelReads).toBe(1)
   })
 
-  it('refreshes OAuth token on forced readAuthStatus and falls back to cached auth on failure', async () => {
+  it('takes the plan of a sign-in Codex renewed by itself, and lists the models again', async () => {
     const server = new FakeAppServer()
-    const seenRefreshFlags: boolean[] = []
     let planType = 'plus'
-    let failRefresh = false
     let modelReads = 0
-    server.on('account/read', (params) => {
-      const refreshToken = Boolean((params as { refreshToken?: boolean } | undefined)?.refreshToken)
-      seenRefreshFlags.push(refreshToken)
-      if (refreshToken && failRefresh) {
-        throw new Error('oauth refresh temporarily unavailable')
-      }
-      if (refreshToken) {
-        planType = 'prolite'
-      }
-      return {
-        account: { type: 'chatgpt', email: 'sub@example.com', planType },
-        requiresOpenaiAuth: true,
-      }
-    })
+    server.on('account/read', () => ({
+      account: { type: 'chatgpt', email: 'sub@example.com', planType },
+      requiresOpenaiAuth: true,
+    }))
     server.on('model/list', () => {
       modelReads++
       return { data: FAKE_MODELS, nextCursor: null }
@@ -8313,16 +8301,10 @@ describe('inter-session notifications', () => {
     })
     await connection.initialize('1.2.3')
     await connection.readAuthStatus()
-    expect(seenRefreshFlags).toEqual([false])
-    expect(h.accounts.at(-1)).toEqual({
-      kind: 'account',
-      label: 'ChatGPT Plus',
-      email: 'sub@example.com',
-    })
+    expect(h.accounts.at(-1)?.label).toBe('ChatGPT Plus')
 
-    // 强制刷新触发 refreshToken: true，拿到升级后的新套餐并刷新模型列表。
-    await connection.readAuthStatus({ force: true })
-    expect(seenRefreshFlags).toEqual([false, true])
+    planType = 'prolite'
+    await connection.readAuthStatus()
     expect(h.accounts.at(-1)).toEqual({
       kind: 'account',
       label: 'ChatGPT Pro 100',
@@ -8330,16 +8312,7 @@ describe('inter-session notifications', () => {
     })
     await until(() => modelReads > 0)
     expect(modelReads).toBe(1)
-
-    // refreshToken: true 临时失败时应优雅回退到 refreshToken: false，保留已有账号态。
-    failRefresh = true
-    await connection.readAuthStatus({ force: true })
-    expect(seenRefreshFlags).toEqual([false, true, true, false])
-    expect(h.accounts.at(-1)).toEqual({
-      kind: 'account',
-      label: 'ChatGPT Pro 100',
-      email: 'sub@example.com',
-    })
+    expect(server.sent('account/read')).toEqual([{ refreshToken: false }, { refreshToken: false }])
   })
 
   it('syncs updated planType from rateLimits reads and notifications without regressing on stale JWT', async () => {
@@ -9115,7 +9088,7 @@ describe('autonomous turns and dynamic MCP approvals', () => {
     expect(server.sent('config/read')).toEqual([])
 
     // readAuthStatus() before initialize() does not crash or log fallback warnings.
-    await connection.readAuthStatus({ force: true })
+    await connection.readAuthStatus()
     expect(server.sent('account/read')).toEqual([])
     expect(h.logs).toEqual([])
 
@@ -9129,7 +9102,7 @@ describe('autonomous turns and dynamic MCP approvals', () => {
       name: 'AgentRequestError',
       kind: 'closed',
     })
-    await connection.readAuthStatus({ force: true })
+    await connection.readAuthStatus()
     expect(server.sent('account/read')).toHaveLength(1)
     expect(h.logs).toEqual([])
   })
@@ -9177,7 +9150,7 @@ describe('autonomous turns and dynamic MCP approvals', () => {
 
     // Trigger the synchronous writer failure during forced account/read token refresh.
     failWrites = true
-    await connection.readAuthStatus({ force: true })
+    await connection.readAuthStatus()
     expect(connection.isClosed).toBe(true)
     await connection.closed
     expect(closeCalls).toBeGreaterThanOrEqual(1)
@@ -9254,7 +9227,7 @@ describe('autonomous turns and dynamic MCP approvals', () => {
     expect(err).toBeInstanceOf(AgentRequestError)
     expect((err as AgentRequestError).kind).toBe('closed')
     expect(connection.isClosed).toBe(true)
-    await connection.readAuthStatus({ force: true })
+    await connection.readAuthStatus()
     expect(h.logs.some((line) => line.includes("reading 'promise'"))).toBe(false)
   })
 })

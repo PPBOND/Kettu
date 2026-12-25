@@ -8,7 +8,7 @@
 
 import { addLogSecret, logLevel, writeLog } from '@shared/log/process-log'
 import { randomBytes } from 'node:crypto'
-import { open, realpath, stat, type FileHandle } from 'node:fs/promises'
+import { open, stat, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import { deflateRawSync } from 'node:zlib'
 import type { ArtifactTypeInfo } from '@shared/artifact-types'
@@ -167,6 +167,8 @@ import { DeviceDevices, isDeviceMethod } from './device-devices'
 import { DeviceRemoteDesktop, isRemoteDesktopRpcMethod } from './device-remote-desktop'
 import type { DiscoveryRequests, DiscoverySlot } from './discovery'
 import { DeviceTerminal, isTerminalMethod, notAllowed } from './device-terminal'
+import { isolatedHostInfo, refusedToIsolated } from './isolated-device'
+import { mediaRange, openMedia } from './media-file'
 import type { DeviceStore, RemovedDevice } from './devices'
 import { bytesSource, chunkStreamSource, Downloads, fileSource } from './downloads'
 import {
@@ -619,13 +621,7 @@ export class RemoteServer {
     const added = await this.options.devices.add(device, store)
     if (added) {
       this.held.delete(added.id)
-      if (before?.projectAccess !== added.projectAccess) {
-        for (const lane of this.dataLanes)
-          if (lane.device.id === added.id) void lane.close('unavailable')
-        for (const session of this.sessions) {
-          if (session.device.id === added.id) session.end()
-        }
-      }
+      if (before?.projectAccess !== added.projectAccess) this.endConnections(added.id)
       this.options.activity.record(
         added.id,
         via === 'code' ? { kind: 'paired' } : { kind: 'paired', via },
@@ -714,17 +710,19 @@ export class RemoteServer {
     return renamed
   }
 
+  /** Ends the device's sessions and their data lanes, which run on what it might see before. */
+  private endConnections(id: string): void {
+    for (const lane of this.dataLanes) if (lane.device.id === id) void lane.close('unavailable')
+    for (const session of this.sessions) if (session.device.id === id) session.end()
+  }
+
   /** Changes the scope without changing the identity of the device or its workspace. */
   async setDeviceProjectAccess(id: string, access: DeviceProjectAccess): Promise<boolean> {
     const before = this.options.devices.get(id)
     if (!before) return false
     if ((before.projectAccess ?? 'all') === access) return true
     const saving = this.options.devices.setProjectAccess(id, access)
-    // Close old sessions and their independent data lanes before changing scope.
-    for (const lane of this.dataLanes) if (lane.device.id === id) void lane.close('unavailable')
-    for (const session of this.sessions) {
-      if (session.device.id === id) session.end()
-    }
+    this.endConnections(id)
     this.focusedByDevice.delete(id)
     if (access === 'isolated') this.options.notifications?.()?.forget(id)
     const saved = await saving
@@ -2392,16 +2390,7 @@ class DeviceSession {
       typeof method === 'string' &&
       (forbiddenToDevices(method, params) ||
         REMOTE_HOST_ONLY.has(method) ||
-        (this.device.projectAccess === 'isolated' &&
-          ((isHostAdminMethod(method) && method !== 'host.info') ||
-            isTerminalMethod(method) ||
-            isDeviceMethod(method) ||
-            isRemoteDesktopRpcMethod(method) ||
-            method === NOTIFICATIONS_GET ||
-            method === NOTIFICATIONS_SET ||
-            method === 'artifacts.openFrame' ||
-            method === 'artifacts.closeFrame' ||
-            method === 'artifacts.frameRuntime')))
+        (this.device.projectAccess === 'isolated' && refusedToIsolated(method)))
     if (refused) {
       this.server.options.log(
         'warn',
@@ -3295,65 +3284,11 @@ function ended(): PortError {
   return loggedPortError('internal', 'remote.connectionEnded')
 }
 
-/** What a device kept to its own projects may know of the host. */
-function isolatedHostInfo(info: unknown): Record<string, unknown> {
-  const { name, version, system, isPackaged } = info as Record<string, unknown>
-  return {
-    name,
-    version,
-    system,
-    isPackaged,
-    userDataPath: '',
-    sharing: false,
-    updates: false,
-    isolatedProjects: true,
-    mkdir: true,
-    drives: true,
-  }
-}
-
 /** An error as a device hears it, without the English line for the log. */
 function onWire(error: PortError): PortError {
   return {
     code: error.code,
     message: error.message,
     ...(error.data === undefined ? {} : { data: error.data }),
-  }
-}
-
-/** The part of a file a `media.read` asks for, or why its numbers are not one. */
-function mediaRange(params: unknown): { offset: number; length: number | null } | string {
-  const { offset, length } = (typeof params === 'object' && params !== null ? params : {}) as {
-    offset?: unknown
-    length?: unknown
-  }
-  const count = (value: unknown) =>
-    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-  if (offset !== undefined && !count(offset)) return 'offset must be a whole number of bytes'
-  if (length !== undefined && !count(length)) return 'length must be a whole number of bytes'
-  return {
-    offset: (offset as number | undefined) ?? 0,
-    length: (length as number | undefined) ?? null,
-  }
-}
-
-/**
- * The file the agent host authorized, open, when it is still a regular file at the same real
- * path; null otherwise, as when it was swapped for a link since.
- */
-async function openMedia(
-  real: string,
-): Promise<{ handle: FileHandle; size: number; mtimeMs: number; ctimeMs: number } | null> {
-  try {
-    if ((await realpath(real)) !== real) return null
-    const handle = await open(real, 'r')
-    const info = await handle.stat().catch(() => null)
-    if (info?.isFile()) {
-      return { handle, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs }
-    }
-    await handle.close()
-    return null
-  } catch {
-    return null
   }
 }

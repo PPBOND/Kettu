@@ -168,11 +168,8 @@ import {
 } from './cancel-restore'
 import { mentionResolver, NO_SURFACES, pluginRefs, surfaceRefs } from './chips'
 import { composerRunState } from './composer-state'
-import {
-  buildOriginContextPreview,
-  crossHostMenuState,
-  pairedHostTargets,
-} from './cross-host-delegation'
+import { buildOriginContextPreview, pairedHostTargets } from './cross-host-delegation'
+import { useCrossHostMenu } from './use-cross-host-menu'
 import { carriedProvider, useLastProviderChoice } from './carried-provider'
 import { canOfferDelegation, isDelegatableAgentStatus, setDraftDelegateTarget } from './delegation'
 import { draftQuotes, serializeComposerQuotes } from './draft-quotes'
@@ -1255,26 +1252,8 @@ function ComposerInner({
   const [delegating, setDelegating] = useState(false)
   const sendingComments = useRef(false)
   const [submittingComments, setSubmittingComments] = useState(false)
-  const signedInAccountId = useAccountStore((s) =>
-    s.status?.state === 'signed-in' ? s.status.account.id : null,
-  )
   const selfName = useLocalHostLabel(isMac ? t('place.thisComputer_mac') : t('place.thisComputer'))
-  const crossHostMenu = useHostsStore(
-    useShallow((s) => {
-      if (!canDelegate || isWeb || signedInAccountId === null) {
-        return { visible: false, disabled: false }
-      }
-      const targets = pairedHostTargets({
-        accountStatus: useAccountStore.getState().status,
-        hostsStatus: s.status,
-        originHostId: hostId,
-        isWebClient: isWeb,
-        selfName,
-        selfPlatform: isMac ? 'darwin' : 'linux',
-      })
-      return crossHostMenuState({ canDelegate, targets })
-    }),
-  )
+  const crossHostMenu = useCrossHostMenu(canDelegate, hostId, selfName)
   const [crossHostOpen, setCrossHostOpen] = useState(false)
   const [crossHostInitialTask, setCrossHostInitialTask] = useState('')
   const openCrossHostDialog = () => {

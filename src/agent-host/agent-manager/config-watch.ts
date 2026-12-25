@@ -33,7 +33,12 @@ import type {
   GenericOptionsCheck,
 } from './slot'
 import type { AgentTimings, AgentSessionHooks, AgentManagerDeps, AgentRuntime } from './deps'
-import { activeSessionCount, busySessionCount, liveSessionCount } from './hidden-activity'
+import {
+  activeSessionCount,
+  busySessionCount,
+  hiddenSessionCount,
+  liveSessionCount,
+} from './hidden-activity'
 import { CursorModels } from './cursor-models'
 import { ModelLists, retryWait } from './model-lists'
 import { MAX_CONCURRENT_STALE_OPTIONS_READS, OPENCODE_WATCH_DEBOUNCE_MS } from './timings'
@@ -903,7 +908,9 @@ export class ConfigWatch {
   }
 
   scheduleProxyPendingFlush(slot: Slot): void {
-    if (slot.proxyIdleFlush || this.host.stopped()) return
+    // The process a change of Codex's own waits for gets the proxy as well.
+    if (slot.codexRestartPending) return this.scheduleCodexPendingFlush(slot)
+    if (slot.proxyIdleFlush || slot.replacing || this.host.stopped()) return
     if (slot.idleTimer) {
       clearTimeout(slot.idleTimer)
       slot.idleTimer = null
@@ -912,15 +919,7 @@ export class ConfigWatch {
       try {
         if (this.host.stopped() || !slot.proxyRestartPending) return
         if (busySessionCount(slot, this.host.hooks()) > 0) return
-        if (this.host.hooks().liveSessions(slot.id) > 0) {
-          await this.host.hooks().accountChanged(slot.id)
-        }
-        if (this.host.hooks().liveSessions(slot.id) > 0 && this.host.hooks().dropPrepared) {
-          await this.host.hooks().dropPrepared?.(slot.id)
-        }
-        if (liveSessionCount(slot, this.host.hooks()) > 0) return
-        slot.proxyRestartPending = false
-        if (slot.runtime) await this.host.stopProcess(slot)
+        if (await this.replaceProcess(slot)) slot.proxyRestartPending = false
       } finally {
         slot.proxyIdleFlush = null
       }
@@ -930,22 +929,39 @@ export class ConfigWatch {
   async reconcileCodexRuntime(slot: Slot, check: CodexConfigCheck): Promise<void> {
     if (!slot.runtime || (!check.runtimeStale && !check.list.oldProcess)) return
     const busyCount = busySessionCount(slot, this.host.hooks())
-    if (busyCount === 0) {
-      // 无正在执行的回合/审批/后台任务：优雅释放空闲会话与 prepared 草稿后停止旧 app-server，
-      // 以便拉起新进程加载最新的 model_catalog_json。
-      if (this.host.hooks().liveSessions(slot.id) > 0) {
-        await this.host.hooks().accountChanged(slot.id)
-      }
-      if (this.host.hooks().liveSessions(slot.id) > 0 && this.host.hooks().dropPrepared) {
-        await this.host.hooks().dropPrepared?.(slot.id)
-      }
-      if (liveSessionCount(slot, this.host.hooks()) === 0) {
-        await this.host.stopProcess(slot)
-        return
-      }
-    }
+    // 无正在执行的回合/审批/后台任务：优雅释放空闲会话与 prepared 草稿后停止旧 app-server，
+    // 以便拉起新进程加载最新的 model_catalog_json。
+    if (busyCount === 0 && (await this.replaceProcess(slot))) return
     // 仍有忙碌会话：绝不打断正在进行的对话，待其全部空闲后再自动重启并刷新模型列表。
     slot.codexRestartPending = true
+  }
+
+  /**
+   * Ends the agent's process between turns, for what only a new one loads, once for all who ask at
+   * the same time. Its sessions let go of it first, and what they ask for meanwhile waits in
+   * `ensureReady` for the next one. False when a session keeps it.
+   */
+  private replaceProcess(slot: Slot): Promise<boolean> {
+    if (slot.replacing) return slot.replacing
+    const replaced = Promise.withResolvers<boolean>()
+    // Set before anything runs: a session that lets go says so at once, which leads here again.
+    slot.replacing = replaced.promise
+    const replace = async (): Promise<boolean> => {
+      try {
+        const hooks = this.host.hooks()
+        if (hooks.liveSessions(slot.id) > 0) await hooks.accountChanged(slot.id)
+        if (hooks.liveSessions(slot.id) > 0) await hooks.dropPrepared?.(slot.id)
+        // One of Kettu's own at work there ends first as well, which leads here again.
+        const attached = (hooks.attachedSessions ?? hooks.liveSessions)(slot.id)
+        if (attached + hiddenSessionCount(slot) > 0) return false
+        if (slot.runtime) await this.host.stopProcess(slot)
+        return true
+      } finally {
+        slot.replacing = null
+      }
+    }
+    replace().then(replaced.resolve, replaced.reject)
+    return replaced.promise
   }
 
   recordCodexOptionsObserved(slot: Slot, check: CodexConfigCheck | null): void {
@@ -965,7 +981,7 @@ export class ConfigWatch {
   }
 
   scheduleCodexPendingFlush(slot: Slot): void {
-    if (slot.codexIdleFlush || this.host.stopped()) return
+    if (slot.codexIdleFlush || slot.replacing || this.host.stopped()) return
     if (slot.idleTimer) {
       clearTimeout(slot.idleTimer)
       slot.idleTimer = null
@@ -974,23 +990,16 @@ export class ConfigWatch {
       try {
         if (this.host.stopped() || !slot.codexRestartPending) return
         if (busySessionCount(slot, this.host.hooks()) > 0) return
-        if (this.host.hooks().liveSessions(slot.id) > 0) {
-          await this.host.hooks().accountChanged(slot.id)
-        }
-        if (this.host.hooks().liveSessions(slot.id) > 0 && this.host.hooks().dropPrepared) {
-          await this.host.hooks().dropPrepared?.(slot.id)
-        }
-        if (liveSessionCount(slot, this.host.hooks()) > 0) return
-        slot.codexOptionsDirty = true
-        if (slot.runtime) await this.host.stopProcess(slot)
+        if (!(await this.replaceProcess(slot))) return
         if (this.host.stopped() || this.host.isDisabled(slot.id)) return
-        const wasRequired = slot.signIn === 'required'
         // The process that said so is gone, and a sign-in may be what the restart waited for.
-        if (wasRequired) await this.host.ensureReady(slot.id).catch(() => {})
-        if (this.host.stopped() || slot.signIn === 'required') return
-        // The process just started has the current configuration; no second restart.
-        if (wasRequired) slot.codexOptionsDirty = false
+        if (slot.signIn === 'required' || slot.refusedOld) {
+          await this.host.ensureReady(slot.id).catch(() => {})
+          if (this.host.stopped() || slot.signIn === 'required') return
+        }
         if (liveSessionCount(slot, this.host.hooks()) > 0) return
+        // One that runs by now has the current configuration; no second restart.
+        if (!slot.runtime) slot.codexOptionsDirty = true
         if (this.host.hooks().optionsKnown(slot.id) || slot.codexOptionsDirty) {
           await this.host.readOptions(slot.id)
         }

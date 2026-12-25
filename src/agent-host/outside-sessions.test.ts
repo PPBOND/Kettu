@@ -257,7 +257,7 @@ describe('claudeOutside Codex rollout discovery', () => {
     )
 
     const reader = claudeOutside({
-      platform: 'darwin',
+      platform: process.platform,
       home: root,
       env: async () => ({}),
       codexEnv: async () => ({ CODEX_HOME: codexHomeDir }),

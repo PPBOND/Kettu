@@ -1,10 +1,6 @@
 import { expect, it } from 'vitest'
-import {
-  addParallelSibling,
-  connectWorkflowSteps,
-  defaultWorkflowYaml,
-  patchWorkflowStep,
-} from '@shared/workflow-ast'
+import { connectWorkflowSteps, defaultWorkflowYaml, patchWorkflowStep } from '@shared/workflow-ast'
+import { addParallelSibling } from '@shared/workflow-ast-sibling'
 import { layoutFlow } from '../../renderer/src/features/tasks/flow-layout'
 import { parseWorkflow } from './format'
 

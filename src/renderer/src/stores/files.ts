@@ -52,6 +52,7 @@ import {
   openFileOnBotPage,
   revealFolderOnBotPage,
 } from '@renderer/features/bots/bot-open-targets'
+import { changesAny, reuseFileDiff, sameText } from './file-content'
 import { followFileReviewMoves, pruneRemovedFileReviews } from './file-reviews'
 import { useGitStore } from './git'
 import { hostPlatformById, useHostPlatformsStore } from './host-platforms'
@@ -2170,8 +2171,7 @@ function update(
   if (index < 0) return
   const now = files[index]!
   const patch = typeof change === 'function' ? change(now) : change
-  const fields = Object.keys(patch) as (keyof OpenFile)[]
-  if (fields.every((field) => Object.is(now[field], patch[field]))) return
+  if (!changesAny(now, patch)) return
   setFiles(projectPath, files.with(index, { ...now, ...patch }))
 }
 
@@ -2287,16 +2287,7 @@ async function readOpenFile(
       if (!shouldRenew && sameMedia(now.content, content)) return { error: null, missing: false }
       // An SVG's picture has no text to set the edits against; they wait for its source.
       if (!now.dirty || !buffer || content.kind === 'media') {
-        if (
-          !now.changedOnDisk &&
-          !now.missing &&
-          content.kind === 'text' &&
-          content.version &&
-          now.content?.kind === 'text' &&
-          now.content.version === content.version &&
-          now.content.editable === content.editable &&
-          now.content.path === content.path
-        ) {
+        if (!now.changedOnDisk && !now.missing && sameText(now.content, content)) {
           return { error: null }
         }
         return {
@@ -2800,40 +2791,18 @@ export function refreshFiles(projectPath: string): void {
   }
 }
 
-/** A re-read with the same contents can keep the snapshot used by the renderer's caches. */
-export function reuseFileDiff(previous: FileDiff | null | undefined, next: FileDiff): FileDiff {
-  return previous &&
-    previous.path === next.path &&
-    previous.oldText === next.oldText &&
-    previous.newText === next.newText &&
-    previous.binary === next.binary &&
-    previous.tooLarge === next.tooLarge
-    ? previous
-    : next
-}
-
 async function readDiff(projectPath: string, target: DiffTarget): Promise<void> {
   const key = diffKey(projectPath, diffId(target))
   const gen = ++nextDiffReadGen
   diffReadGens.set(key, gen)
   const settle = (change: Partial<DiffView>): void => {
     if (diffReadGens.get(key) !== gen) return
-    useFilesStore.setState((s) =>
-      s.diffs[key]
-        ? {
-            diffs: {
-              ...s.diffs,
-              [key]: {
-                ...s.diffs[key],
-                ...change,
-                ...(change.result
-                  ? { result: reuseFileDiff(s.diffs[key]!.result, change.result) }
-                  : {}),
-              },
-            },
-          }
-        : {},
-    )
+    useFilesStore.setState(({ diffs }) => {
+      const now = diffs[key]
+      if (!now) return {}
+      const result = change.result ? reuseFileDiff(now.result, change.result) : now.result
+      return { diffs: { ...diffs, [key]: { ...now, ...change, result } } }
+    })
   }
   try {
     const { path, oldPath, ref, baseRef, repoPath, toWorkingTree } = target

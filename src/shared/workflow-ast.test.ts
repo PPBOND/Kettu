@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
   upgradeWorkflowYamlToV2,
-  addParallelSibling,
   addParallelSplit,
   addWorkflowStep,
   connectWorkflowSteps,
@@ -12,6 +11,7 @@ import {
   patchWorkflowStep,
   removeWorkflowStep,
 } from './workflow-ast'
+import { addParallelSibling } from './workflow-ast-sibling'
 
 it('round-trips the fork execution scope and parallel starts through the lossless editor', () => {
   const raw = `# Keep this workflow comment

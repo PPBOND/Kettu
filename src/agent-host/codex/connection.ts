@@ -14,6 +14,7 @@ import {
   type ProgramRun,
 } from '../adapter-install'
 import type { LaunchSpec } from '../catalog'
+import { PROVIDER_KEY_DATA } from '../claude/request-errors'
 import {
   AgentRequestError,
   optionAnswer,
@@ -1041,9 +1042,7 @@ export class CodexConnection implements AgentConnection {
   /** 限额接口实时返回的较新套餐标签，防止后续 `refreshToken: false` 读旧 JWT 时倒退覆盖。 */
   private limitPlanOverride: { email: string | null; label: string } | null = null
   /** The account read under way, which everyone who asks meanwhile shares. */
-  private accountRead: { renewing: boolean; result: Promise<AgentAccount | null> } | null = null
-  /** When a renewal may be asked for again after one that failed. */
-  private retryRenewalAt = 0
+  private accountRead: Promise<AgentAccount | null> | null = null
   /** 首轮 initialize 发起的账号查询，供启动阶段 readAuthStatus 复用，避免重复发 RPC。 */
   private initialAccountRead: Promise<AgentAccount | null> | null = null
   /** 递增序号，防止并发 account/read 乱序返回时用旧结果覆盖新结果。 */
@@ -1115,6 +1114,14 @@ export class CodexConnection implements AgentConnection {
 
   get closeReason(): string | undefined {
     return this.rpc.closeReason
+  }
+
+  get cutOff(): boolean {
+    return this.rpc.cutOff
+  }
+
+  unanswered(): Promise<void> | null {
+    return this.rpc.unanswered()
   }
 
   private closedError(): AgentRequestError {
@@ -1389,25 +1396,22 @@ export class CodexConnection implements AgentConnection {
     // Voids the reads under way, also one that only waits for the sign-in file.
     this.accountAppliedSeq = ++this.accountReadSeq
     this.limitPlanOverride = null
-    this.retryRenewalAt = 0
   }
 
-  /** Only a completed external login requests a guarded credential reload. */
-  async readAuthStatus(options?: { force?: boolean }): Promise<void> {
+  /**
+   * Reads the account app-server is signed in to, from its memory. It is never asked to renew the
+   * sign-in for that: it renews one by itself when a request needs it, and says neither here nor
+   * there whether an exchange it was asked for worked. A sign-in made since is loaded as it starts.
+   */
+  async readAuthStatus(): Promise<void> {
     const initial = this.initialAccountRead
     this.initialAccountRead = null
-    if (!options?.force && initial) {
-      await initial
-      return
-    }
-    await this.refreshAccount(options?.force)
+    await (initial ?? this.refreshAccount())
   }
 
-  private async readAccountRpc(renewing: boolean, seq: number): Promise<GetAccountResponse | null> {
+  private async readAccountRpc(seq: number): Promise<GetAccountResponse | null> {
     try {
-      const response = await this.call<GetAccountResponse>('account/read', {
-        refreshToken: renewing,
-      })
+      const response = await this.call<GetAccountResponse>('account/read', { refreshToken: false })
       if (response.account || !response.requiresOpenaiAuth || this.account?.kind !== 'account') {
         return response
       }
@@ -1415,10 +1419,9 @@ export class CodexConnection implements AgentConnection {
       if (this.isClosed || (error instanceof AgentRequestError && error.kind === 'closed'))
         throw error
     }
-    // An empty response can also follow a failed OAuth exchange. Never infer logout from it alone.
+    // An empty answer can also follow an exchange that failed: it alone says no sign-out.
     if (seq !== this.accountReadSeq) return null
-    if (renewing) this.retryRenewalAt = Date.now() + 60_000
-    this.hooks.log('warn', 'Rechecking Codex account without requesting token refresh')
+    this.hooks.log('warn', 'Codex named no account any more; asking once more')
     const retry = await this.call<GetAccountResponse>('account/read', { refreshToken: false })
     const identity = this.confirmedIdentity
     if (
@@ -1472,7 +1475,6 @@ export class CodexConnection implements AgentConnection {
     }
     const prev = this.account
     if (workspaceChanged || prev?.kind !== account.kind || prev.email !== account.email) {
-      this.retryRenewalAt = 0
       this.identityEpoch++
     }
     this.account = account
@@ -1532,23 +1534,15 @@ export class CodexConnection implements AgentConnection {
     return this.applyAccountResponse(response, id)
   }
 
-  /**
-   * Reads the account, once for all who ask meanwhile. `force` has app-server load the sign-in
-   * again or renew it, but not within a minute of a renewal that failed: the refresh token may
-   * be spent already, and asking again only spends it twice.
-   */
-  private refreshAccount(force = false): Promise<AgentAccount | null> {
-    const renewing =
-      force &&
-      Date.now() >= this.retryRenewalAt &&
-      (this.account === null || this.account.kind === 'account')
-    if (this.accountRead && (!renewing || this.accountRead.renewing)) return this.accountRead.result
+  /** Reads the account, once for all who ask meanwhile. */
+  private refreshAccount(): Promise<AgentAccount | null> {
+    if (this.accountRead) return this.accountRead
     const seq = ++this.accountReadSeq
-    const result = this.readAccountRpc(renewing, seq)
+    const result = this.readAccountRpc(seq)
       .then((response): AgentAccount | null | Promise<AgentAccount | null> => {
         if (this.isClosed) return null
         // Startup can be superseded by account/updated before its first RPC completes.
-        if (seq !== this.accountReadSeq) return this.accountRead?.result ?? this.account
+        if (seq !== this.accountReadSeq) return this.accountRead ?? this.account
         if (response) return this.takeAccountResponse(response, seq)
         if (this.account) this.hooks.account(this.account)
         return this.account
@@ -1556,15 +1550,15 @@ export class CodexConnection implements AgentConnection {
       .catch((error: unknown) => {
         if (this.isClosed || (error instanceof AgentRequestError && error.kind === 'closed'))
           return null
-        if (seq !== this.accountReadSeq) return this.accountRead?.result ?? this.account
+        if (seq !== this.accountReadSeq) return this.accountRead ?? this.account
         this.hooks.log('warn', 'Could not verify the Codex account')
         this.hooks.authState?.('unknown')
         return null
       })
       .finally(() => {
-        if (this.accountRead?.result === result) this.accountRead = null
+        if (this.accountRead === result) this.accountRead = null
       })
-    this.accountRead = { renewing, result }
+    this.accountRead = result
     return result
   }
 
@@ -1924,9 +1918,6 @@ export class CodexConnection implements AgentConnection {
   async newSession(cwd: string, options: SessionOptions = {}): Promise<OpenedSession> {
     const codexProvider = options.providerLaunch?.codexThreadConfig
     const explicitProvider = explicitCodexModelProvider(options)
-    if (options.hidden === 'options') {
-      if (this.accountRead?.renewing) await this.accountRead.result.catch(() => {})
-    }
     if (!codexProvider && !isCustomModelProvider(explicitProvider)) await this.requireSignIn()
     // A read of the agent's options has nobody waiting on it, so it lists what Codex offers now.
     if (options.hidden === 'options') await this.readModels({ force: true })
@@ -4238,6 +4229,7 @@ export class CodexConnection implements AgentConnection {
       models: tokens && record.settings.model ? [{ model: record.settings.model, tokens }] : [],
       ...(turn.id ? { turnId: turn.id } : {}),
       ...(markerSuggestion ? { markerSuggestion } : {}),
+      ...(ownSignIn ? {} : { gateway: true }),
     }
     const userCancelled =
       matchesPrompt && (prompting.cancel || prompting.interruptedTurnId !== null)
@@ -4337,10 +4329,11 @@ export class CodexConnection implements AgentConnection {
     const status = turnErrorStatus(error)
     const message = providerErrorMessage(error?.message) ?? t('codex.turnFailed')
     const detail = providerErrorMessage(error?.message, error?.additionalDetails) ?? message
-    if (isSignInError(error, ownSignIn)) {
-      return new AgentRequestError('auth_required', detail)
-    }
+    const refused = isSignInError(error, ownSignIn)
+    if (refused && ownSignIn) return new AgentRequestError('auth_required', detail)
     return new AgentRequestError('agent_error', detail, null, {
+      // A gateway refuses its own key, never the sign-in Codex keeps.
+      ...(refused ? PROVIDER_KEY_DATA : {}),
       codexErrorInfo: info,
       ...(typeof status === 'number' ? { status } : {}),
       message,
@@ -5432,7 +5425,7 @@ export class CodexConnection implements AgentConnection {
   }
 
   async readLimits(): Promise<PlanLimit[]> {
-    if (this.accountRead) await this.accountRead.result
+    await this.accountRead
     const identity = this.identityEpoch
     const response = await this.call<GetAccountRateLimitsResponse>('account/rateLimits/read')
     if (identity !== this.identityEpoch || this.isClosed) return []

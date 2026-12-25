@@ -70,6 +70,32 @@ async function storedTokens(folder: string): Promise<Record<string, unknown> | n
   return text === null ? null : object(object(parseSignIn(text))?.tokens)
 }
 
+/** Codex renews an access token this long before it ends... */
+const RENEW_BEFORE_MS = 5 * 60_000
+/** ...and one that does not say when it ends this long after the last renewal. */
+const RENEW_AFTER_MS = 8 * 24 * 60 * 60_000
+
+/**
+ * Whether Codex renews the ChatGPT sign-in `folder` keeps before the next request it needs it for,
+ * by the rule Codex goes by (CLI 0.179). Null when the folder does not tell, as with a sign-in in
+ * the system's credential store. Only times are read, and nothing is asked of anyone.
+ */
+export async function codexRenewalDue(folder: string, now: number): Promise<boolean | null> {
+  try {
+    const text = await readSignInFile(path.join(folder, 'auth.json'))
+    if (text === null) return null
+    const file = object(parseSignIn(text))
+    const tokens = object(file?.tokens)
+    if (!tokens) return false
+    const ends = number(claims(tokens.access_token)?.exp)
+    if (ends !== null) return ends * 1000 <= now + RENEW_BEFORE_MS
+    const renewed = time(file?.last_refresh)
+    return renewed === null ? null : renewed <= now - RENEW_AFTER_MS
+  } catch {
+    return null
+  }
+}
+
 /** The workspace the CLI's sign-in is for, by the vendor's own id. */
 function workspaceOf(tokens: Record<string, unknown> | null): string | null {
   // 多工作空间（含 Enterprise）登录时，CLI 在 `tokens.account_id` 记录当前选中的工作空间 ID。

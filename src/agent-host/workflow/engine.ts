@@ -17,7 +17,6 @@ import {
   DELIVERABLE_PATH_CHARS,
   MAX_TASK_NOTES,
   MAX_TASK_STEPS,
-  MAX_WORKFLOW_ROUNDS,
   isBackArrow,
   workflowStartIds,
   isInAutoModelPool,
@@ -30,7 +29,6 @@ import {
   withStepRoles,
   workflowShortName,
   type AutoModelCandidate,
-  type AutoPoolSource,
   type BlockedReason,
   type CheckLine,
   type CheckNext,
@@ -46,8 +44,6 @@ import {
   type StepInputAttachment,
   type StepTools,
   type StepUserInput,
-  type TaskCircuitBreaker,
-  type TaskStepModelPolicy,
   type Workflow,
   type WorkflowDefaultStepAgent,
   type WorkflowOutcome,
@@ -84,9 +80,7 @@ import {
   type RemoteSessionSummary,
 } from '@shared/host-dispatch'
 import {
-  CODEX_COLLABORATION_OPTION_ID,
   explicitTaskPermission,
-  modeOptionIdFor,
   narrowTaskPermissionPolicy,
   resolveStepPermissionPolicy,
   type TaskPermissionPolicy,
@@ -100,7 +94,6 @@ import { HostError, invalidParams, notFound, SESSION_CLOSING } from '../errors'
 import { t } from '../i18n'
 import type { ResolveAgentInboxOptions } from '../inbox/store'
 import { isInside, pathKey, samePath } from '../paths'
-import { SYNTHETIC_MODE_ID } from '../session-updates'
 import type { LogFn, WorktreeRecord } from '../storage'
 import type { SessionStart } from '../turn-origin'
 import {
@@ -117,11 +110,12 @@ import { BranchWorktrees, type TaskWorktreeRemoval } from './branch-worktrees'
 import { endMergeRefusal } from './end-merge'
 import type { MergeResult, TaskGit } from './git'
 import { parseWorkflow } from './format'
-import { arrowKey, forwardReach, outcomeOf, sendBackEdit, sendBackLimit, stepOf } from './graph'
+import { arrowKey, forwardReach, outcomeOf, sendBackLimit, setSendBackLimit, stepOf } from './graph'
 import { mergeWorkflowOptions } from './host-agents'
 import type { ResolvedWorkflow, WorkflowLibrary } from './library'
 import {
   applyTaskPinAndArchive,
+  newLane,
   TASK_ID,
   type HeldPick,
   type LaneRecord,
@@ -177,12 +171,22 @@ import {
   pickRemoteAgent,
   remoteSessionKey,
   remoteSessionOptions,
-  explicitRemoteProject,
   resolveRemoteProject,
+  runsAsFirst,
   stepTargetSpecs,
 } from './remote'
 import { beginLaunch, launchUnanswered, startMissed } from './remote-launch'
 import { checkRoleUses, missingRolesText, type RoleHost, type RoleUse } from './role-check'
+import {
+  autoPoolOf,
+  circuitBreakerOf,
+  defaultStepAgentOf,
+  permissionOf,
+  placementOf,
+  settledPlacement,
+  splitMode,
+  stepModelOf,
+} from './start-choices'
 import {
   isMultiRepoWorktree,
   pathPlatformFor,
@@ -1557,18 +1561,8 @@ export class TaskEngine implements TaskSessionHooks {
       ...approved,
       workflow: withStepRoles(approved.workflow, params.stepRoles),
     }
-    const requestedPlacement = params.placement ?? resolved.workflow.placement
-    const single = requestedPlacement?.mode === 'single' ? requestedPlacement : null
-    const singleRemote =
-      !!single &&
-      !isSelfHostRef(
-        single.host,
-        this.deps.remote?.selfHostId() ?? '',
-        this.deps.remote?.selfHostName() ?? '',
-      )
-    const sourceProject =
-      !singleRemote && single?.project ? single.project.trim() : params.projectPath
-    const projectPath = await this.deps.resolveProject(sourceProject)
+    const placed = placementOf(params, resolved.workflow, (host) => this.isSelf(host))
+    const projectPath = await this.deps.resolveProject(placed.projectPath)
     const starts = workflowStartIds(resolved.workflow)
     const first = stepOf(resolved.workflow, starts[0]!)!
     const initialPins: Record<string, StepPick> = {
@@ -1587,37 +1581,14 @@ export class TaskEngine implements TaskSessionHooks {
         )
       }
     }
-    const targetChoices = { pins: initialPins, placement: requestedPlacement }
+    const targetChoices = { pins: initialPins, placement: placed.requested }
     const firstHostSpec = stepTargetSpecs(targetChoices, first, workflowPins).host
     const firstIsRemote =
-      first.by === 'agent' &&
-      firstHostSpec !== null &&
-      !isSelfHostRef(
-        firstHostSpec,
-        this.deps.remote?.selfHostId() ?? '',
-        this.deps.remote?.selfHostName() ?? '',
-      )
+      first.by === 'agent' && firstHostSpec !== null && !this.isSelf(firstHostSpec)
     const agents = this.deps.agents()
-    const hostDefaultPool = this.deps.library.autoModelPool()
-    const explicitTaskPool = params.stepModel?.mode === 'auto' ? params.stepModel.pool : undefined
-    const hasExplicitTaskPool = explicitTaskPool !== undefined
-    const effectivePool: AutoModelCandidate[] | null = hasExplicitTaskPool
-      ? normalizeAutoModelPool(explicitTaskPool)
-      : hostDefaultPool !== null
-        ? hostDefaultPool.map((c) => ({ ...c }))
-        : null
-    const autoPoolSource: AutoPoolSource | null = hasExplicitTaskPool
-      ? 'override'
-      : hostDefaultPool !== null
-        ? 'settings'
-        : null
-    const rawDefaultStepAgent = this.deps.defaultStepAgent?.() ?? DEFAULT_WORKFLOW_STEP_AGENT
-    const defaultStepAgent: WorkflowDefaultStepAgent =
-      params.stepModel?.mode === 'auto'
-        ? { mode: 'auto' }
-        : params.stepModel?.mode === 'follow'
-          ? { mode: 'session' }
-          : rawDefaultStepAgent
+    const autoPool = autoPoolOf(params, this.deps.library.autoModelPool())
+    const effectivePool = autoPool.pool
+    const defaultStepAgent = defaultStepAgentOf(params, this.deps.defaultStepAgent?.())
     let origin: StepPick | null = null
     if (params.stepModel?.mode === 'follow' && params.stepModel.pick) {
       origin = { ...params.stepModel.pick }
@@ -1634,66 +1605,17 @@ export class TaskEngine implements TaskSessionHooks {
       // 从新建会话页主动发起且未切 Auto 时，记录托盘所选 Agent/自定义模型/Effort 供 Follow session 沿用。
       origin = this.deps.pickOf(params.agentId, params.options)
     }
-    // Snapshot Auto/Follow policy onto stepModel so subsequent Settings edits never mutate this task.
-    const stepModel: TaskStepModelPolicy | null = params.stepModel
-      ? params.stepModel.mode === 'auto'
-        ? {
-            mode: 'auto',
-            pool: effectivePool ? effectivePool.map((c) => ({ ...c })) : null,
-            ...(autoPoolSource ? { poolSource: autoPoolSource } : {}),
-          }
-        : params.stepModel.mode === 'follow'
-          ? {
-              mode: 'follow',
-              ...(origin ? { pick: { ...origin } } : {}),
-            }
-          : structuredClone(params.stepModel)
-      : defaultStepAgent.mode === 'auto' && effectivePool !== null
-        ? {
-            mode: 'auto',
-            pool: effectivePool.map((c) => ({ ...c })),
-            ...(autoPoolSource ? { poolSource: autoPoolSource } : {}),
-          }
-        : null
+    const stepModel = stepModelOf(params, defaultStepAgent, origin, autoPool)
     const ignorePlanLimits = params.ignorePlanLimits === true
 
     // Capture explicit permission intent from the caller's original params before any agent switch.
-    const rawModeKey = modeOptionIdFor(params.agentId)
-    const rawUnrankedModeKey =
-      rawModeKey === null && typeof params.options.mode === 'string' ? 'mode' : null
-    const explicitModeValue =
-      rawModeKey !== null && typeof params.options[rawModeKey] === 'string'
-        ? (params.options[rawModeKey] as string)
-        : rawUnrankedModeKey !== null
-          ? (params.options[rawUnrankedModeKey] as string)
-          : typeof params.options[SYNTHETIC_MODE_ID] === 'string'
-            ? (params.options[SYNTHETIC_MODE_ID] as string)
-            : undefined
-    const codexPlanning =
-      harnessOf(params.agentId) === 'codex' &&
-      params.options[CODEX_COLLABORATION_OPTION_ID] === 'plan'
-    // A run's own choice, then the mode the user saved on the library workflow, then what the
-    // run inherits: the tray's mode in its options, else the originating session's.
-    const savedPermission =
-      given || params.permissionMode !== undefined
-        ? null
-        : this.deps.library.permission(resolved.id)
-    const chosenPermission =
-      params.permissionMode !== undefined && params.permissionMode !== 'inherit'
-        ? params.permissionMode
-        : savedPermission
-    const explicitOrSourcePermission: TaskPermissionPolicy | null = chosenPermission
-      ? explicitTaskPermission({ permissionMode: chosenPermission })
-      : codexPlanning
-        ? explicitTaskPermission({ permissionMode: 'ask' })
-        : explicitModeValue !== undefined
-          ? explicitTaskPermission({ agentId: params.agentId, mode: explicitModeValue })
-          : from
-            ? ((await this.deps.sourcePermission?.(from.sessionId)) ?? null)
-            : null
+    const asked = splitMode(params.agentId, params.options, harnessOf(params.agentId) === 'codex')
+    const saved = given || params.permissionMode ? null : this.deps.library.permission(resolved.id)
+    const own = permissionOf(params, saved, asked)
+    const inherited = own === undefined && from ? this.deps.sourcePermission?.(from.sessionId) : own
+    const explicitOrSourcePermission = (await inherited) ?? null
 
-    const firstPin = initialPins[first.id] ?? workflowPins[first.id]
-    const firstPinned = Boolean(firstPin)
+    const firstPinned = Boolean(initialPins[first.id] ?? workflowPins[first.id])
     const firstExplicit = firstPinned || first.role !== undefined
     const firstDefault =
       first.by === 'agent' && !firstIsRemote && !firstPinned
@@ -1810,20 +1732,7 @@ export class TaskEngine implements TaskSessionHooks {
       const inheritedOptions = from
         ? ((await this.deps.sourceOptions?.(from.sessionId, effectiveAgentId)) ?? {})
         : {}
-      const strippedOptions: Record<string, string | boolean> = {}
-      if (effectiveAgentId === params.agentId) {
-        for (const [id, value] of Object.entries(params.options)) {
-          if (
-            id === SYNTHETIC_MODE_ID ||
-            (rawModeKey !== null && id === rawModeKey) ||
-            (rawUnrankedModeKey !== null && id === rawUnrankedModeKey) ||
-            (codexPlanning && id === CODEX_COLLABORATION_OPTION_ID)
-          ) {
-            continue
-          }
-          strippedOptions[id] = value
-        }
-      }
+      const strippedOptions = effectiveAgentId === params.agentId ? asked.rest : {}
       startOptions = mergeWorkflowOptions(null, effectiveAgentId, inheritedOptions, strippedOptions)
     }
     if (
@@ -1850,34 +1759,18 @@ export class TaskEngine implements TaskSessionHooks {
     const anyRemote = resolved.workflow.steps.some((step) => {
       if (step.by !== 'agent') return false
       const spec = stepTargetSpecs(targetChoices, step, workflowPins).host
-      return (
-        spec !== null &&
-        !isSelfHostRef(
-          spec,
-          this.deps.remote?.selfHostId() ?? '',
-          this.deps.remote?.selfHostName() ?? '',
-        )
-      )
+      return spec !== null && !this.isSelf(spec)
     })
-    if (singleRemote || anyRemote) await this.refreshRemoteTargets(true)
-    let placement = requestedPlacement
-    if (singleRemote && single) {
-      const target = findRemoteTarget(this.remoteTargets, single.host)
-      if (!target?.hostId)
-        throw invalidParams(t('tasks.placementHostUnknown', { host: single.host }))
-      const project = single.project ? explicitRemoteProject(target.projects, single.project) : null
-      if (!project) throw invalidParams(t('tasks.placementProjectRequired', { host: single.host }))
-      placement = { mode: 'single', host: target.hostId, project }
-    } else if (single) {
-      placement = { mode: 'single', host: 'local', project: projectPath }
-    }
+    if (placed.remote || anyRemote) await this.refreshRemoteTargets(true)
+    const placement = settledPlacement(placed, projectPath, this.remoteTargets)
     if (this.closed) throw new Error('Workflow engine is closed')
     const explicitTitle = params.title?.trim()
     const shouldGenerateDirectTitle = !explicitTitle && !from
     const worktrees = this.deps.worktrees
-    const requestedWorktree = sourceProject === params.projectPath ? params.worktree : undefined
+    const requestedWorktree =
+      placed.projectPath === params.projectPath ? params.worktree : undefined
     const hasWorktree =
-      !singleRemote &&
+      !placed.remote &&
       worktrees !== null &&
       requestedWorktree !== false &&
       (Boolean(requestedWorktree?.repositories?.length) ||
@@ -1885,7 +1778,7 @@ export class TaskEngine implements TaskSessionHooks {
     if (this.closed) throw new Error('Workflow engine is closed')
     const titlePromise: Promise<string> = explicitTitle
       ? Promise.resolve(explicitTitle)
-      : from && !singleRemote
+      : from && !placed.remote
         ? Promise.resolve()
             .then(() => this.deps.titleTask(from.sessionId, params.text, params.language))
             .then((title) => title ?? resolved.name)
@@ -1928,29 +1821,8 @@ export class TaskEngine implements TaskSessionHooks {
     const title = titleResult.value
     const worktree = createdWorktree
     const now = this.now()
-    const main: LaneRecord = {
-      id: MAIN,
-      parent: null,
-      worktree,
-      base: null,
-      state: 'open',
-      createdAt: now,
-    }
-    const effectiveMaxRounds =
-      params.maxRounds !== undefined ? params.maxRounds : (resolved.workflow.maxRounds ?? null)
-    const effectiveMaxDurationMinutes =
-      params.maxDurationMinutes !== undefined
-        ? params.maxDurationMinutes
-        : (resolved.workflow.maxDurationMinutes ?? null)
-    const circuitBreaker: TaskCircuitBreaker | null =
-      effectiveMaxRounds !== null || effectiveMaxDurationMinutes !== null
-        ? {
-            maxRounds: effectiveMaxRounds,
-            maxDurationMinutes: effectiveMaxDurationMinutes,
-            tripped: null,
-            pausedMs: 0,
-          }
-        : null
+    const main = newLane(MAIN, null, worktree, null, now)
+    const circuitBreaker = circuitBreakerOf(params, resolved.workflow)
     const task: TaskRecord = {
       id: `t-${this.random().padEnd(12, '0').slice(0, 12)}`,
       projectPath,
@@ -1974,7 +1846,7 @@ export class TaskEngine implements TaskSessionHooks {
       ...(permission ? { permission } : {}),
       ...(stepModel ? { stepModel } : {}),
       ...(effectivePool !== null ? { autoPool: effectivePool.map((c) => ({ ...c })) } : {}),
-      ...(autoPoolSource !== null ? { autoPoolSource } : {}),
+      ...(autoPool.source !== null ? { autoPoolSource: autoPool.source } : {}),
       ...(ignorePlanLimits ? { ignorePlanLimits: true } : {}),
       ...(circuitBreaker ? { circuitBreaker } : {}),
       pins: structuredClone(initialPins),
@@ -2073,14 +1945,7 @@ export class TaskEngine implements TaskSessionHooks {
     }
     for (const target of targets) {
       const id = `${target}~${task.lanes.length}`
-      task.lanes.push({
-        id,
-        parent: parent.id,
-        worktree: null,
-        base,
-        state: 'open',
-        createdAt: this.now(),
-      })
+      task.lanes.push(newLane(id, parent.id, null, base, this.now()))
       this.activate(task, target, id, {})
     }
   }
@@ -2697,12 +2562,13 @@ export class TaskEngine implements TaskSessionHooks {
   private isRemoteStep(task: TaskRecord, step: WorkflowStep): boolean {
     if (step.by !== 'agent') return false
     const specs = stepTargetSpecs(task, step, this.deps.library.pins(task.workflowId))
-    if (specs.host === null) return false
-    return !isSelfHostRef(
-      specs.host,
-      this.deps.remote?.selfHostId() ?? '',
-      this.deps.remote?.selfHostName() ?? '',
-    )
+    return specs.host !== null && !this.isSelf(specs.host)
+  }
+
+  /** Whether `host` names this computer. */
+  private isSelf(host: string): boolean {
+    const { remote } = this.deps
+    return isSelfHostRef(host, remote?.selfHostId() ?? '', remote?.selfHostName() ?? '')
   }
 
   /** 判断整条 Task 是否包含任何远端步骤或活跃远端轮次。 */
@@ -2726,9 +2592,7 @@ export class TaskEngine implements TaskSessionHooks {
         projectPath: string | null
       } {
     const specs = stepTargetSpecs(task, step, this.deps.library.pins(task.workflowId))
-    const selfId = this.deps.remote?.selfHostId() ?? ''
-    const selfName = this.deps.remote?.selfHostName() ?? ''
-    if (specs.host === null || isSelfHostRef(specs.host, selfId, selfName)) {
+    if (specs.host === null || this.isSelf(specs.host)) {
       return { kind: 'local' }
     }
     if (!this.deps.remote) {
@@ -2877,16 +2741,8 @@ export class TaskEngine implements TaskSessionHooks {
           waiting.blocked = selected.blocked
           continue
         }
-        // A single-computer task runs its first steps there with the model, effort and speed the
-        // user chose for them, as a local first step runs with them.
-        const chosen =
-          !explicitPick &&
-          pickedBy.kind === 'first' &&
-          task.first.manual &&
-          task.placement?.mode === 'single' &&
-          selected.pick.agentId === task.first.agentId
-            ? this.inheritedPick(task)
-            : selected.pick
+        const first = !explicitPick && pickedBy.kind === 'first' && runsAsFirst(task, selected.pick)
+        const chosen = first ? this.inheritedPick(task) : selected.pick
         // 退回重做且目标主机、项目和 Agent 均未变化时，复用同一远端会话保留上下文。
         const resumeRemote =
           previous?.sessionId &&
@@ -8018,18 +7874,7 @@ export class TaskEngine implements TaskSessionHooks {
   ): Promise<TaskView> {
     return this.locked(async () => {
       const task = this.task(taskId)
-      if (afterRoundId !== undefined) {
-        const round = task.rounds.findLast((item) => item.stepId === stepId)
-        if (
-          task.status !== 'running' ||
-          task.ending ||
-          round?.id !== afterRoundId ||
-          stepOf(task.workflow, stepId)?.by !== 'agent' ||
-          !LIVE.has(round.state)
-        ) {
-          throw new HostError('conflict', t('tasks.cannotPin'))
-        }
-      } else if (!canPinStep(task, stepId)) {
+      if (!canPinStep(task, stepId, afterRoundId)) {
         throw new HostError('conflict', t('tasks.cannotPin'))
       }
       const hadTaskPin = Boolean(task.pins[stepId])
@@ -8304,24 +8149,9 @@ export class TaskEngine implements TaskSessionHooks {
   setSendBackLimit(taskId: string, stepId: string, name: string, limit: number): Promise<TaskView> {
     return this.locked(async () => {
       const task = this.task(taskId)
-      if (task.status !== 'running' || task.ending)
-        throw new HostError('conflict', t('tasks.ended'))
-      if (task.circuitBreaker?.tripped) throw new HostError('conflict', t('tasks.pausedByBreaker'))
-      const step = stepOf(task.workflow, stepId)
-      if (!step) throw notFound(t('tasks.noStep'))
-      const outcome = step.outcomes.find((item) => item.name === name)
-      if (!outcome || step.by !== 'agent' || !isBackArrow(task.workflow, stepId, outcome)) {
-        throw invalidParams(t('tasks.noOutcome', { step: step.name, outcome: name }))
+      if (setSendBackLimit(task, stepId, name, limit)) {
+        return this.retryUnlocked(taskId, stepId, null)
       }
-      const key = arrowKey(stepId, name)
-      const { min, resume } = sendBackEdit(task, stepId, name)
-      if (!Number.isInteger(limit) || limit < min || limit > MAX_WORKFLOW_ROUNDS) {
-        throw invalidParams(t('tasks.arrowLimitRange', { min, max: MAX_WORKFLOW_ROUNDS }))
-      }
-      task.sendBackLimits ??= {}
-      task.sendBackLimits[key] = limit
-      delete task.extra[key]
-      if (resume) return this.retryUnlocked(taskId, stepId, null)
       this.save(task)
       return this.view(task)
     })

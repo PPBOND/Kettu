@@ -879,6 +879,11 @@ import {
   DROPPED_CALLS_KEPT,
 } from './sessions/constants'
 import { sanitizedTitle, fallbackTitle, isIgnoredCodexTitle } from './sessions/titles'
+import { restoreCodexRootTitles } from './sessions/codex-root-titles'
+import {
+  enrichWorkflowToolPatch,
+  restoreReplayedWorkflowToolPatch,
+} from './sessions/workflow-tool-patches'
 import {
   sessionWithPage,
   isConversationEntry,
@@ -2151,6 +2156,7 @@ export class SessionManager {
     deps.agents.hooks = {
       liveSessions: (agentId) => this.connectedCount(agentId),
       activeSessions: (agentId) => this.connectedCount(agentId, false),
+      attachedSessions: (agentId) => this.attachedCount(agentId),
       busySessions: (agentId) => this.busyCount(agentId),
       activeTurnSessions: (agentId) => this.activeTurnCount(agentId),
       agentExited: (agentId, info) => this.agentExited(agentId, info),
@@ -2292,33 +2298,12 @@ export class SessionManager {
     }
   }
 
-  // Older Codex child replies could mark the parent as a subagent and replace its
-  // generated title with "root". Check the old metadata before fill() removes it.
   private async restoreCodexRootTitles(): Promise<void> {
-    const store = this.deps.threads
-    if (!store?.head || !store.titleEntries) return
-    const changed: string[] = []
-    for (const record of this.records.values()) {
-      if (
-        record.origin !== 'user' ||
-        record.parentId !== null ||
-        record.customTitle !== undefined ||
-        record.titleSource === 'given' ||
-        !isReservedCodexTitle(record.title) ||
-        harnessOf(record.agentId) !== 'codex'
-      )
-        continue
-      const head = await this.readHead(record)
-      if (!head?.session.subagent) continue
-      const stored = await store.titleEntries(record.id).catch(() => null)
-      if (!stored || !this.isCurrent(record, stored.head)) continue
-      const first = stored.entries.find((entry) => entry.kind === 'user')
-      const title = first && sanitizedTitle(fallbackTitle(first.content))
-      if (!title || isReservedCodexTitle(title)) continue
-      record.title = title
-      changed.push(record.id)
-    }
-    if (changed.length) this.saveIndex(changed)
+    const changed = await restoreCodexRootTitles(this.records.values(), this.deps.threads, {
+      readHead: (record) => this.readHead(record),
+      isCurrent: (record, head) => this.isCurrent(record, head),
+    })
+    if (changed.length > 0) this.saveIndex(changed)
   }
 
   async flush(): Promise<void> {
@@ -2721,6 +2706,13 @@ export class SessionManager {
       if (live.record.agentId === agentId && CONNECTED.has(live.thread.session.status)) count++
     }
     return count
+  }
+
+  private attachedCount(agentId: AgentId): number {
+    const holds = (live: Live): boolean =>
+      live.connection?.isClosed === false &&
+      (live.connectionAgentId ?? live.record.agentId) === agentId
+    return [...this.live.values()].filter(holds).length
   }
 
   /**
@@ -4122,9 +4114,9 @@ export class SessionManager {
         live.replayPlanItems = latestPlanWithLinks(live.thread)
       }
       if (!live.replaying && live.pendingWorkflowResults.length > 0) {
-        patch = this.enrichWorkflowToolPatch(live, patch)
+        patch = enrichWorkflowToolPatch(live, patch)
       } else if (live.replaying && live.replayWorkflowResults !== null) {
-        patch = this.restoreReplayedWorkflowToolPatch(live, patch)
+        patch = restoreReplayedWorkflowToolPatch(live, patch)
       }
       const { keeper } = live
       if (keeper && patch.op === 'entry.add') {
@@ -4455,123 +4447,6 @@ export class SessionManager {
       })
     }
     return kept.size > 0 ? kept : null
-  }
-
-  /** 在 `session/load` 重放期间，为省略输出的工作流卡片工具条目按 ID 恢复之前保留的 `structured` 与 `content`。 */
-  private restoreReplayedWorkflowToolPatch(live: Live, patch: Patch): Patch {
-    const saved = live.replayWorkflowResults
-    if (!saved) return patch
-    if (patch.op === 'entry.add') {
-      const entry = patch.entry
-      if (entry.kind !== 'tool' || (entry.status !== 'completed' && entry.status !== 'failed')) {
-        return patch
-      }
-      if (!workflowToolOfCall(entry.title, entry.rawInput)) return patch
-      const prior = saved.get(entry.id)
-      if (!prior) return patch
-      const needStructured = entry.structured === undefined && prior.structured !== undefined
-      const needContent = entry.content.length === 0 && prior.content.length > 0
-      if (!needStructured && !needContent) return patch
-      return {
-        op: 'entry.add',
-        entry: {
-          ...entry,
-          ...(needStructured ? { structured: prior.structured } : {}),
-          ...(needContent ? { content: prior.content } : {}),
-        },
-      }
-    }
-    if (patch.op === 'entry.update') {
-      const existing = live.thread.byId[patch.id]
-      if (existing?.kind !== 'tool') return patch
-      const changes = patch.changes as Partial<Omit<ToolEntry, 'id' | 'kind'>>
-      const nextStatus = changes.status ?? existing.status
-      if (nextStatus !== 'completed' && nextStatus !== 'failed') return patch
-      const title = typeof changes.title === 'string' ? changes.title : existing.title
-      const rawInput = changes.rawInput ?? existing.rawInput
-      if (!workflowToolOfCall(title, rawInput)) return patch
-      const prior = saved.get(patch.id)
-      if (!prior) return patch
-      const effectiveStructured = changes.structured ?? existing.structured
-      const effectiveContent = changes.content ?? existing.content
-      const needStructured = effectiveStructured === undefined && prior.structured !== undefined
-      const needContent = effectiveContent.length === 0 && prior.content.length > 0
-      if (!needStructured && !needContent) return patch
-      return {
-        op: 'entry.update',
-        id: patch.id,
-        changes: {
-          ...changes,
-          ...(needStructured ? { structured: prior.structured } : {}),
-          ...(needContent ? { content: prior.content } : {}),
-        },
-      }
-    }
-    return patch
-  }
-
-  /** 为终态工作流工具条目按 FIFO 补齐缺失的 `structured` 与 `content`，不覆盖已有输出。 */
-  private enrichWorkflowToolPatch(live: Live, patch: Patch): Patch {
-    const take = (tool: WorkflowCardTool) => {
-      const index = live.pendingWorkflowResults.findIndex((item) => item.tool === tool)
-      if (index < 0) return null
-      return live.pendingWorkflowResults.splice(index, 1)[0]!
-    }
-    if (patch.op === 'entry.add') {
-      const entry = patch.entry
-      if (entry.kind !== 'tool' || (entry.status !== 'completed' && entry.status !== 'failed')) {
-        return patch
-      }
-      const cardTool = workflowToolOfCall(entry.title, entry.rawInput)
-      if (!cardTool) return patch
-      const pending = take(cardTool)
-      if (!pending) return patch
-      const needStructured = entry.structured === undefined && pending.structured !== undefined
-      const needContent = entry.content.length === 0 && pending.text !== ''
-      if (!needStructured && !needContent) return patch
-      return {
-        op: 'entry.add',
-        entry: {
-          ...entry,
-          ...(needStructured ? { structured: pending.structured } : {}),
-          ...(needContent ? { content: [{ type: 'markdown', markdown: pending.text }] } : {}),
-        },
-      }
-    }
-    if (patch.op === 'entry.update') {
-      const existing = live.thread.byId[patch.id]
-      if (existing?.kind !== 'tool') return patch
-      const nextStatus = (patch.changes as Partial<ToolEntry>).status
-      if (
-        (nextStatus !== 'completed' && nextStatus !== 'failed') ||
-        existing.status === 'completed' ||
-        existing.status === 'failed'
-      ) {
-        return patch
-      }
-      const changes = patch.changes as Partial<Omit<ToolEntry, 'id' | 'kind'>>
-      const title = typeof changes.title === 'string' ? changes.title : existing.title
-      const rawInput = changes.rawInput ?? existing.rawInput
-      const cardTool = workflowToolOfCall(title, rawInput)
-      if (!cardTool) return patch
-      const pending = take(cardTool)
-      if (!pending) return patch
-      const effectiveStructured = changes.structured ?? existing.structured
-      const effectiveContent = changes.content ?? existing.content
-      const needStructured = effectiveStructured === undefined && pending.structured !== undefined
-      const needContent = effectiveContent.length === 0 && pending.text !== ''
-      if (!needStructured && !needContent) return patch
-      return {
-        op: 'entry.update',
-        id: patch.id,
-        changes: {
-          ...changes,
-          ...(needStructured ? { structured: pending.structured } : {}),
-          ...(needContent ? { content: [{ type: 'markdown', markdown: pending.text }] } : {}),
-        },
-      }
-    }
-    return patch
   }
 
   /**
@@ -20874,6 +20749,11 @@ export class SessionManager {
         continue
       }
       if (live.saved && this.holdReason(live) === null) {
+        // Between two turns: what waits goes next by itself, and opens the agent's session again.
+        if (this.hasRunnableUserQueue(live) || live.pendingInterSession.length > 0) {
+          waits.push(this.detachStale(live))
+          continue
+        }
         live.releaseAfterIdle = null
         this.release(live, ACCOUNT_CHANGED_REASON)
         const run = this.releasing.get(live.id)
@@ -31350,7 +31230,7 @@ export class SessionManager {
         }
         turn.markerSuggestion = result.markerSuggestion ?? null
         turn.providerTurnId = result.turnId ?? null
-        if (!live.record.provider) {
+        if (!live.record.provider && !result.gateway) {
           this.deps.agents.signedIn(live.record.agentId, { verified: true })
         }
         if (result.stopReason !== 'cancelled') delete live.record.folderMoved

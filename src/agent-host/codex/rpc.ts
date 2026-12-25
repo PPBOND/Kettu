@@ -59,6 +59,8 @@ interface Pending {
   resolve(value: unknown): void
   reject(error: Error): void
   cleanup?(): void
+  /** Settles with the answer, whichever it is. */
+  answered?: Promise<void>
 }
 
 function abortError(signal: AbortSignal): Error {
@@ -403,6 +405,7 @@ export class RpcPeer {
   private nextId = 1
   private ended = false
   private failure?: string
+  private cut = false
   private readonly done: Promise<void>
   private markDone!: () => void
 
@@ -432,6 +435,17 @@ export class RpcPeer {
     return this.failure
   }
 
+  /** Whether the connection ended with requests of ours unanswered, which may go on over there. */
+  get cutOff(): boolean {
+    return this.cut
+  }
+
+  /** Settles once all that was asked so far is answered or the connection ends; null for nothing. */
+  unanswered(): Promise<void> | null {
+    if (this.pending.size === 0) return null
+    return Promise.all([...this.pending.values()].map((entry) => entry.answered)).then(() => {})
+  }
+
   request<T>(
     method: string,
     params?: unknown,
@@ -442,7 +456,7 @@ export class RpcPeer {
     if (signal?.aborted) return Promise.reject(abortError(signal))
     const id = this.nextId++
     onId?.(id)
-    return new Promise<T>((resolve, reject) => {
+    const answer = new Promise<T>((resolve, reject) => {
       let onAbort: (() => void) | null = null
       const cleanup = (): void => {
         if (signal && onAbort) {
@@ -473,6 +487,14 @@ export class RpcPeer {
         reject(error)
       }
     })
+    const entry = this.pending.get(id)
+    if (entry) {
+      entry.answered = answer.then(
+        () => {},
+        () => {},
+      )
+    }
+    return answer
   }
 
   notify(method: string, params?: unknown): void {
@@ -573,6 +595,7 @@ export class RpcPeer {
     if (this.ended) return
     this.ended = true
     this.failure = reason
+    this.cut = this.pending.size > 0
     if (reason) this.handlers.log('warn', reason)
     for (const pending of this.pending.values()) {
       pending.cleanup?.()

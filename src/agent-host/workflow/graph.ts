@@ -1,6 +1,15 @@
 // Questions about a workflow's flowchart that the engine asks while a task moves.
 
-import { stepIndex, type Workflow, type WorkflowOutcome, type WorkflowStep } from '@shared/workflow'
+import {
+  isBackArrow,
+  MAX_WORKFLOW_ROUNDS,
+  stepIndex,
+  type Workflow,
+  type WorkflowOutcome,
+  type WorkflowStep,
+} from '@shared/workflow'
+import { HostError, invalidParams, notFound } from '../errors'
+import { t } from '../i18n'
 import type { TaskRecord } from './model'
 
 export function stepOf(workflow: Workflow, stepId: string): WorkflowStep | undefined {
@@ -56,6 +65,34 @@ export function sendBackEdit(task: TaskRecord, stepId: string, name: string) {
   const reserved = resume || (matches && (round.state === 'picking' || round.state === 'reviewing'))
   const taken = task.arrows[arrowKey(stepId, name)] ?? 0
   return { min: Math.max(1, taken + (reserved ? 1 : 0)), resume }
+}
+
+/**
+ * Sets how many trips an arrow back may take in this task. True when the step waits only for more
+ * of them, so it goes on.
+ */
+export function setSendBackLimit(
+  task: TaskRecord,
+  stepId: string,
+  name: string,
+  limit: number,
+): boolean {
+  if (task.status !== 'running' || task.ending) throw new HostError('conflict', t('tasks.ended'))
+  if (task.circuitBreaker?.tripped) throw new HostError('conflict', t('tasks.pausedByBreaker'))
+  const step = stepOf(task.workflow, stepId)
+  if (!step) throw notFound(t('tasks.noStep'))
+  const outcome = step.outcomes.find((item) => item.name === name)
+  if (!outcome || step.by !== 'agent' || !isBackArrow(task.workflow, stepId, outcome)) {
+    throw invalidParams(t('tasks.noOutcome', { step: step.name, outcome: name }))
+  }
+  const { min, resume } = sendBackEdit(task, stepId, name)
+  if (!Number.isInteger(limit) || limit < min || limit > MAX_WORKFLOW_ROUNDS) {
+    throw invalidParams(t('tasks.arrowLimitRange', { min, max: MAX_WORKFLOW_ROUNDS }))
+  }
+  const key = arrowKey(stepId, name)
+  task.sendBackLimits = { ...task.sendBackLimits, [key]: limit }
+  delete task.extra[key]
+  return resume
 }
 
 /**

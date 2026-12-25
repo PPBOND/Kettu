@@ -42,7 +42,6 @@ import {
   type WireWorkflowEntry,
 } from '@shared/workflow'
 import {
-  addParallelSibling,
   addParallelSplit,
   addWorkflowStep,
   connectWorkflowSteps,
@@ -57,6 +56,7 @@ import {
   type WorkflowAstStep,
   type WorkflowAstView,
 } from '@shared/workflow-ast'
+import { addParallelSibling } from '@shared/workflow-ast-sibling'
 import {
   beginWorkflowEditorSave,
   createWorkflowEditorDraftState,

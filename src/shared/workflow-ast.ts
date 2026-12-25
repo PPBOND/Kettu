@@ -68,6 +68,7 @@ import {
   type WorkflowPlacement,
   type WorkflowStep,
 } from './workflow'
+import { deleteKey, pairOf, setPlacement, setScalar, setStringList } from './workflow-yaml'
 
 const STEP_ID_RE = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/
 const STEP_ID_MAX = 40
@@ -90,7 +91,7 @@ export function validateStepIdCandidate(
   return null
 }
 
-const STRINGIFY_OPTS = {
+export const STRINGIFY_OPTS = {
   indent: 2,
   lineWidth: 100,
 } as const
@@ -213,7 +214,7 @@ const PARSE_OPTS = {
   logLevel: 'silent',
 } as const
 
-function parseDoc(raw: string): { doc: Document.Parsed | null; error: string | null } {
+export function parseDoc(raw: string): { doc: Document.Parsed | null; error: string | null } {
   if (new TextEncoder().encode(raw).byteLength > WORKFLOW_FILE_BYTES) {
     return { doc: null, error: `File exceeds ${WORKFLOW_FILE_BYTES / 1024} KB limit` }
   }
@@ -253,83 +254,12 @@ export function canonicalizeWorkflowYaml(raw: string): string {
   return doc.toString(STRINGIFY_OPTS).replace(/\r\n?/g, '\n')
 }
 
-function pairOf(map: YAMLMap, key: string): Pair | undefined {
-  return map.items.find((item) => isScalar(item.key) && String(item.key.value) === key)
-}
-
-function setScalar(map: YAMLMap, key: string, value: string | number | boolean): void {
-  const existing = pairOf(map, key)
-  if (existing && isScalar(existing.value)) {
-    existing.value.value = value
-    if (
-      typeof value === 'string' &&
-      value.includes('\n') &&
-      existing.value.type !== Scalar.BLOCK_LITERAL &&
-      existing.value.type !== Scalar.BLOCK_FOLDED
-    ) {
-      existing.value.type = Scalar.BLOCK_LITERAL
-    } else if (
-      typeof value === 'string' &&
-      !value.includes('\n') &&
-      (existing.value.type === Scalar.BLOCK_LITERAL || existing.value.type === Scalar.BLOCK_FOLDED)
-    ) {
-      existing.value.type = Scalar.PLAIN
-    }
-    return
-  }
-  const scalar = new Scalar(value)
-  if (typeof value === 'string' && value.includes('\n')) {
-    scalar.type = Scalar.BLOCK_LITERAL
-  }
-  if (existing) {
-    existing.value = scalar
-  } else {
-    map.items.push(new Pair(new Scalar(key), scalar))
-  }
-}
-
-function deleteKey(map: YAMLMap, key: string): void {
-  const idx = map.items.findIndex((item) => isScalar(item.key) && String(item.key.value) === key)
-  if (idx !== -1) map.items.splice(idx, 1)
-}
-
-function setStringList(
-  map: YAMLMap,
-  key: string,
-  values: string[],
-  options: { singleAsScalar?: boolean; flow?: boolean } = {},
-): void {
-  const cleaned = [...new Set(values.map((v) => v.trim()).filter(Boolean))]
-  if (cleaned.length === 0) {
-    deleteKey(map, key)
-    return
-  }
-  if (options.singleAsScalar && cleaned.length === 1) {
-    setScalar(map, key, cleaned[0]!)
-    return
-  }
-  const existing = pairOf(map, key)
-  const flow = existing && isSeq(existing.value) ? existing.value.flow : (options.flow ?? false)
-  const seq = new YAMLSeq()
-  seq.flow = flow
-  for (const v of cleaned) seq.items.push(new Scalar(v))
-  if (existing && isSeq(existing.value)) {
-    seq.comment = existing.value.comment
-    seq.commentBefore = existing.value.commentBefore
-    existing.value = seq
-  } else if (existing) {
-    existing.value = seq
-  } else {
-    map.items.push(new Pair(new Scalar(key), seq))
-  }
-}
-
 function getStepsSeq(root: YAMLMap): YAMLSeq | null {
   const pair = pairOf(root, 'steps')
   return pair && isSeq(pair.value) ? pair.value : null
 }
 
-function stepMapById(
+export function stepMapById(
   root: YAMLMap,
   stepId: string,
 ): { seq: YAMLSeq; index: number; map: YAMLMap } | null {
@@ -359,7 +289,7 @@ function replaceStepIdInScalarOrSeq(pair: Pair | undefined, oldId: string, newId
   }
 }
 
-function isV2Root(root: YAMLMap): boolean {
+export function isV2Root(root: YAMLMap): boolean {
   const fmt = pairOf(root, 'format')
   return Boolean(fmt && isScalar(fmt.value) && fmt.value.value === WORKFLOW_FORMAT_V2)
 }
@@ -555,7 +485,7 @@ function buildStepMapV2(step: WorkflowAstStep): YAMLMap {
   return map
 }
 
-function buildStepMap(step: WorkflowAstStep, v2 = false): YAMLMap {
+export function buildStepMap(step: WorkflowAstStep, v2 = false): YAMLMap {
   if (v2) return buildStepMapV2(step)
   const map = new YAMLMap()
   setScalar(map, 'id', step.id)
@@ -1354,20 +1284,7 @@ export function patchWorkflowMeta(raw: string, patch: WorkflowAstMetaPatch): str
     if (patch.when.trim() === '') deleteKey(root, 'when')
     else setScalar(root, 'when', patch.when.replace(/[\r\n\u2028\u2029]+/gu, ' ').trim())
   }
-  if (patch.placement) {
-    const existing = pairOf(root, 'placement')?.value
-    const placement = isMap(existing) ? existing : new YAMLMap()
-    setScalar(placement, 'mode', patch.placement.mode)
-    if (patch.placement.mode === 'single') {
-      setScalar(placement, 'host', patch.placement.host)
-      if (patch.placement.project) setScalar(placement, 'project', patch.placement.project)
-      else deleteKey(placement, 'project')
-    } else {
-      deleteKey(placement, 'host')
-      deleteKey(placement, 'project')
-    }
-    if (!isMap(existing)) (root as YAMLMap).set('placement', placement)
-  }
+  if (patch.placement) setPlacement(root, patch.placement)
   if (v2) {
     if (
       patch.sendBackLimit !== undefined ||
@@ -1453,7 +1370,7 @@ export function patchWorkflowMeta(raw: string, patch: WorkflowAstMetaPatch): str
 /**
  * Reads a step's routing outcomes from either v2 (`next` / `branches`) or v1 (`outcomes`).
  */
-function readStepOutcomesFromMap(stepMap: YAMLMap, v2: boolean): WorkflowAstOutcome[] {
+export function readStepOutcomesFromMap(stepMap: YAMLMap, v2: boolean): WorkflowAstOutcome[] {
   if (v2) {
     const nextPair = pairOf(stepMap, 'next')
     if (nextPair) {
@@ -1511,7 +1428,7 @@ function readStepOutcomesFromMap(stepMap: YAMLMap, v2: boolean): WorkflowAstOutc
   })
 }
 
-function writeStepOutcomesToMap(
+export function writeStepOutcomesToMap(
   stepMap: YAMLMap,
   outcomes: readonly WorkflowAstOutcome[],
   v2: boolean,
@@ -1828,7 +1745,7 @@ export function patchWorkflowStep(
   return doc.toString(STRINGIFY_OPTS)
 }
 
-function uniqueStepId(existing: ReadonlySet<string>, prefix: string): string {
+export function uniqueStepId(existing: ReadonlySet<string>, prefix: string): string {
   for (let n = 1; n <= 999; n++) {
     const candidate = `${prefix}-${n}`
     if (!existing.has(candidate)) return candidate
@@ -1836,7 +1753,7 @@ function uniqueStepId(existing: ReadonlySet<string>, prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}`
 }
 
-function existingStepIds(root: YAMLMap): string[] {
+export function existingStepIds(root: YAMLMap): string[] {
   const seq = getStepsSeq(root)
   if (!seq) return []
   const ids: string[] = []
@@ -2106,103 +2023,6 @@ export function addParallelSplit(
 
   seq.items.splice(fromIdx + 1, 0, makeBranch(idA, 'Parallel A'), makeBranch(idB, 'Parallel B'))
   return { yaml: doc.toString(STRINGIFY_OPTS), stepId: idA }
-}
-
-/** Creates a sibling of an existing step and connects both to the same downstream join. */
-export function addParallelSibling(
-  raw: string,
-  stepId: string,
-  labels: { branch: string; join: string; joinPrompt: string },
-): { yaml: string; stepId: string } {
-  const unchanged = { yaml: raw, stepId: '' }
-  const { view } = inspectWorkflowYaml(raw)
-  const { doc } = parseDoc(raw)
-  if (!view || !doc || !isMap(doc.contents)) return unchanged
-  const root = doc.contents
-  const found = stepMapById(root, stepId)
-  if (!found) return unchanged
-  const ids = existingStepIds(root)
-  const starts = workflowStartIds(view)
-  const isStart = starts.includes(stepId)
-  const v2 = isV2Root(root)
-  const incoming = found.seq.items
-    .slice(0, found.index)
-    .filter(
-      (step): step is YAMLMap =>
-        isMap(step) && readStepOutcomesFromMap(step, v2).some((o) => o.to.includes(stepId)),
-    )
-  if (!isStart && !incoming.length) return unchanged
-  const routes = readStepOutcomesFromMap(found.map, v2)
-  const handoff =
-    routes.find((o) => o.to.length > 0 && o.to.every((id) => ids.indexOf(id) > found.index)) ??
-    (isStart ? routes.find((o) => o.end === 'done') : undefined)
-  if (!handoff) return unchanged
-  const { to, end } = handoff
-  const needsJoin = end === 'done' || to.length > 1
-  if (ids.length + (needsJoin ? 2 : 1) > MAX_WORKFLOW_STEPS) return unchanged
-  const taken = new Set(ids)
-  const sibling = uniqueStepId(taken, 'branch')
-  const join = needsJoin ? uniqueStepId(taken, 'join') : null
-  const targets = join ? [join] : to
-  const newStep = (
-    id: string,
-    name: string,
-    prompt: string,
-    next: string[],
-    terminal: TaskEnd | null,
-  ) =>
-    buildStepMap(
-      {
-        id,
-        name,
-        prefix: '',
-        mode: 'auto',
-        output: 'note',
-        input: null,
-        prompt,
-        by: 'agent',
-        handIn: 'note',
-        youReview: false,
-        hint: '',
-        reviewOf: [],
-        tools: { mcp: [], skills: [] },
-        role: '',
-        host: '',
-        project: '',
-        outcomes: [{ name: 'Done', to: next, end: terminal, limit: null }],
-      },
-      v2,
-    )
-  if (isStart) setStringList(root, 'start', [...starts, sibling])
-  else
-    for (const step of incoming) {
-      writeStepOutcomesToMap(
-        step,
-        readStepOutcomesFromMap(step, v2).map((o) =>
-          o.to.includes(stepId) ? { ...o, to: [...o.to, sibling] } : o,
-        ),
-        v2,
-      )
-    }
-  const inserted = [
-    newStep(
-      sibling,
-      labels.branch,
-      'Complete this stage and report the verified result.',
-      targets,
-      null,
-    ),
-  ]
-  if (join) {
-    writeStepOutcomesToMap(
-      found.map,
-      routes.map((o) => (o === handoff ? { ...o, to: [join], end: null } : o)),
-      v2,
-    )
-    inserted.push(newStep(join, labels.join, labels.joinPrompt, to, end))
-  }
-  found.seq.items.splice(found.index + 1, 0, ...inserted)
-  return { yaml: doc.toString(STRINGIFY_OPTS), stepId: sibling }
 }
 
 /**
@@ -2727,15 +2547,7 @@ export function serializeWorkflowToYamlV2(workflow: Workflow): string {
   setScalar(nextRoot, 'format', WORKFLOW_FORMAT_V2)
   setScalar(nextRoot, 'name', workflow.name)
   if (workflow.start?.length) setStringList(nextRoot, 'start', workflow.start)
-  if (workflow.placement) {
-    const placement = new YAMLMap()
-    setScalar(placement, 'mode', workflow.placement.mode)
-    if (workflow.placement.mode === 'single') {
-      setScalar(placement, 'host', workflow.placement.host)
-      if (workflow.placement.project) setScalar(placement, 'project', workflow.placement.project)
-    }
-    nextRoot.items.push(new Pair(new Scalar('placement'), placement))
-  }
+  if (workflow.placement) setPlacement(nextRoot, workflow.placement)
   if (workflow.shortName?.trim()) setScalar(nextRoot, 'short_name', workflow.shortName.trim())
   if (workflow.description.trim()) setScalar(nextRoot, 'description', workflow.description)
   if (workflow.when?.trim()) setScalar(nextRoot, 'when', workflow.when)

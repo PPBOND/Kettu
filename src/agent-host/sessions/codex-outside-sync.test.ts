@@ -349,7 +349,7 @@ function buildManager(options: {
   const outside =
     options.outside ??
     claudeOutside({
-      platform: 'darwin',
+      platform: process.platform,
       home: dir,
       env: async () => ({}),
       codexEnv: async () => ({ CODEX_HOME: codexHomeDir }),
@@ -365,7 +365,7 @@ function buildManager(options: {
     diagnostics,
     git: () => null,
     events,
-    platform: 'darwin',
+    platform: process.platform,
     reportsDir: path.join(dir, 'reports'),
     settings: () =>
       ({

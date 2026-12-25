@@ -3,7 +3,7 @@
 
 import { classifyTurnError } from '@shared/plan-limits'
 import { AgentRequestError } from '../connection'
-import { hasQuotaOrRateLimitJsonError } from '../errors'
+import { hasQuotaOrRateLimitJsonError, providerErrorMessage } from '../errors'
 import { OUT_OF_CREDIT_DATA } from '../out-of-credit'
 import { isTransientOrProxyNetworkError } from '../proxy-health'
 
@@ -35,6 +35,11 @@ const QUOTA_TEXT = new RegExp(
   ].join('|'),
   'i',
 )
+
+/** What a failed turn says, with the notice shown before it unless it says that as well. */
+export function turnErrorText(said: string | undefined, notice: string | null): string | undefined {
+  return providerErrorMessage(said, notice && said?.includes(notice) ? null : notice)
+}
 
 /** `data` of the error of a request the gateway refused for its key, or for no reason it tells. */
 export const PROVIDER_KEY_DATA = { reason: 'provider_key' } as const

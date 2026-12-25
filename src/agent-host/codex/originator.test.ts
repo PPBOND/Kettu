@@ -488,7 +488,7 @@ describe('AgentManager Codex launch environment', () => {
 
   it('injects codex_cli_rs only for the Codex account whose CODEX_HOME uses a custom provider', async () => {
     const dir = await tempFolder('kettu-codex-agent-')
-    const program = path.join(dir, process.platform === 'win32' ? 'codex.cmd' : 'codex')
+    const program = path.join(dir, process.platform === 'win32' ? 'codex.exe' : 'codex')
     await writeFile(program, '')
     await chmod(program, 0o755)
     const home = path.join(dir, 'home')
@@ -519,7 +519,7 @@ describe('AgentManager Codex launch environment', () => {
 
   it('respects per-agent launchEnv OPENAI_BASE_URL and preserves user CODEX_INTERNAL_ORIGINATOR_OVERRIDE', async () => {
     const dir = await tempFolder('kettu-codex-env-')
-    const program = path.join(dir, process.platform === 'win32' ? 'codex.cmd' : 'codex')
+    const program = path.join(dir, process.platform === 'win32' ? 'codex.exe' : 'codex')
     await writeFile(program, '')
     await chmod(program, 0o755)
     const home = path.join(dir, 'home')
@@ -625,7 +625,7 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
     )
     await writeFile(catalogFile, JSON.stringify({ models: ['gpt-5', 'gpt-5-mini'] }), 'utf8')
 
-    const program = path.join(dir, platform === 'win32' ? 'codex.cmd' : 'codex')
+    const program = path.join(dir, platform === 'win32' ? 'codex.exe' : 'codex')
     await writeFile(program, '')
     await chmod(program, 0o755)
 
@@ -895,7 +895,7 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
     const configPath = path.join(codexHome, 'config.toml')
     await writeFile(configPath, 'service_tier = "default"\n', 'utf8')
 
-    const program = path.join(dir, platform === 'win32' ? 'codex.cmd' : 'codex')
+    const program = path.join(dir, platform === 'win32' ? 'codex.exe' : 'codex')
     await writeFile(program, '')
     await chmod(program, 0o755)
 
