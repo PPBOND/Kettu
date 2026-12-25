@@ -39,6 +39,7 @@ async function setup(
     base?: string
     asked?: boolean[]
     text?: () => string
+    duringOfficeExport?: (project: string) => Promise<void>
   } = {},
 ) {
   const base = options.base ?? (await realpath(await tempFolder('kettu-project-files-')))
@@ -76,6 +77,7 @@ async function setup(
         : []),
     ],
     office: async (version, format, file) => {
+      await options.duringOfficeExport?.(project)
       const { text } = options
       if (text) {
         const store = { bytes: async () => Buffer.from(text()) } as unknown as ArtifactStore
@@ -870,6 +872,19 @@ describe('ArtifactProjectFiles', () => {
 })
 
 describe('Office files', () => {
+  it('keeps an external edit made while the Office export is running', async () => {
+    const { project, store, open } = await setup({
+      type: 'document',
+      duringOfficeExport: async (root) => writeFile(path.join(root, 'plan.docx'), 'External edit'),
+    })
+    const file = path.join(project, 'plan.docx')
+    await writeFile(file, 'Original')
+    await open('plan.docx', false)
+
+    await expect(store.saveBack({ id: ID, version: 1 })).rejects.toMatchObject({ code: 'conflict' })
+    expect(await readFile(file, 'utf8')).toBe('External edit')
+  })
+
   it('saves a version back over the file it was opened from, in its format', async () => {
     const { project, store, newVersion } = await setup({ type: 'sheet' })
     await writeFile(path.join(project, 'budget.xlsx'), 'original')

@@ -89,7 +89,7 @@ describe('readConfigAliases', () => {
   const write = (name: string, lines: string[]): Promise<void> =>
     writeFile(path.join(home, name), lines.join('\n'))
   const read = () =>
-    readConfigAliases(path.join(home, '.ssh', 'config'), { home, platform: 'linux' })
+    readConfigAliases(path.join(home, '.ssh', 'config'), { home, platform: process.platform })
 
   it('follows Include in place: ~, paths relative to ~/.ssh, globs in order', async () => {
     await write('.ssh/config', [
@@ -111,7 +111,7 @@ describe('readConfigAliases', () => {
     await write('other.conf', ['Host other'])
     await mkdir(path.join(home, '.ssh', 'conf.d', 'folder'))
     await write('.ssh/config', [
-      `Include "${other}"`,
+      `Include "${other.replaceAll('\\', '/')}"`,
       'Include missing.conf nothing/*',
       'Include conf.d/*',
       'Host dev',

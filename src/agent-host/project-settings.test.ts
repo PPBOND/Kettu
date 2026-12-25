@@ -528,7 +528,7 @@ describe("the folders the user's own Codex keeps untrusted", () => {
     await mkdir(inner, { recursive: true })
     const config = path.join(dir, 'config.toml')
     const write = (folder: string, level: string) =>
-      writeFile(config, `[projects."${folder}"]\ntrust_level = "${level}"\n`)
+      writeFile(config, `[projects.${JSON.stringify(folder)}]\ntrust_level = "${level}"\n`)
     await write(repo, 'untrusted')
     expect(await codexUntrusted(config, inner)).toBe(true)
     await write(inner, 'untrusted')
@@ -548,7 +548,10 @@ describe("the repositories the user's own Grok trusts", () => {
     await mkdir(inner, { recursive: true })
     const store = path.join(dir, 'trusted_folders.toml')
     const write = (folder: string, trusted: boolean) =>
-      writeFile(store, `[folders."${folder}"]\ntrusted = ${trusted}\ndecided_at = 1\n`)
+      writeFile(
+        store,
+        `[folders.${JSON.stringify(folder)}]\ntrusted = ${trusted}\ndecided_at = 1\n`,
+      )
     await write(repo, true)
     expect(await grokTrusted(store, inner)).toBe(true)
     await write(repo, false)

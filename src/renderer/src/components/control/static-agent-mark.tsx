@@ -1,6 +1,7 @@
 import { useEffect, useState, type ComponentType } from 'react'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
 import type { AgentColor } from '@shared/settings'
+import { NEUTRAL_MARK } from '../agents/neutral-mark'
 
 interface MarkBodyProps {
   mono: boolean
@@ -68,23 +69,26 @@ export function StaticAgentMark({
   className?: string
   dot?: AgentColor | null
 }) {
-  const harness = harnessOf(agent)
-  const key = markFileKey(harness)
+  const harness = typeof agent === 'string' ? harnessOf(agent) : null
+  const key = harness ? markFileKey(harness) : ''
   const [asyncLoaded, setAsyncLoaded] = useState<{ key: string; mod: AgentMarkModule } | null>(null)
-  const loaded = markCache.get(key) ?? (asyncLoaded?.key === key ? asyncLoaded.mod : null)
+  const loaded = markCache.get(key) ?? (asyncLoaded?.key === key ? asyncLoaded.mod : NEUTRAL_MARK)
 
   useEffect(() => {
-    if (markCache.has(key)) return
+    if (!harness || markCache.has(key) || !Object.hasOwn(markLoaders, key)) return
     let active = true
-    void loadMark(harness).then((mod) => {
-      if (active && mod) setAsyncLoaded({ key, mod })
-    })
+    void loadMark(harness).then(
+      (mod) => {
+        if (active && mod) setAsyncLoaded({ key, mod })
+      },
+      () => console.warn('Could not load the control overlay agent mark'),
+    )
     return () => {
       active = false
     }
   }, [harness, key])
 
-  const mark = loaded ? (
+  const mark = (
     <svg
       width={size}
       height={size}
@@ -94,12 +98,6 @@ export function StaticAgentMark({
     >
       <loaded.Body mono={mono} />
     </svg>
-  ) : (
-    <span
-      aria-hidden
-      style={{ width: size, height: size }}
-      className={!dot && className ? `block shrink-0 ${className}` : 'block shrink-0'}
-    />
   )
 
   if (!dot) return mark

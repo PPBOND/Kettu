@@ -56,8 +56,6 @@ import { ControlError, DangerButton, IconAction, Pill, SetButton, SetInput } fro
 import { AddHostBody, AddHostDialog, type AddHostStep } from './host-add'
 import {
   ChangeSshAddress,
-  KettuRow,
-  KettuUpdateFailure,
   RemoveSshHost,
   SshConnectionActions,
   SshIdleTimeoutRow,
@@ -66,8 +64,6 @@ import {
 import {
   RemoveWslHost,
   WslConnectionActions,
-  WslKettuRow,
-  WslKettuUpdateFailure,
   WslStartupRow,
 } from './host-wsl-manage'
 import { openHostSettings } from './host-sections'
@@ -154,7 +150,6 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
   const online = host.connection.state === 'online'
   const self = t(isWeb ? 'hosts.web.self' : 'hosts.page.self', { name })
   const removal = t(isWeb ? 'hosts.web.forget.name' : 'hosts.page.remove.name', { name })
-  const version = useHostsStore((s) => s.status?.self.version ?? null)
   const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
   const mainRelayUrl = mainRelayOrigin(relayNodes)
   const sshHost = host.ssh ? (host as HostStatus & { ssh: SshRoute }) : null
@@ -200,7 +195,7 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
           <GroupLabel group={{ id: 'connection', label: t('hosts.page.connection') }} />
           <RowGroup>
             {sshHost ? (
-              // The SSH address has a row of its own, and so does Kettu's version there.
+              // The SSH address has a row of its own.
               <>
                 <RowFrame
                   text={
@@ -233,7 +228,6 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                 </RowFrame>
                 <SshStartupRow host={sshHost} />
                 <SshIdleTimeoutRow host={sshHost} />
-                {version && <KettuRow host={sshHost} version={version} />}
               </>
             ) : wslHost ? (
               <>
@@ -268,7 +262,6 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                   <Pill tone={online ? 'success' : 'neutral'}>{t('hosts.via.wsl')}</Pill>
                 </RowFrame>
                 <WslStartupRow host={wslHost} />
-                {version && <WslKettuRow host={wslHost} version={version} />}
               </>
             ) : (
               <>
@@ -381,8 +374,6 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
               </>
             )}
           </RowGroup>
-          {sshHost && <KettuUpdateFailure host={sshHost} />}
-          {wslHost && <WslKettuUpdateFailure host={wslHost} />}
           {!isWeb && (
             <GroupNote>
               {host.ssh

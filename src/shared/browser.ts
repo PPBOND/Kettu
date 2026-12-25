@@ -1,3 +1,4 @@
+import { COMMENT_CHARS } from './artifact-comments'
 import type { ActiveControl, SurfaceControl } from './control'
 import { cutText } from './whole-text'
 
@@ -896,6 +897,8 @@ export interface BrowserElementAnnotation {
   role: string | null
   accessibleName: string | null
   text: string | null
+  selection?: string
+  comment?: string
   attributes: BrowserElementAttributes
   rect: BrowserElementRect
   viewport: BrowserElementViewport
@@ -922,6 +925,8 @@ export const BROWSER_ANNOTATION_LIMITS = {
   role: 64,
   accessibleName: 160,
   text: 240,
+  selection: 2_000,
+  comment: COMMENT_CHARS,
   attribute: 200,
   value: 120,
 } as const
@@ -933,12 +938,12 @@ export function isAnnotatableBrowserUrl(url: string | null | undefined): boolean
   return parsed !== null && (parsed.protocol === 'http:' || parsed.protocol === 'https:')
 }
 
-/** Stable deduplication key for a picked element: canonical page URL plus CSS selector. */
+/** Different text selections in the same element are separate references. */
 export function browserAnnotationKey(
-  annotation: Pick<BrowserElementAnnotation, 'url' | 'selector'>,
+  annotation: Pick<BrowserElementAnnotation, 'url' | 'selector' | 'selection'>,
 ): string {
   const normalizedUrl = canonicalBrowserUrl(annotation.url) ?? annotation.url.trim()
-  return `${normalizedUrl}\0${annotation.selector.trim()}`
+  return `${normalizedUrl}\0${annotation.selector.trim()}\0${annotation.selection ?? ''}`
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -970,6 +975,11 @@ export function isBrowserElementAnnotation(value: unknown): value is BrowserElem
     !isNullableString(value.role) ||
     !isNullableString(value.accessibleName) ||
     !isNullableString(value.text) ||
+    !isOptionalString(value.selection) ||
+    (value.selection !== undefined &&
+      (value.selection.length > BROWSER_ANNOTATION_LIMITS.selection || !value.selection.trim())) ||
+    !isOptionalString(value.comment) ||
+    (value.comment !== undefined && value.comment.length > BROWSER_ANNOTATION_LIMITS.comment) ||
     !isOptionalString(value.tabId)
   ) {
     return false

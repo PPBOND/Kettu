@@ -3,7 +3,7 @@
 // Workflow's own order, since no graph layout library is part of the app. `sideways` turns a layout
 // to run from the left instead.
 
-import { isBackArrow, type Workflow, type TaskEnd } from './workflow'
+import { isBackArrow, workflowStartIds, type Workflow, type TaskEnd } from './workflow'
 
 /** Sizes the layout works in, across the rows (`nodeW`, `colGap`) and down them (the rest). */
 export interface FlowMetrics {
@@ -142,8 +142,13 @@ export function estimateFlowLabelSize(
 /** The row of each step: one below the lowest step an arrow forward comes from. */
 function rowsOf(workflow: Workflow): Map<string, number> {
   const rows = new Map<string, number>()
+  const starts = new Set(workflowStartIds(workflow))
   // Forward arrows only go to later steps, so one pass in order settles every row.
   workflow.steps.forEach((step, i) => {
+    if (starts.has(step.id)) {
+      rows.set(step.id, 0)
+      return
+    }
     const from = workflow.steps
       .slice(0, i)
       .filter((s) =>

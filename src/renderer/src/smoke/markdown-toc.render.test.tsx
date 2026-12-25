@@ -62,7 +62,6 @@ async function open(text: string, initialAnchor: MarkdownModeAnchor | null = nul
         sessionId={null}
         agent={null}
         canComment={false}
-        queued={false}
         onSelect={() => {}}
         onComment={async () => {}}
         onAsk={() => {}}

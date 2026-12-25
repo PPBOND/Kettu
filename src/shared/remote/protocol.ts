@@ -139,6 +139,7 @@ export const DEVICE_LIST_WATCH_FEATURE = 'device-list-watch'
  * ownership metadata for cross-host Bot work dispatches.
  */
 export const SESSION_SCOPE_FEATURE = 'session-scope'
+export const ISOLATED_PROJECTS_FEATURE = 'isolated-projects'
 
 /**
  * The welcome's feature of a host whose `sessions.create` enforces realpath containment of
@@ -690,7 +691,7 @@ export function negotiate(
 
 /** Builds a `PortDevice` capability record from a paired device and its `hello.features` list. */
 export function portDeviceFromHello(
-  device: Pick<PairedDevice, 'id' | 'name' | 'kind'>,
+  device: Pick<PairedDevice, 'id' | 'name' | 'kind' | 'projectAccess'>,
   features: readonly string[] | undefined,
 ): PortDevice {
   const has = (feature: string): boolean => features?.includes(feature) === true
@@ -698,7 +699,8 @@ export function portDeviceFromHello(
     id: device.id,
     name: device.name,
     ...(device.kind ? { kind: device.kind } : {}),
-    ...(has(BROWSER_FEATURE) ? { browser: true as const } : {}),
+    ...(device.projectAccess !== undefined ? { projectAccess: device.projectAccess } : {}),
+    ...(device.projectAccess !== 'isolated' && has(BROWSER_FEATURE) ? { browser: true as const } : {}),
     ...(has(IMAGE_REFS_FEATURE) ? { imageRefs: true as const } : {}),
     ...(has(PATCH_IMAGE_REFS_FEATURE) ? { patchImageRefs: true as const } : {}),
     ...(has(TOOL_DIGESTS_FEATURE) ? { toolDigests: true as const } : {}),

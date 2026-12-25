@@ -20,6 +20,7 @@ import {
 } from '@shared/permission-modes'
 import {
   countCircuitBreakerRounds,
+  workflowStartIds,
   stepModeOf,
   type AutoModelCandidate,
   type RoundView,
@@ -64,7 +65,7 @@ import {
   setHandoffNote,
   useHandoffNote,
 } from '@renderer/stores/handoff-notes'
-import { useLocalHostLabel } from '@renderer/stores/hosts'
+import { useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { taskPanel } from '@renderer/stores/view'
@@ -475,7 +476,9 @@ function StepDetailBody({
 }) {
   const { t, i18n } = useTranslation(['tasks', 'session', 'common'])
   const now = useNow()
-  const step = view.workflow.steps.find((s) => s.id === stepId) ?? view.workflow.steps[0]
+  const step =
+    view.workflow.steps.find((s) => s.id === stepId) ??
+    view.workflow.steps.find((s) => s.id === workflowStartIds(view.workflow)[0])
   const summary = step ? view.steps.find((s) => s.id === step.id) : undefined
   const round = step ? latestRound(view, step.id) : undefined
   const waiting = step ? view.waiting.find((w) => w.stepId === step.id) : undefined
@@ -498,16 +501,18 @@ function StepDetailBody({
     waiting?.pick?.by ??
     (step ? view.pins[step.id] : null) ??
     round?.by ??
+    (step ? view.workflowPins?.[step.id] : null) ??
     null
   const models = useModelText(effectiveHostId, pick)
   const line = useModelLine()
   const homeLabel = useLocalHostLabel(t('pin.thisComputer'))
   const session = useSessionsStore((s) => (round?.sessionId ? s.byId[round.sessionId] : undefined))
+  const hosts = useOtherHosts()
 
   if (!step || !summary) return null
 
   const title = stepTitle(view.workflow, step.id)
-  const remoteHost = stepHostLabel(view, step.id)
+  const remoteHost = stepHostLabel(view, step.id, hosts)
   const word = stepWord(summary, view)
   const canOpenSession = Boolean(round?.sessionId && (session || round.hostId))
   const elapsed =
@@ -1012,7 +1017,9 @@ function DeliverablesBody({ view }: { view: TaskView }) {
 
 function PinBody({ view, stepId }: { view: TaskView; stepId: string }) {
   const { t } = useTranslation(['tasks', 'session'])
-  const step = view.workflow.steps.find((s) => s.id === stepId) ?? view.workflow.steps[0]
+  const step =
+    view.workflow.steps.find((s) => s.id === stepId) ??
+    view.workflow.steps.find((s) => s.id === workflowStartIds(view.workflow)[0])
   if (!step) return null
   if (step.by === 'you') {
     return (

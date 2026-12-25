@@ -90,6 +90,14 @@ function probeAddress(host: '127.0.0.1' | '::1', port: number): Promise<boolean>
     timer.unref?.()
     socket.once('connect', () => finish(true))
     socket.once('error', (error: NodeJS.ErrnoException) => {
+      // Some Windows configurations deny IPv6 loopback connects even on a free port.
+      // Keep the IPv4 connect check for wildcard listeners that a bind alone can miss.
+      if (process.platform === 'win32' && host === '::1' && error.code === 'EACCES') {
+        const server = net.createServer((client) => client.destroy())
+        server.once('error', () => finish(true))
+        server.listen({ host, port, exclusive: true }, () => server.close(() => finish(false)))
+        return
+      }
       finish(!error.code || !FREE_ERROR_CODES.has(error.code))
     })
   })

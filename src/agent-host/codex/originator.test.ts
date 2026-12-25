@@ -21,6 +21,7 @@ import { FakeAppServer } from '../testing/fake-app-server'
 import { tempFolder } from '../testing/temp'
 import type { ConfigOption } from '@shared/thread'
 import { CODEX_DRIVER } from './driver'
+import type { CodexPlace } from '../vendor-usage/codex'
 import {
   CODEX_CLI_ORIGINATOR,
   CODEX_ORIGINATOR_ENV,
@@ -358,11 +359,11 @@ describe('withCodexOriginator', () => {
 
     const officialEnv = await withCodexOriginator(
       { HOME: root, CODEX_HOME: officialHome },
-      { platform: 'darwin' },
+      { platform: process.platform },
     )
     const proxyEnv = await withCodexOriginator(
       { HOME: root, CODEX_HOME: proxyHome },
-      { platform: 'darwin' },
+      { platform: process.platform },
     )
     expect(officialEnv[CODEX_ORIGINATOR_ENV]).toBeUndefined()
     expect(proxyEnv[CODEX_ORIGINATOR_ENV]).toBe(CODEX_CLI_ORIGINATOR)
@@ -1336,6 +1337,10 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
       expect(signedInEvents).toContain('codex~new')
       expect(accountChangedEvents).toContain('codex~new')
 
+      // The previous credential's rejection must not follow an actual identity change.
+      agents.authRequired('codex~new', { credentialExpired: true })
+      expect(agents.status('codex~new').signIn).toBe('required')
+
       // 4. 外部切换为 API Key 登录：刷新后清空旧套餐限额，不因 rateLimits 报错。
       accountState = { kind: 'apiKey' }
       await agents.refreshAccount('codex~new', { force: true, afterSignIn: true })
@@ -1372,7 +1377,7 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
     }
   })
 
-  it('refreshes Codex subscription plan name via forced limits/account refresh and rateLimits planType', async () => {
+  it('refreshes Codex limits and reset credits without forcing OAuth or replaying a spend', async () => {
     const dir = await tempFolder('kettu-codex-plan-refresh-')
     const addedDir = path.join(dir, 'codex-plan')
     await mkdir(addedDir, { recursive: true })
@@ -1519,10 +1524,10 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
         email: 'plan@example.com',
       })
 
-      // 2. 订阅升级到 Pro 100（prolite）：点击强制刷新限额应先刷新令牌并更新套餐名。
+      // A fresh usage read updates the plan without rotating a working credential.
       serverPlanType = 'prolite'
       await agents.refreshLimits('codex~plan', { force: true })
-      expect(accountReadFlags).toEqual([false, true])
+      expect(accountReadFlags).not.toContain(true)
       expect(rateLimitReads).toBe(2)
       expect(agents.status('codex~plan').account).toEqual({
         kind: 'account',
@@ -1530,11 +1535,10 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
         email: 'plan@example.com',
       })
 
-      // 3. 订阅升级到 Pro 500（promax）：点击强制刷新账号仅触发一次 refreshToken: true，不重复刷新。
+      // Refreshing account details in Settings is also a data read.
       serverPlanType = 'promax'
       await agents.refreshAccount('codex~plan', { force: true })
-      // The options read in the background asks for the account too, without a token refresh.
-      expect(accountReadFlags.filter(Boolean)).toHaveLength(2)
+      expect(accountReadFlags).not.toContain(true)
       expect(rateLimitReads).toBe(3)
       expect(agents.status('codex~plan').account).toEqual({
         kind: 'account',
@@ -1551,6 +1555,83 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
         label: 'ChatGPT Pro 200',
         email: 'plan@example.com',
       })
+      const spent: unknown[] = []
+      let failRead = false
+      let counts = 0
+      const folder = await tempFolder('kettu-reset-fixture-')
+      await writeFile(
+        path.join(folder, 'auth.json'),
+        JSON.stringify({ tokens: { access_token: 'fixture', account_id: 'local' } }),
+      )
+      const place = (): CodexPlace => ({
+        env: {},
+        home: folder,
+        platform,
+        folder,
+        version: '0.177.4',
+        now: Date.now(),
+        fetch: async (url, init) => {
+          if (init?.method === 'POST') {
+            spent.push(JSON.parse(String(init.body)))
+            return Response.json({ code: 'reset' })
+          }
+          if (failRead) return new Response(null, { status: 401 })
+          if (String(url).endsWith('/usage')) {
+            counts++
+            return Response.json({ rate_limit_reset_credits: { available_count: 1 } })
+          }
+          return Response.json({
+            credits: [{ id: 'remaining', status: 'available', expires_at: null }],
+          })
+        },
+      })
+      const { usageLimits } = agents as unknown as { usageLimits: object }
+      Object.assign(usageLimits, { codexPlace: place })
+      // Let any hidden model discovery from the preceding plan changes finish first.
+      await agents.readConfig('codex~plan', dir)
+      const before = accountReadFlags.length
+      await expect(agents.spendReset('codex~plan', 'card', 'request')).resolves.toEqual({
+        code: 'reset',
+      })
+      await vi.waitFor(() => expect(agents.status('codex~plan').resets?.count).toBe(1))
+      expect(accountReadFlags).toHaveLength(before)
+      expect(rateLimitReads).toBe(5)
+      expect(counts).toBe(1)
+      expect(agents.status('codex~plan').resets).toMatchObject({
+        count: 1,
+        each: [{ id: 'remaining' }],
+      })
+      expect(spent).toEqual([{ credit_id: 'card', redeem_request_id: 'request' }])
+      failRead = true
+      let release!: () => void
+      const held = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      server.on('account/rateLimits/read', async () => {
+        await held
+        throw new Error('temporary outage')
+      })
+      let answered = false
+      const result = agents.spendReset('codex~plan', 'remaining', 'next').then((reply) => {
+        answered = true
+        return reply
+      })
+      try {
+        await vi.waitFor(() => expect(answered).toBe(true))
+      } finally {
+        release()
+      }
+      await expect(result).resolves.toEqual({ code: 'reset' })
+      await vi.waitFor(() =>
+        expect(agents.status('codex~plan').resetsError).toBe('sign-in-expired'),
+      )
+      expect(agents.status('codex~plan').signIn).toBe('signed-in')
+      expect(agents.status('codex~plan').resets?.each).toBeUndefined()
+      expect(spent).toEqual([
+        { credit_id: 'card', redeem_request_id: 'request' },
+        { credit_id: 'remaining', redeem_request_id: 'next' },
+      ])
+      expect(accountReadFlags).not.toContain(true)
     } finally {
       await agents.stopAll()
     }

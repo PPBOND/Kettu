@@ -32,6 +32,7 @@ import {
   explicitFastFromValues,
   fallbackFastOptionId,
   fastValueFromConfig,
+  stepSpeedFromValues,
 } from '@shared/workflow-fast'
 import { isConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
 import { modelNoteOf, type AgentDefinition } from '../catalog'
@@ -458,7 +459,6 @@ export function pickOfOptions(
   const ownLevel = ownLevelOption(options, modelValue)
   const levelId = levelOptionId(options, agentId, modelValue)
   const effort = levelId ? values[levelId] : undefined
-  const fast = explicitFastFromValues(values, options?.config, fallback.fast)
   return {
     agentId,
     model: modelValue,
@@ -468,9 +468,17 @@ export function pickOfOptions(
         : typeof ownLevel?.value === 'string'
           ? ownLevel.value
           : null,
-    ...(fast !== undefined ? { fast } : {}),
+    ...stepSpeedFromValues(values, options?.config, fallback.fast),
   }
 }
+
+/** What the agents call the option of their speed. */
+const SPEED_IDS: ReadonlySet<string> = new Set([
+  'fast-mode',
+  'service-tier',
+  'service_tier',
+  'fast',
+])
 
 /**
  * Merges inherited main-session options with explicit start options.
@@ -500,8 +508,11 @@ export function mergeWorkflowOptions(
     typeof inheritedModel === 'string' &&
     explicitModel !== inheritedModel
   const out: Record<string, string | boolean> = {}
+  const speedOverridden = Object.keys(explicit).some((id) => SPEED_IDS.has(id))
   for (const [id, value] of Object.entries(inherited)) {
     if (modelOverridden && levelIds.has(id)) continue
+    // One agent names its speed in more than one way, and only one of them may be left.
+    if ((modelOverridden || speedOverridden) && SPEED_IDS.has(id)) continue
     out[id] = value
   }
   return { ...out, ...explicit }

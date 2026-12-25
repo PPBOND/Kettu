@@ -104,22 +104,23 @@ function AntigravityLoginDialogBody({
   const [showTerminalFallback, setShowTerminalFallback] = useState(false)
   const [shell, setShell] = useState<FallbackShell>(() => defaultFallbackShell(targetPlatform))
   const codeInputRef = useRef<HTMLInputElement>(null)
-  const startSeqRef = useRef(0)
+  const activeStartRef = useRef<symbol | null>(null)
 
   const cancelActive = useCallback((): void => {
     void request('agents.cancelAgyLogin', { agentId: status.id }).catch(() => {})
   }, [request, status.id])
 
   const runStart = useCallback((): void => {
-    const seq = ++startSeqRef.current
+    const attempt = Symbol()
+    activeStartRef.current = attempt
     void request('agents.startAgyLogin', { agentId: status.id })
       .then((result) => {
-        if (startSeqRef.current !== seq) return
+        if (activeStartRef.current !== attempt) return
         setUrl(result.url)
         setStarting(false)
       })
       .catch((e: unknown) => {
-        if (startSeqRef.current !== seq) return
+        if (activeStartRef.current !== attempt) return
         setError(errorMessage(e))
         setStarting(false)
       })
@@ -145,7 +146,7 @@ function AntigravityLoginDialogBody({
     }, 0)
     return () => {
       clearTimeout(timer)
-      startSeqRef.current++
+      activeStartRef.current = null
       if (started) cancelActive()
     }
   }, [unsupported, runStart, cancelActive])

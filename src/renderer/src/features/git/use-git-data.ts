@@ -12,7 +12,7 @@ import {
 import { BoundedMap } from '@renderer/lib/bounded-map'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, onHost } from '@renderer/lib/host-paths'
-import { diffId, diffKey, useFilesStore } from '@renderer/stores/files'
+import { diffId, diffKey, reuseFileDiff, useFilesStore } from '@renderer/stores/files'
 import { useGitStore } from '@renderer/stores/git'
 import { normalizeRepoPathKey } from '@renderer/stores/project-repos'
 import { useEncodingChoices } from '@renderer/stores/text-encodings'
@@ -207,7 +207,7 @@ export function loadFileDiff(
     path: file.path,
     oldPath: file.oldPath,
     ref: null,
-  })
+  }).then((result) => reuseFileDiff(cached?.value, result))
   const entry: CachedFileDiff = { revision, load, bytes: 0, touchedAt: 0 }
   rememberFileDiff(key, entry)
   load.then(
@@ -279,7 +279,11 @@ export function useFileDiff(
     const force = forceNext.current
     forceNext.current = false
     loadFileDiff(projectPath, file, updatedAt, force).then(
-      (data) => live && setState({ data, error: null, key }),
+      (data) =>
+        live &&
+        setState((s) =>
+          s.key === key && s.data === data && s.error === null ? s : { data, error: null, key },
+        ),
       (error: unknown) =>
         live &&
         setState((s) => ({

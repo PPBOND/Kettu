@@ -219,6 +219,21 @@
       "refusedUnknown": "Push refused: the remote has new commits"
     },
     "changes": {
+      "tree": "Changed files",
+      "backToList": "Back to changes",
+      "turnPart": "Change {{index}}",
+      "context": {
+        "above": {
+          "expand": "Expand code above",
+          "collapse": "Collapse code above",
+          "more": "Show more above"
+        },
+        "below": {
+          "expand": "Expand code below",
+          "collapse": "Collapse code below",
+          "more": "Show more below"
+        }
+      },
       "emptyTitle": "No changes",
       "emptyText": "Files you or the agent change show up here, ready to commit.",
       "conflicts": "Conflicts",
@@ -239,6 +254,7 @@
       "openInFiles": "Open file",
       "openDiff": "Open diff",
       "openDiffTab": "Open full diff in tab",
+      "previewMarkdown": "Preview {{name}}",
       "openFullDiff": "Open full diff",
       "openInTab": "Open in tab",
       "expandDiff": "Expand diff for {{name}}",

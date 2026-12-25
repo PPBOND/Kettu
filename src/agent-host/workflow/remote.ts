@@ -33,10 +33,13 @@ export function remoteSessionKey(hostId: string, sessionId: string): string {
  * 本次任务 Pin > Workflow 级 Pin > YAML 节点声明。
  */
 export function stepTargetSpecs(
-  task: Pick<TaskRecord, 'pins'>,
+  task: Pick<TaskRecord, 'pins' | 'placement'>,
   step: WorkflowStep,
   workflowPins: Record<string, StepPick>,
 ): { host: string | null; project: string | null } {
+  if (task.placement?.mode === 'single') {
+    return { host: task.placement.host, project: task.placement.project ?? null }
+  }
   const taskPin = task.pins[step.id]
   const wfPin = workflowPins[step.id]
   const host =
@@ -139,6 +142,23 @@ export function resolveRemoteProject(
     if (matched) return { projectPath: matched.path }
   }
   return { projectPath: null }
+}
+
+/** Resolves a chosen project without falling back to another directory. */
+export function explicitRemoteProject(
+  projects: HostBridgeTarget['projects'],
+  spec: string,
+): string | null {
+  spec = spec.trim()
+  const exact = projects.find((project) => project.path === spec)
+  if (exact) return exact.path
+  if (looksLikeAbsolutePath(spec)) return spec
+  const norm = spec.trim().toLowerCase()
+  const named = projects.filter(
+    (project) =>
+      project.name.trim().toLowerCase() === norm || basenameOf(project.path).toLowerCase() === norm,
+  )
+  return named.length === 1 ? named[0]!.path : null
 }
 
 /**
@@ -248,7 +268,7 @@ export function stepToolSet(tools: StepTools): BotToolSet | null {
 
 /** Resolves whether a workflow step runs locally or on a paired computer, or why it is blocked. */
 export function resolveStepHostTarget(input: {
-  task: Pick<TaskRecord, 'pins' | 'projectPath'>
+  task: Pick<TaskRecord, 'pins' | 'projectPath' | 'placement'>
   step: WorkflowStep
   workflowPins: Record<string, StepPick>
   hasRemote: boolean
@@ -291,7 +311,9 @@ export function resolveStepHostTarget(input: {
       refresh: stale,
     }
   }
-  const resolvedProject = resolveRemoteProject(target, specs.project, input.task.projectPath)
+  const resolvedProject = input.task.placement?.mode === 'single'
+    ? { projectPath: input.task.placement.project ?? null }
+    : resolveRemoteProject(target, specs.project, input.task.projectPath)
   if ('blocked' in resolvedProject) {
     return { kind: 'blocked', reason: resolvedProject.blocked, refresh: stale }
   }

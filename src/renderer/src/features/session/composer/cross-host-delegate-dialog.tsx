@@ -181,7 +181,7 @@ export function CrossHostDelegateDialog({
     selectedHost ? hostProviderStateOf(s.byHost, activeHostId) : undefined,
   )
   const agents = useMemo<RemoteTargetAgent[]>(
-    () => selectDelegatableHostAgents(hostAgents, hostProviders),
+    () => (hostAgents ? selectDelegatableHostAgents(hostAgents, hostProviders) : []),
     [hostAgents, hostProviders],
   )
 

@@ -2,6 +2,7 @@
 
 import { fileQuote } from '@renderer/features/files/file-quote'
 import { rootFileDisplayPath } from '@renderer/features/files/multi-root'
+import type { DraftFileComment } from '../composer/drafts'
 import { QUOTE_LIMIT, quoteBlock } from './quote-block'
 
 export { QUOTE_LIMIT, quoteBlock }
@@ -9,14 +10,7 @@ export { QUOTE_LIMIT, quoteBlock }
 export interface QuotableComment {
   passage: string
   comment: string
-  file?: {
-    projectPath?: string
-    root?: string
-    path: string
-    startLine: number
-    endLine: number
-    text: string
-  }
+  file?: Omit<DraftFileComment, 'projectPath'> & { projectPath?: string | null }
 }
 
 /**
@@ -26,13 +20,14 @@ export interface QuotableComment {
 export function commentsMessage(comments: readonly QuotableComment[], text: string): string {
   if (comments.length === 0) return text
   const parts = comments.map((c) => {
-    const quoted = c.file
-      ? fileQuote(rootFileDisplayPath(c.file.root, c.file.path, c.file.projectPath), {
-          lines: [c.file.startLine, c.file.endLine],
-          text: c.file.text,
-        })
-      : quoteBlock(c.passage)
-    return `${quoted}\n\n${c.comment.trim()}`
+    if (!c.file) return `${quoteBlock(c.passage)}\n\n${c.comment.trim()}`
+    const { projectPath, root, path, startLine, endLine, text, prose, context } = c.file
+    const lines: [number, number] | null =
+      startLine === null || endLine === null ? null : [startLine, endLine]
+    const shown = rootFileDisplayPath(root, path, projectPath ?? undefined)
+    return [fileQuote(shown, { lines, text, prose }), context, c.comment.trim()]
+      .filter(Boolean)
+      .join('\n\n')
   })
   if (text.trim()) parts.push(text.trim())
   return parts.join('\n\n')

@@ -1,7 +1,7 @@
 // The pairing code: one at a time, made for whoever opened Add device, valid for five minutes and
 // one device. A handshake that fails as Noise IK is tried with its secret; five failures void it.
 
-import type { PairedDevice } from '@shared/remote/device'
+import type { DeviceProjectAccess, PairedDevice } from '@shared/remote/device'
 import {
   PAIRING_ATTEMPTS,
   PAIRING_SECRET_BYTES,
@@ -26,6 +26,7 @@ export interface PairingAnswer {
   name: string
   /** Per-attempt nonce from the `confirm` event; must match the active attempt on the host. */
   attempt: string
+  projectAccess?: DeviceProjectAccess
 }
 
 /**

@@ -258,7 +258,7 @@ export interface TrayDeps {
   newSession(): void
   /** Reads shortcut overrides and the optional toggle-window shortcut for tray menu labels. */
   shortcuts?(): TrayShortcuts
-  checkForUpdates(): void
+
   /** Settings › Advanced, where a debug run lists its ports. */
   openDebugMode(): void
   /**
@@ -455,7 +455,6 @@ export class KettuTray {
       ...(isDebugRun()
         ? [{ label: t('tray.debugMode'), click: () => this.deps.openDebugMode() }]
         : []),
-      { label: t('tray.checkForUpdates'), click: () => this.deps.checkForUpdates() },
       ...(this.deps.restart
         ? [
             {

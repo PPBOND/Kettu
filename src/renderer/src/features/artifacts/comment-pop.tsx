@@ -51,14 +51,14 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { longAgo } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
-import { formatShortcut } from '@renderer/lib/platform'
+import { formatShortcut, isPlainEnter } from '@renderer/lib/platform'
 import { sendErrorMessage } from '@renderer/lib/send-once'
 import { useNow } from '@renderer/lib/use-now'
 import { anchorLabel } from './anchors'
 import { clearStashedDraft, getStashedDraft, stashDraft } from './comment-stash'
 import { StateTag, Writer } from './comments-card'
 import { threadState } from './comment-threads'
-import { sendKey, usePopPlace, type LiveAnchor, type OffscreenEdge } from './pop-place'
+import { usePopPlace, type LiveAnchor, type OffscreenEdge } from './pop-place'
 
 const POP_W = 312
 
@@ -304,20 +304,10 @@ export function CommentDraft({
                 cancelAndStash()
                 return
               }
-              const plainEnter =
-                !sends &&
-                event.key === 'Enter' &&
-                !event.shiftKey &&
-                !event.metaKey &&
-                !event.ctrlKey &&
-                !event.altKey &&
-                !event.nativeEvent.isComposing &&
-                event.keyCode !== 229
-              if (plainEnter || sendKey(event)) {
-                event.preventDefault()
-                event.stopPropagation()
-                if (draftRef.current.text.trim()) save()
-              }
+              if (!isPlainEnter(event)) return
+              event.preventDefault()
+              event.stopPropagation()
+              if (draftRef.current.text.trim()) save()
             }}
             className="k-av-text k-vt-field"
           />
@@ -337,8 +327,8 @@ export function CommentDraft({
               {t('comments.cancel')}
             </Button>
             <Button size="sm" disabled={!draft.text.trim()} loading={busy} onClick={save}>
-              {draft.error ? t('viewer.retry') : t(sends ? 'comments.comment' : 'comments.keep')}
-              <kbd className="k-vt-kbd">{sends ? formatShortcut('Mod+Enter') : '↵'}</kbd>
+              {draft.error ? t('viewer.retry') : t('comments.comment')}
+              <kbd className="k-vt-kbd">{formatShortcut('Enter')}</kbd>
             </Button>
           </span>
         </>
@@ -759,14 +749,9 @@ export function ThreadPop({
                   updateReplyDraft(editCommentDraft(replyDraftRef.current, event.target.value))
                 }
                 onKeyDown={(event) => {
-                  if (
-                    !(event.key === 'Enter' && !event.shiftKey) ||
-                    event.nativeEvent.isComposing ||
-                    event.keyCode === 229
-                  ) {
-                    return
-                  }
+                  if (!isPlainEnter(event)) return
                   event.preventDefault()
+                  event.stopPropagation()
                   sendReply()
                 }}
                 className="k-vt-reply__field"

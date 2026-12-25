@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { privateSocketPath } from '@shared/socket-port'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -51,7 +52,10 @@ async function startProxyControl(
   overrides: Partial<ControlHandlers>,
 ): Promise<{ socketPath: string; dir: string }> {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-proxy-cli-'))
-  const socketPath = path.join(dir, 'control.sock')
+  const socketPath =
+    process.platform === 'win32'
+      ? (await privateSocketPath('control-test')).path
+      : path.join(dir, 'control.sock')
   const stub = async () => {
     throw new Error('unexpected call')
   }

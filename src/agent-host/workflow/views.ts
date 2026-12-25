@@ -9,6 +9,7 @@ import {
   type ArrowView,
   type RoundState,
   type RoundView,
+  type StepPick,
   type StepState,
   type TaskDeliverable,
   type TaskNeed,
@@ -21,7 +22,7 @@ import type { AgentId, TaskDeliveryEntry } from '@shared/thread'
 import { collectStepRoundSessions } from '@shared/workflow-step-rows'
 import { currentLocale } from '../i18n'
 import { keptWorktrees } from './branch-worktrees'
-import { arrowKey, stepOf } from './graph'
+import { arrowKey, sendBackEdit, sendBackLimit, stepOf } from './graph'
 import type { LaneRecord, RoundRecord, TaskRecord } from './model'
 
 /** Rounds that still belong to the flow: they can go on, so a join waits for them. */
@@ -309,7 +310,8 @@ function arrowsOf(task: TaskRecord): ArrowView[] {
   const views: ArrowView[] = []
   for (const step of task.workflow.steps) {
     for (const outcome of step.outcomes) {
-      const taken = task.arrows[arrowKey(step.id, outcome.name)] ?? 0
+      const key = arrowKey(step.id, outcome.name)
+      const taken = task.arrows[key] ?? 0
       const back = isBackArrow(task.workflow, step.id, outcome)
       if (taken === 0 && !back) continue
       views.push({
@@ -318,7 +320,14 @@ function arrowsOf(task: TaskRecord): ArrowView[] {
         to: [...outcome.to],
         back,
         taken,
-        limit: back ? (outcome.limit ?? task.workflow.sendBackLimit) : null,
+        limit: back ? sendBackLimit(task, key, outcome) : null,
+        ...(back &&
+        step.by === 'agent' &&
+        task.status === 'running' &&
+        !task.ending &&
+        !task.circuitBreaker?.tripped
+          ? { edit: sendBackEdit(task, step.id, outcome.name) }
+          : {}),
       })
     }
     if (step.youReview) {
@@ -389,8 +398,11 @@ export function deliverablesOf(
   return out
 }
 
-export function viewOf(task: TaskRecord, pullRequests: readonly string[] = []): TaskView {
-  const pins = structuredClone(task.pins)
+export function viewOf(
+  task: TaskRecord,
+  pullRequests: readonly string[] = [],
+  workflowPins: Record<string, StepPick> = {},
+): TaskView {
   const kept = keptWorktrees(task)
   return {
     ...summaryOf(task),
@@ -399,8 +411,12 @@ export function viewOf(task: TaskRecord, pullRequests: readonly string[] = []): 
     ...(task.paceReason !== undefined ? { paceReason: task.paceReason } : {}),
     workflow: structuredClone(task.workflow),
     workflowHash: task.workflowHash,
-    pins,
-    stepOverrides: structuredClone(pins),
+    ...(task.placement ? { placement: { ...task.placement } } : {}),
+    pins: structuredClone(task.pins),
+    ...(Object.keys(workflowPins).length > 0
+      ? { workflowPins: structuredClone(workflowPins) }
+      : {}),
+    stepOverrides: structuredClone(task.pins),
     notes: task.notes.map((note) => ({ ...note })),
     rounds: task.rounds.map((round) => roundView(task, round)),
     waiting: waitingView(task),

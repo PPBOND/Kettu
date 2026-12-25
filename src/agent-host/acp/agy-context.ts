@@ -139,7 +139,10 @@ export async function readAgyContextSnapshot(
     const snapshot = fromWorker.handled
       ? fromWorker.value
       : await readAgyContextSnapshotFromDb(dbFile, now, minGenIdx)
-    setBoundedAgyCache(agyContextSnapshotCache, cacheKey, { sig, value: snapshot })
+    // Metadata may land after its step without changing the file size or observed timestamp.
+    if (snapshot.breakdown)
+      setBoundedAgyCache(agyContextSnapshotCache, cacheKey, { sig, value: snapshot })
+    else agyContextSnapshotCache.delete(cacheKey)
     return snapshot
   } catch {
     return { breakdown: null, maxGenIdx: null }

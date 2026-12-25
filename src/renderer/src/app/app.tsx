@@ -103,7 +103,7 @@ import { useSignInsStore } from '@renderer/stores/sign-ins'
 import { loadSiteIcons } from '@renderer/stores/site-icons'
 import { useThemesStore } from '@renderer/stores/themes'
 import { useBrowserExtensionUpdatesStore } from '@renderer/stores/browser-extension-updates'
-import { useUpdatesStore } from '@renderer/stores/updates'
+
 import { UnsavedGuardHost } from '@renderer/components/unsaved-prompt'
 import {
   installSessionImportEventBridge,
@@ -118,6 +118,7 @@ import { useKeyboardShortcuts } from './shortcuts'
 import { useAttentionNotices } from './attention-notices'
 import { useGitMenuSync } from '@renderer/features/git/git-menu'
 import { useActionLog, useAppCommands } from './commands'
+import { ScreenshotSelection } from './screenshot-selection'
 import { QuitHint } from './quit-hint'
 import { ZoomHint } from './zoom-hint'
 
@@ -142,14 +143,6 @@ const Onboarding = lazyPart(() => import('@renderer/features/onboarding/onboardi
 const InstallWindow = lazyPart(() => import('@renderer/features/settings/install-window'))
 // Global modals and drag overlays stay out of the startup bundle until first triggered.
 const ComponentInspector = lazyPart(() => import('@renderer/features/theme-components/inspector'))
-const UpdateDialog = lazyPart(() =>
-  import('@renderer/features/updates/update-dialog').then((m) => ({ default: m.UpdateDialog })),
-)
-const ReleaseNotesDialog = lazyPart(() =>
-  import('@renderer/features/updates/release-notes-dialog').then((m) => ({
-    default: m.ReleaseNotesDialog,
-  })),
-)
 const BrowserExtensionUpdateDialog = lazyPart(() =>
   import('@renderer/features/updates/browser-extension-update-dialog').then((m) => ({
     default: m.BrowserExtensionUpdateDialog,
@@ -318,8 +311,6 @@ export function App() {
   const changeFolderMounted = useMountedOnce(useProjectFolderStore((s) => s.dialog !== null))
   const installMounted = useInstallWindow((s) => s.mounted)
   const inspecting = useInspectingStore((s) => s.on)
-  const updateDialogMounted = useMountedOnce(useUpdatesStore((s) => s.dialogOpen))
-  const releaseNotesMounted = useMountedOnce(useUpdatesStore((s) => s.releaseNotesTarget !== null))
   const browserExtUpdateMounted = useMountedOnce(
     useBrowserExtensionUpdatesStore((s) => !isWeb && s.dialogOpen),
   )
@@ -408,7 +399,8 @@ export function App() {
     }
   }, [])
   useKeyboardShortcuts()
-  useAppCommands()
+  const [screenshotOpen, setScreenshotOpen] = useState(false)
+  useAppCommands(setScreenshotOpen)
   useGitMenuSync()
   useAttentionNotices()
   useMarketInboxMonitor()
@@ -468,16 +460,6 @@ export function App() {
         {inspecting && (
           <PartBoundary>
             <ComponentInspector />
-          </PartBoundary>
-        )}
-        {updateDialogMounted && (
-          <PartBoundary>
-            <UpdateDialog />
-          </PartBoundary>
-        )}
-        {releaseNotesMounted && (
-          <PartBoundary>
-            <ReleaseNotesDialog />
           </PartBoundary>
         )}
         {!isWeb && browserExtUpdateMounted && (
@@ -664,6 +646,9 @@ export function App() {
         )}
         <Toaster />
         <LazyDecisionEnlargeHost />
+        {screenshotOpen && !isWeb && (
+          <ScreenshotSelection onClose={() => setScreenshotOpen(false)} />
+        )}
         <QuitHint />
         <ZoomHint />
         {/* Mounted after Workbench and LaunchCover so Electron's document-order drag regions

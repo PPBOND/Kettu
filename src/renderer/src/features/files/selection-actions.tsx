@@ -17,7 +17,7 @@ export default function SelectionActions({
   path,
   agent,
   canComment,
-  queued,
+  queued = false,
   onSelect,
   onComment,
   onAsk,
@@ -29,7 +29,8 @@ export default function SelectionActions({
   path: string
   agent: PassageAgent | null
   canComment: boolean
-  queued: boolean
+  /** Whether a comment waits in the session's queue, said in the card. */
+  queued?: boolean
   onSelect?: (passage: FilePassage | null) => void
   onComment: (passage: FilePassage, note: string) => Promise<void>
   onAsk: (passage: FilePassage) => void

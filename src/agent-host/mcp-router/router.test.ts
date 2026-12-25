@@ -40,7 +40,8 @@ import {
 
 const closers: (() => Promise<void>)[] = []
 afterEach(async () => {
-  await Promise.all(closers.splice(0).map((close) => close()))
+  // Clients and child processes must release their working directories first.
+  for (const close of closers.splice(0).reverse()) await close()
 })
 
 /** A remote server on the old SSE transport that takes only `valid` tokens. */
@@ -164,7 +165,7 @@ async function setup(
   answers: Answers = new Answers(null),
 ) {
   const dir = await mkdtemp(path.join(tmpdir(), 'kettu-router-'))
-  closers.push(() => rm(dir, { recursive: true, force: true }))
+  closers.push(() => rm(dir, { recursive: true, force: true, maxRetries: 6 }))
   const script = path.join(dir, 'echo.cjs')
   await writeFile(script, COMMAND_SERVER)
   const refused: string[] = []
@@ -558,7 +559,7 @@ describe('revoked session DELETE cleanup on /servers/* (#5536)', () => {
     expect(initRes.status).toBe(200)
     const mcpSessionId = initRes.headers.get('mcp-session-id')
     expect(mcpSessionId).toBeTruthy()
-    await initRes.body?.cancel()
+    await initRes.text()
 
     service.revoke('s1')
 
@@ -825,7 +826,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
 
   async function setupDynamic(server: MarketServer, options: { holdNotify?: boolean } = {}) {
     const dir = await mkdtemp(path.join(tmpdir(), 'kettu-router-dynamic-'))
-    closers.push(() => rm(dir, { recursive: true, force: true }))
+    closers.push(() => rm(dir, { recursive: true, force: true, maxRetries: 6 }))
     const script = path.join(dir, 'dynamic.cjs')
     await writeFile(script, DYNAMIC_SERVER)
     let routerRef: McpRouter | null = null

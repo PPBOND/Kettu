@@ -887,13 +887,14 @@ function createScope(hostId: string): OtherScope {
     status: () => admin('remote.status'),
     pair: () => admin('remote.pair'),
     closePairing: (codeId) => done(admin('remote.closePairing', { codeId })),
-    answerPairing: (codeId, add, name, attempt) =>
+    answerPairing: (codeId, add, name, attempt, projectAccess) =>
       done(
         admin('remote.answerPairing', {
           codeId,
           add,
           name,
           ...(attempt !== undefined ? { attempt } : {}),
+          ...(projectAccess !== undefined ? { projectAccess } : {}),
         }),
       ),
     createShortCode: (link, expiresAt) => window.kettu.remote.createShortCode(link, expiresAt),

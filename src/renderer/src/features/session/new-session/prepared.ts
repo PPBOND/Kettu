@@ -7,6 +7,7 @@ import type { SessionSummary } from '@shared/agent-host'
 import { providerEffortOptionId } from '@shared/agent-providers'
 import { harnessOf } from '@shared/agents'
 import { CODEX_COLLABORATION_OPTION_ID } from '@shared/permission-modes'
+import { ISOLATED_PROJECTS_FEATURE } from '@shared/remote/protocol'
 import { peerSpeedOptionIds } from '@shared/speed-option'
 import type { SshConnectionFailure, SshConnectionProblem } from '@shared/remote/hosts'
 import { isConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
@@ -29,6 +30,7 @@ import {
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { pendingHostWake, useHostsStore, wakeOnDemandHost } from '@renderer/stores/hosts'
 import { useViewStore } from '@renderer/stores/view'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import { carryEffortPicks, carrySpeedPicks } from './start-options'
 
 export interface PrepareTarget {
@@ -329,6 +331,13 @@ function hostSshFailureMessage(hostId: string | null, wakeResult?: unknown): str
 
 /** Opens or reuses the prepared session; with `replace`, a new one in place of the one held. */
 export async function prepare(t: PrepareTarget, replace = false): Promise<void> {
+  const connection =
+    t.hostId === null
+      ? useWebHostStore.getState().host?.connection
+      : useHostsStore.getState().status?.hosts?.find((host) => host.id === t.hostId)?.connection
+  if (connection?.state === 'online' && connection.features?.includes(ISOLATED_PROJECTS_FEATURE)) {
+    return
+  }
   const key = keyOf(t)
   const current = useAgentOptionsStore.getState().prepared
   if (!replace && current?.key === key && (current.opening || current.summary)) return

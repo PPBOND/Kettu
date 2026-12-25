@@ -757,6 +757,15 @@
   margin-inline: 2px;
   background: var(--git-line);
 }
+/* The comment being written on lines of a diff, where their actions were. */
+.kp-diff-comment {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  z-index: 4;
+  width: min(340px, calc(100% - 24px));
+  translate: -50% 0;
+}
 /* Floating selection toolbar and anchored note popover in the Files pane editor. */
 .kp-sel-pop {
   padding: 0;
@@ -1430,6 +1439,10 @@
 .kp-review-pop:not([data-placed]) {
   opacity: 0;
   pointer-events: none;
+}
+.kp-review-pop[data-inline] {
+  position: relative;
+  width: 100%;
 }
 .kp-review-pop__head {
   display: flex;

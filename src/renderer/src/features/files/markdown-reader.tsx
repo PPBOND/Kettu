@@ -29,6 +29,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { EditorContent, useEditor, type Editor } from '@tiptap/react'
+import type { JSONContent } from '@tiptap/core'
 import { DOMSerializer, type DOMOutputSpec, type Node as PMNode } from '@tiptap/pm/model'
 import { NodeSelection } from '@tiptap/pm/state'
 import { useTranslation } from 'react-i18next'
@@ -265,7 +266,6 @@ export default function MarkdownReader({
   sessionId,
   agent,
   canComment,
-  queued,
   onSelect,
   onComment,
   onAsk,
@@ -289,12 +289,10 @@ export default function MarkdownReader({
   /** The agent Ask names; null hides Ask. */
   agent: PassageAgent | null
   canComment: boolean
-  /** Whether a comment waits in the session's queue, said in the card. */
-  queued: boolean
   /** The passage selected, for the pane's own reference button and shortcut. */
-  onSelect: (passage: FilePassage | null) => void
+  onSelect?: (passage: FilePassage | null) => void
   onComment: (passage: FilePassage, note: string) => Promise<void>
-  onAsk: (passage: FilePassage) => void
+  onAsk?: (passage: FilePassage) => void
   /** Opens a workspace-internal file/folder reference in the right-side Files pane. */
   onOpenFile?: (target: ResolvedMarkdownFileLink) => void
   /** One-shot source anchor when switching from Edit mode into Preview mode (#4758). */
@@ -415,6 +413,7 @@ export default function MarkdownReader({
     ],
     [t, tooLarge, read.definitions],
   )
+  const loaded = useRef<{ editor: Editor; content: JSONContent } | null>(null)
   const editor = useEditor(
     {
       extensions,
@@ -423,6 +422,9 @@ export default function MarkdownReader({
       immediatelyRender: true,
       shouldRerenderOnTransaction: false,
       editorProps: { attributes: { class: 'kd-prose', spellcheck: 'false' } },
+      onBeforeCreate: ({ editor }) => {
+        loaded.current = { editor, content }
+      },
     },
     [extensions],
   )
@@ -430,7 +432,12 @@ export default function MarkdownReader({
   useEffect(() => {
     grantedRef.current = granted
     if (!editor.isDestroyed) {
-      editor.commands.setContent(content, { emitUpdate: false })
+      if (loaded.current?.editor === editor && loaded.current.content === content) {
+        // Let extensions normalize the initial document without replacing it.
+        editor.view.dispatch(editor.state.tr.setMeta('preventUpdate', true))
+      } else if (editor.commands.setContent(content, { emitUpdate: false })) {
+        loaded.current = { editor, content }
+      }
     }
     if (page.current) {
       syncGrantedHtmlImages(page.current, granted, theme())
@@ -544,7 +551,7 @@ export default function MarkdownReader({
       const range = window.getSelection()?.rangeCount ? window.getSelection()!.getRangeAt(0) : null
       const inside = !!root && !!range && root.contains(range.commonAncestorContainer)
       const passage = inside && !editor.isDestroyed ? passageOf(editor, text, spans) : null
-      onSelect(passage)
+      onSelect?.(passage)
       // A click on a formula selects it too, but only words dragged over offer the actions.
       const clicked = !editor.isDestroyed && editor.state.selection instanceof NodeSelection
       if (!passage || clicked || !range || !root) return setSelected(null)
@@ -958,12 +965,11 @@ export default function MarkdownReader({
               width={selected.width}
               agent={agent}
               canComment={canComment}
-              queued={queued}
               onComment={onComment}
               onAsk={(passage) => {
                 window.getSelection()?.removeAllRanges()
                 setSelected(null)
-                onAsk(passage)
+                onAsk?.(passage)
               }}
               onWriting={() => (writing.current = true)}
               onClose={() => {

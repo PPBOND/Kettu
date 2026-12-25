@@ -129,6 +129,7 @@ const SIDE_PANE_ATTR: Record<SidePane, string> = {
   files: 'files',
   file: 'files',
   diff: 'diff',
+  turnReview: 'turn-review',
   git: 'git',
   browser: 'browser',
   devices: 'devices',
@@ -163,6 +164,7 @@ const ARTIFACT_PANEL: Record<ArtifactKind, number | null> = {
 // The Swarm lanes + board view opens at 640px by default when room allows.
 const SWARM_PANEL_WIDTH = 640
 const CONTENT_ROOM = 560
+const TURN_REVIEW_WIDTH = 660
 
 /**
  * The pane the side panel holds and how it moves. Opening or closing glides the pane on the
@@ -336,7 +338,8 @@ export function SidePanelArea({
     const shown = artifactId ? s.list?.find((a) => a.id === artifactId) : undefined
     return shown ? ARTIFACT_PANEL[artifactKind(shown)] : null
   })
-  const desiredWidth = held === 'swarm' ? SWARM_PANEL_WIDTH : artifactWidth
+  const desiredWidth =
+    held === 'turnReview' ? TURN_REVIEW_WIDTH : held === 'swarm' ? SWARM_PANEL_WIDTH : artifactWidth
   const minContentRoom = held === 'swarm' ? MIN_WIDTH : CONTENT_ROOM
   const fits =
     desiredWidth !== null && (lastAreaWidth === 0 || lastAreaWidth - desiredWidth >= minContentRoom)
@@ -945,7 +948,7 @@ export function SidePanelArea({
                           ) : (
                             <UnavailablePane kind="files" reason="noProject" />
                           )
-                        ) : held === 'diff' ? (
+                        ) : held === 'diff' || held === 'turnReview' ? (
                           renderProjectPath ? (
                             <DocPane projectPath={renderProjectPath} panel={renderPanel} />
                           ) : (

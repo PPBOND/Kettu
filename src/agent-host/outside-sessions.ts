@@ -390,6 +390,11 @@ export function outsideConfigDirOf(record: {
   return null
 }
 
+/** Whether a kept mark is one `readCodexTail` gives; a 0.1.85 preview kept Codex's turn id. */
+export function isCodexTailMark(mark: string): boolean {
+  return /^\d+:[0-9a-f]{16}$/.test(mark)
+}
+
 /** Whether a process runs, as far as signal 0 can tell; one of another user's runs too. */
 function alive(pid: number): boolean {
   try {

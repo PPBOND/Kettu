@@ -1,3 +1,4 @@
+import path from 'node:path'
 // What the OpenCode mapper makes of its server's events and stored messages, as OpenCode 2.3.2
 // sent them.
 
@@ -95,7 +96,7 @@ describe('tool calls', () => {
     expect(root.tool('call_8aaec086bfb74b5fbd9ad132')!.content).toEqual([
       {
         type: 'diff',
-        path: '/work/app/fruit.txt',
+        path: path.resolve('/work/app/fruit.txt'),
         oldStart: 1,
         newStart: 1,
         oldText: 'apple\npear\nkiwi',

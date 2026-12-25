@@ -16,6 +16,7 @@ import {
   isAutoModelPool,
   isPace,
   isPendingRemoteStop,
+  isWorkflowPlacement,
   isPickedBy,
   isStepMode,
   isStepOutput,
@@ -38,6 +39,7 @@ import {
   type StepDeliverable,
   type StepUserInput,
   type Workflow,
+  type WorkflowPlacement,
   type WorkflowSource,
   type StepPick,
   type StuckReason,
@@ -210,7 +212,8 @@ export interface TaskRecord {
   /** Legacy pace reason kept optional for older persisted records; omitted on new tasks. */
   paceReason?: string | null
   /** The first step's agent and the tray's option values for it. */
-  first: { agentId: AgentId; options: Record<string, string | boolean> }
+  first: { agentId: AgentId; options: Record<string, string | boolean>; manual?: true }
+  placement?: WorkflowPlacement
   /** Originating session's agent, model and effort captured at task start; absent on older records. */
   origin?: StepPick | null
   /** Task-level permission policy applied across steps; absent from records stored before it. */
@@ -241,6 +244,8 @@ export interface TaskRecord {
   arrows: Record<string, number>
   /** Trips Retry allowed past an arrow back's limit. */
   extra: Record<string, number>
+  /** Per-run replacements for the workflow defaults, keyed like arrows. */
+  sendBackLimits?: Record<string, number>
   /** Picks made ahead of steps that start later, as behind a person's step or a review. */
   ahead: Record<string, HeldPick & { roundId: string | null }>
   notes: TaskNote[]
@@ -548,6 +553,7 @@ function isLockedWorkflow(value: unknown): value is Workflow {
         Number.isSafeInteger(value.parallel) &&
         value.parallel >= 1 &&
         value.parallel <= MAX_WORKFLOW_PARALLEL)) &&
+    (value.placement === undefined || isWorkflowPlacement(value.placement)) &&
     (value.maxRounds === undefined ||
       (typeof value.maxRounds === 'number' &&
         Number.isSafeInteger(value.maxRounds) &&
@@ -558,6 +564,13 @@ function isLockedWorkflow(value: unknown): value is Workflow {
         value.maxDurationMinutes >= 1)) &&
     Array.isArray(value.steps) &&
     value.steps.length > 0 &&
+    (value.start === undefined ||
+      (isStringList(value.start) &&
+        value.start.length > 0 &&
+        new Set(value.start).size === value.start.length &&
+        value.start.every((id) =>
+          (value.steps as unknown[]).some((step) => isRecord(step) && step.id === id),
+        ))) &&
     value.steps.every(
       (step) =>
         isRecord(step) &&
@@ -615,6 +628,8 @@ export function taskRecordOf(value: unknown): TaskRecord | null {
     isRecord(first) &&
     isAgentId(first.agentId) &&
     isRecord(first.options) &&
+    (first.manual === undefined || first.manual === true) &&
+    (value.placement === undefined || isWorkflowPlacement(value.placement)) &&
     (value.origin === undefined || value.origin === null || isStepPick(value.origin)) &&
     (value.permission === undefined ||
       value.permission === null ||
@@ -649,6 +664,7 @@ export function taskRecordOf(value: unknown): TaskRecord | null {
     value.lanes.every(isLane) &&
     isCountMap(value.arrows) &&
     isCountMap(value.extra) &&
+    (value.sendBackLimits === undefined || isCountMap(value.sendBackLimits)) &&
     isRecord(value.ahead) &&
     Object.values(value.ahead).every(isHeld) &&
     Array.isArray(value.notes) &&

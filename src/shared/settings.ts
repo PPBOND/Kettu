@@ -1492,8 +1492,8 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   },
   thread: {
     outlineSummaries: true,
-    promptCacheExpiryNotice: true,
     promptCacheDropNotice: false,
+    promptCacheExpiryNotice: false,
     guidedQuestions: false,
     autoHideFloatingBoard: true,
     restorePromptOnCancel: false,

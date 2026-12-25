@@ -437,7 +437,7 @@ export class SessionTitles {
     upstreamTitle: string,
     clientLanguage: string | null,
   ): void {
-    if (this.host.stopped() || live.replaying) return
+    if (live.record.remoteGuest || this.host.stopped() || live.replaying) return
     if (live.titleLocalizationAttempted || live.record.titleConstrained) return
     const settings = this.host.deps.settings()
     if (!settings.sessionTitles) return

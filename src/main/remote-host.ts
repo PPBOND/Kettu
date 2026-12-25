@@ -47,6 +47,7 @@ import {
   parsePortDevice,
   type NewDevice,
   type PairedDevice,
+  type DeviceProjectAccess,
   type PortDevice,
 } from '@shared/remote/device'
 import { importKeyPair } from '@shared/remote/noise'
@@ -1121,6 +1122,21 @@ export class RemoteHost {
     )
   }
 
+  setDeviceProjectAccess(id: string, access: DeviceProjectAccess): Promise<boolean> {
+    return this.withDevices(
+      async () => {
+        const answer = await this.request((requestId) => ({
+          type: 'remote-host:device-project-access',
+          requestId,
+          id,
+          access,
+        }))
+        return answer?.type === 'remote-host:device-project-access-saved' && answer.changed
+      },
+      (stored) => stored.setProjectAccess(id, access),
+    )
+  }
+
   /** Tells the owner's devices something of the host: every one, or only `deviceId`. */
   adminEvent(event: HostAdminEvent, deviceId: string | null, except?: string): void {
     this.toServer({
@@ -1302,7 +1318,13 @@ export class RemoteHost {
   }
 
   /** The answer to the device the code's listener was asked about. */
-  answerPairing(codeId: number, add: boolean, name: string, attempt?: string): void {
+  answerPairing(
+    codeId: number,
+    add: boolean,
+    name: string,
+    attempt?: string,
+    projectAccess?: DeviceProjectAccess,
+  ): void {
     if (!this.askers.has(codeId)) return
     this.host?.post({
       type: 'remote-host:pair-answer',
@@ -1310,6 +1332,7 @@ export class RemoteHost {
       add,
       name,
       ...(attempt !== undefined ? { attempt } : {}),
+      ...(projectAccess !== undefined ? { projectAccess } : {}),
     })
   }
 
@@ -2326,6 +2349,7 @@ export class RemoteHost {
       case 'remote-host:device-renamed':
       case 'remote-host:reverse-host':
       case 'remote-host:events-flushed':
+      case 'remote-host:device-project-access-saved':
       case 'remote-host:relay-measured':
       case 'remote-host:reset':
       case 'remote-host:stop-serving':

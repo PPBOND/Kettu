@@ -460,9 +460,10 @@ async function harness(
     ...(options.readAgentOptions ? { readAgentOptions: options.readAgentOptions } : {}),
     optionsOf:
       options.optionsOf ??
-      ((pick): Record<string, string> => ({
+      ((pick): Record<string, string | boolean> => ({
         ...(pick.model ? { model: pick.model } : {}),
         ...(pick.effort ? { effort: pick.effort } : {}),
+        ...(typeof pick.fast === 'boolean' ? { 'fast-mode': pick.fast } : {}),
       })),
     pickOf:
       options.pickOf ??
@@ -791,12 +792,12 @@ describe('the task engine', () => {
     ])
     await h.settle()
     const front = h.sessionOf(task.id, 'front')
-    const first = await h.engine.report(front, done)
+    const first = await h.engine.report(front, { ...done, note: 'Front-end checks passed.' })
     expect(first.next).toEqual({ kind: 'wait', steps: ['join'] })
     expect(h.engine.get(task.id).rounds.some((r) => r.stepId === 'join')).toBe(false)
 
     const back = h.sessionOf(task.id, 'back')
-    const last = await h.engine.report(back, done)
+    const last = await h.engine.report(back, { ...done, note: 'Back-end checks passed.' })
     expect(last.next).toEqual({ kind: 'pick', steps: ['join'] })
     // The review may not be done by the agent and model that built what it reviews.
     const same = await h.engine.pick(back, [
@@ -813,9 +814,74 @@ describe('the task engine', () => {
     ])
     const join = h.engine.get(task.id).rounds.find((r) => r.stepId === 'join')!
     expect(join).toMatchObject({ state: 'working', branch: 'kettu/task' })
+    const prompt = h.created.find((step) => step.task.stepId === 'join')?.prompt
+    expect(prompt).toContain('Front-end checks passed.')
+    expect(prompt).toContain('Back-end checks passed.')
   })
 
-  it('sends work back along a drawn arrow, then stops when that arrow is used up', async () => {
+  it('starts both entry steps directly and joins their results on the main lane', async () => {
+    const workflow = `format: 1
+name: Parallel entry
+start: [front, back]
+steps:
+  - id: front
+    name: Front
+    prompt: Check the front end.
+    outcomes: [{name: Done, to: join}]
+  - id: back
+    name: Back
+    prompt: Check the back end.
+    outcomes: [{name: Done, to: join}]
+  - id: join
+    name: Summary
+    prompt: Summarize both checks.
+    outcomes: [{name: Done, end: done}]
+`
+    const h = await harness({
+      workflows: { initial: workflow },
+      defaultStepAgent: () => ({ mode: 'pinned', agentId: 'claude-code', model: 'sonnet' }),
+    })
+    const task = await h.start('initial')
+    await h.settle()
+    expect(h.engine.get(task.id).rounds).toMatchObject([
+      { stepId: 'front', state: 'working', branch: 'kettu/task-front' },
+      { stepId: 'back', state: 'working', branch: 'kettu/task-back' },
+    ])
+    const front = await h.engine.report(h.sessionOf(task.id, 'front'), {
+      ...done,
+      note: 'Front passed.',
+    })
+    expect(front.next).toEqual({ kind: 'wait', steps: ['join'] })
+    expect(h.created.map((step) => step.task.stepId)).toEqual(['front', 'back'])
+    await h.engine.report(h.sessionOf(task.id, 'back'), { ...done, note: 'Back passed.' })
+    await h.settle()
+    const join = h.created.find((step) => step.task.stepId === 'join')!
+    expect(join.prompt).toContain('Front passed.')
+    expect(join.prompt).toContain('Back passed.')
+    expect(join.worktree?.branch).toBe('kettu/task')
+  })
+
+  it('edits a single return path for this task without changing the workflow', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel')
+    const change = (limit: number) => h.engine.setSendBackLimit(task.id, 'join', 'Fail', limit)
+    const updated = await change(8)
+    expect(updated.arrows.find((a) => a.outcome === 'Fail')).toMatchObject({ taken: 0, limit: 8 })
+    expect(updated.workflow.steps.at(-1)?.outcomes.at(-1)?.limit).toBe(1)
+    expect((await change(3)).arrows.find((a) => a.outcome === 'Fail')?.limit).toBe(3)
+    await expect(change(0)).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(change(2.5)).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(h.engine.setSendBackLimit(task.id, 'join', 'Pass', 4)).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+    expect(h.engine.get(task.id).arrows.find((a) => a.outcome === 'Fail')?.limit).toBe(3)
+    await h.settle()
+    const stored = taskRecordOf(h.store.get(task.id))
+    expect(stored?.sendBackLimits).toEqual({ 'join/Fail': 3 })
+    expect(stored?.workflow.steps.at(-1)?.outcomes.at(-1)?.limit).toBe(1)
+  })
+
+  it.each(['retry', 'edit'])('sends work back and resumes at the limit via %s', async (mode) => {
     const h = await harness({ workflows: { parallel: PARALLEL } })
     const task = await h.start('parallel')
     const run = async (step: string, picks?: Parameters<TaskEngine['pick']>[1]) => {
@@ -869,12 +935,26 @@ describe('the task engine', () => {
     expect(stuck.arrows.find((a) => a.from === 'join' && a.back)).toMatchObject({
       taken: 1,
       limit: 1,
+      edit: { min: 2, resume: true },
     })
 
-    // Retry lets the arrow be taken once more.
-    await h.engine.retry(task.id, 'join', 'One more try')
+    if (mode === 'retry') await h.engine.retry(task.id, 'join', 'One more try')
+    else await h.engine.setSendBackLimit(task.id, 'join', 'Fail', 6)
     await h.settle()
     expect(h.engine.get(task.id).rounds.filter((r) => r.stepId === 'split')).toHaveLength(3)
+    expect(h.engine.get(task.id).arrows.find((a) => a.outcome === 'Fail')).toMatchObject({
+      taken: 2,
+      limit: mode === 'retry' ? 2 : 6,
+    })
+    await expect(h.engine.setSendBackLimit(task.id, 'join', 'Fail', 1)).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+    const changed = await h.engine.setSendBackLimit(task.id, 'join', 'Fail', 9)
+    expect(changed.arrows.find((a) => a.outcome === 'Fail')).toMatchObject({
+      taken: 2,
+      limit: 9,
+      edit: { min: 2, resume: false },
+    })
   })
 
   it('waits for the user to review a document, and sends it back with their comments', async () => {
@@ -928,6 +1008,50 @@ describe('the task engine', () => {
     const ended = await h.engine.answer(task.id, person.id, 'Yes', null)
     expect(ended).toMatchObject({ status: 'done', end: 'done' })
     expect(h.events.attention).toContain('Add an export button:ended')
+  })
+
+  it('opens a fresh session on send-back when only the speed tier changed', async () => {
+    const h = await harness({ workflows: { reviewed: REVIEWED } })
+    const task = await h.start('reviewed', { model: 'opus' })
+    const first = h.engine.get(task.id).rounds[0]!
+    const design = h.sessionOf(task.id, 'design')
+    await h.engine.pinStep(task.id, 'design', { ...first.by!, fast: true }, first.id)
+    h.documents.add('art_x')
+    await h.engine.report(design, { outcome: null, note: null, artifactId: 'art_x' })
+    await h.engine.pick(design, [
+      { step: 'build', agent: 'codex', model: 'gpt', effort: null, reason: 'Build' },
+    ])
+    await h.engine.review(task.id, first.id, false, 'Please revise')
+    await h.settle()
+    const second = h.engine.get(task.id).rounds.at(-1)!
+    expect(second.by?.fast).toBe(true)
+    expect(second.sessionId).not.toBe(design)
+  })
+
+  it('pins the next round from a live step without replacing its session or history', async () => {
+    const h = await harness({ workflows: { reviewed: REVIEWED } })
+    const task = await h.start('reviewed', { model: 'opus' })
+    const design = h.sessionOf(task.id, 'design')
+    const first = h.engine.get(task.id).rounds[0]!
+    const next = { agentId: 'codex', model: 'gpt', effort: 'high' } as const
+    const pinned = await h.engine.pinStep(task.id, 'design', next, first.id)
+    expect(pinned.pins.design).toEqual(next)
+    expect(pinned.rounds).toEqual([first])
+    expect(h.cancelled).not.toContain(design)
+    h.documents.add('art_x')
+    await h.engine.report(design, { outcome: null, note: null, artifactId: 'art_x' })
+    await h.engine.pick(design, [
+      { step: 'build', agent: 'codex', model: 'gpt', effort: null, reason: 'Build it' },
+    ])
+    await h.engine.review(task.id, first.id, false, 'Revise the design')
+    await h.settle()
+    const rounds = h.engine.get(task.id).rounds
+    expect(rounds[0]).toMatchObject({ state: 'done', by: first.by, sessionId: design })
+    expect(rounds[1]).toMatchObject({ state: 'working', by: next, pickedBy: { kind: 'task_pin' } })
+    expect(rounds[1]!.sessionId).not.toBe(design)
+    await expect(h.engine.pinStep(task.id, 'design', null, first.id)).rejects.toMatchObject({
+      code: 'conflict',
+    })
   })
 
   it('uses a pin over Auto and holds a step whose pinned agent cannot run', async () => {
@@ -1595,9 +1719,10 @@ steps:
   })
 
   it('keeps what steps hand over and the conversation a task started from, and tells it at the end', async () => {
+    const deliveredFile = path.resolve('/wt/task', 'dist/app.dmg')
     const h = await harness({
       workflows: { ship: SHIP },
-      files: ['/wt/task/dist/app.dmg'],
+      files: [deliveredFile],
       pullRequests: { s2: ['https://github.com/acme/app/pull/7'] },
     })
     const task = await h.start('ship', { model: 'opus' }, { sessionId: 'chat' })
@@ -1642,7 +1767,7 @@ steps:
     const delivered = [
       { kind: 'pull_request', url: 'https://github.com/acme/app/pull/7' },
       { kind: 'link', title: 'Spec', detail: null, url: 'https://example.com/spec' },
-      { ...installer, path: '/wt/task/dist/app.dmg' },
+      { ...installer, path: deliveredFile },
       { kind: 'document', artifactId: 'art_d', version: 1, title: 'Design' },
     ]
     expect(h.engine.get(task.id).deliverables).toEqual(delivered)
@@ -1663,7 +1788,7 @@ steps:
     // What the host stored reads back, and so does a round stored before deliverables.
     const stored = h.store.get(task.id)!
     expect(taskRecordOf(stored)?.rounds[1]!.deliverables).toEqual([
-      { ...installer, path: '/wt/task/dist/app.dmg' },
+      { ...installer, path: deliveredFile },
     ])
     const older = structuredClone(stored)
     for (const round of older.rounds) delete round.deliverables
@@ -2734,6 +2859,74 @@ steps:
     expect(h.created[2]!.options).toEqual({ model: 'default' })
   })
 
+  it('starts with the permission saved on the library workflow unless the run chooses its own', async () => {
+    const inherited = {
+      source: 'inherited' as const,
+      level: 'ask' as const,
+      agentId: 'claude-code' as const,
+      mode: 'default',
+    }
+    const h = await harness({
+      workflows: { reviewed: REVIEWED },
+      sourcePermission: () => inherited,
+    })
+    const [wf] = await h.library.list()
+    const run = async (
+      options: Record<string, string>,
+      permissionMode?: 'ask' | 'inherit',
+      from?: { sessionId: string },
+    ) => {
+      const view = await h.engine.start(
+        {
+          projectPath: '/repo',
+          workflowId: wf!.id,
+          text: 'Permission',
+          pace: 'balanced',
+          agentId: 'claude-code',
+          options,
+          ...(permissionMode ? { permissionMode } : {}),
+        },
+        from,
+      )
+      await h.settle()
+      return { view, step: h.created.at(-1)! }
+    }
+
+    // A workflow saved before there was a permission to keep inherits as it always did.
+    expect(
+      (await run({ model: 'opus' }, undefined, { sessionId: 'origin-1' })).view.permission,
+    ).toEqual(inherited)
+
+    await h.library.saveUserWorkflow({
+      workflowId: wf!.id,
+      text: REVIEWED,
+      approve: true,
+      permission: 'auto',
+    })
+    const saved = await run({ model: 'opus', mode: 'bypassPermissions' }, undefined, {
+      sessionId: 'origin-1',
+    })
+    expect(saved.view.permission).toEqual({ source: 'explicit', level: 'auto' })
+    expect(saved.step.permission).toEqual({ source: 'explicit', level: 'auto' })
+    expect(saved.step.options).toEqual({ model: 'opus' })
+
+    // A run's own level, or a run that inherits, leaves the saved one aside.
+    expect((await run({ model: 'opus' }, 'ask')).step.permission).toEqual({
+      source: 'explicit',
+      level: 'ask',
+    })
+    expect((await run({ model: 'opus', mode: 'acceptEdits' }, 'inherit')).step.permission).toEqual({
+      source: 'explicit',
+      level: 'accept-edits',
+      agentId: 'claude-code',
+      mode: 'acceptEdits',
+    })
+    expect(
+      (await run({ model: 'opus' }, 'inherit', { sessionId: 'origin-1' })).step.permission,
+    ).toEqual(inherited)
+    expect((await run({ model: 'opus' }, 'inherit')).step.permission).toBeUndefined()
+  })
+
   it('falls back to Settings new-session mode when parent session or start params omit permission (#4994)', async () => {
     const settingsFull: TaskPermissionPolicy = {
       source: 'inherited',
@@ -3317,10 +3510,16 @@ steps:
       defaultStepAgent: () => ({ mode: 'pinned', agentId: 'codex', model: 'gpt' }),
     })
     const [wf] = await h.library.list()
-    await h.library.setPin(wf!.id, 'finish', {
-      agentId: 'claude-code',
+    const savedPick = {
+      agentId: 'claude-code' as const,
       model: 'sonnet',
-      effort: null,
+      effort: 'high',
+    }
+    await h.library.saveUserWorkflow({
+      workflowId: wf!.id,
+      text: MIXED_ROLES,
+      approve: true,
+      pins: { finish: savedPick },
     })
 
     const task = await h.engine.start({
@@ -3332,6 +3531,10 @@ steps:
       options: { model: 'opus', mode: 'bypassPermissions' },
     })
     await h.settle()
+
+    expect(task.workflowPins).toEqual({ finish: savedPick })
+    expect(task.pins).toEqual({})
+    expect(task.rounds.some((r) => r.stepId === 'finish')).toBe(false)
 
     // Step 0 is unpinned and has no role: runs on the pinned host default while keeping task permission.
     expect(h.created[0]).toMatchObject({
@@ -3393,10 +3596,31 @@ steps:
 
     expect(h.created.find((c) => c.task.stepId === 'finish')).toMatchObject({
       agentId: 'claude-code',
-      options: { model: 'sonnet' },
+      options: { model: 'sonnet', effort: 'high' },
     })
     expect(h.engine.get(task.id).rounds.find((r) => r.stepId === 'finish')?.pickedBy).toEqual({
       kind: 'workflow_pin',
+    })
+  })
+
+  it('runs the manually chosen first model and speed over the host default', async () => {
+    const h = await harness({
+      workflows: { parallel: PARALLEL },
+      defaultStepAgent: () => ({ mode: 'pinned', agentId: 'claude-code', model: 'opus' }),
+    })
+    const [workflow] = await h.library.list()
+    await h.engine.start({
+      projectPath: '/repo',
+      workflowId: workflow!.id,
+      text: 'Use the manually chosen model',
+      agentId: 'codex',
+      autoAgent: false,
+      options: { model: 'gpt', effort: 'high', 'fast-mode': false },
+    })
+    await h.settle()
+    expect(h.created[0]).toMatchObject({
+      agentId: 'codex',
+      options: { model: 'gpt', effort: 'high', 'fast-mode': false },
     })
   })
 
@@ -3414,13 +3638,21 @@ steps:
       agentId: 'claude-code',
       options: { model: 'opus' },
       pins: {
-        split: { agentId: 'claude-code', model: 'opus', effort: null },
+        split: {
+          agentId: 'codex',
+          model: 'gpt',
+          effort: 'high',
+          fast: true,
+        },
         front: { agentId: 'claude-code', model: 'sonnet', effort: null },
       },
     })
     await h.settle()
 
-    expect(h.created[0]).toMatchObject({ agentId: 'claude-code', options: { model: 'opus' } })
+    expect(h.created[0]).toMatchObject({
+      agentId: 'codex',
+      options: { model: 'gpt', effort: 'high', 'fast-mode': true },
+    })
     expect(h.engine.get(task.id).rounds[0]?.pickedBy).toEqual({ kind: 'task_pin' })
 
     const reported = await h.engine.report(h.sessionOf(task.id, 'split'), done)

@@ -30,7 +30,7 @@ import {
   useFilesStore,
   type BatchCloseBlockedTab,
 } from '@renderer/stores/files'
-import { fileReviewTabId, useFileReviews } from '@renderer/stores/file-reviews'
+import { fileReviewTabId, useFileReviewMarkers } from '@renderer/stores/file-reviews'
 import {
   docKey,
   keepDoc,
@@ -96,12 +96,12 @@ export function FileTabBar({
   const sessionId = panelSession(panel)
   const composerTarget = useComposerTarget(panel)
   const openFiles = useFilesStore((s) => s.open[projectPath])
-  const reviews = useFileReviews(panel)
+  const reviews = useFileReviewMarkers(panel)
   const hover = useAnchoredFileHover()
 
   const reviewCounts = useMemo(() => {
     const counts = new Map<string, number>()
-    for (const item of reviews) {
+    for (const { item } of reviews) {
       const key = fileReviewTabId(item)
       counts.set(key, (counts.get(key) ?? 0) + 1)
     }

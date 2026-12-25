@@ -334,6 +334,7 @@ import {
   exitText,
   runningVersion,
   describeExit,
+  endedInfo,
   sameVersion,
   updateJson,
   type Move,
@@ -389,6 +390,7 @@ import {
   accountSnapshot,
   accountIdentityChanged,
   accountModelsMayHaveChanged,
+  otherAccount,
   sameOpenCodeAccounts,
 } from './agent-manager/accounts'
 import {
@@ -396,6 +398,7 @@ import {
   settledWithin,
   REMOVAL_WAIT_MS,
   CLAUDE_AUTH_STATUS_MS,
+  DISCONNECTED_EXIT_WAIT_MS,
   SIGN_IN_CHECK_MS,
 } from './agent-manager/timings'
 import { agentError, agentGone, handsOverPage } from './agent-manager/errors'
@@ -1346,7 +1349,11 @@ export class AgentManager {
 
   runtime(agentId: AgentId): AgentRuntime | null {
     const slot = this.slots.get(agentId)
-    return slot && this.has(agentId) && !this.isDisabled(agentId) && !slot.stopping
+    return slot &&
+      this.has(agentId) &&
+      !this.isDisabled(agentId) &&
+      !slot.stopping &&
+      !slot.runtime?.connection.isClosed
       ? slot.runtime
       : null
   }
@@ -1945,7 +1952,11 @@ export class AgentManager {
           // A read only logs that the agent went away under it.
           if (launched.hasExited) await exitedPromise.then(failExited)
           if (connection.isClosed) {
-            throw new AgentRequestError('closed', 'The agent connection closed')
+            const reason = connection.closeReason ?? 'The agent connection closed'
+            throw new AgentRequestError('closed', reason)
+          }
+          if (protocolFor(slot.def, this.deps, slot.protocol) === 'codex-app-server') {
+            this.endOnceDisconnected(slot, launched, connection)
           }
           void this.usageLimits.readSignInMethod(slot)
           diagnostics.event(agentId, 'ready', init.version ?? undefined)
@@ -2446,8 +2457,7 @@ export class AgentManager {
       }
       return
     }
-    const exitInfo: ExitInfo =
-      unresponsiveReason && !info.error ? { ...info, error: unresponsiveReason } : info
+    const exitInfo = endedInfo(info, unresponsiveReason, connection.closeReason)
     // Nothing restarts it: its sessions go back to closed, and the next one used starts it.
     slot.lastExit = { at: Date.now(), info: exitInfo }
     this.hooks.agentExited(agentId, exitInfo)
@@ -5095,6 +5105,25 @@ export class AgentManager {
   }
 
   /**
+   * Ends a process that stays up after its connection broke, as a failed write to it does on
+   * Windows, so that its sessions let go of it and the next one used starts a new process.
+   */
+  private endOnceDisconnected(slot: Slot, launched: AgentRun, connection: AgentConnection): void {
+    void connection.closed
+      ?.then(async () => {
+        // One that exits closes its streams first, and its exit tells more.
+        const exited = launched.exited.then(() => {})
+        await settledWithin(exited, DISCONNECTED_EXIT_WAIT_MS)
+        if (launched.hasExited) return
+        const reason = connection.closeReason ?? 'its connection closed'
+        await this.terminateUnresponsive(slot, launched, reason)
+      })
+      .catch(() => {
+        this.deps.diagnostics.log('warn', `Could not stop disconnected ${slot.name}`)
+      })
+  }
+
+  /**
    * Force-terminates a wedged or runtime-panicked agent process immediately without waiting for
    * active sessions to go idle. Closes the connection first to unblock pending RPCs and leaves
    * `intentionalStop` false so `onExit`/`letGo` notifies sessions via `agentExited`. During a start
@@ -5227,6 +5256,7 @@ export class AgentManager {
     const { diagnostics } = this.deps
     diagnostics.event(slot.id, 'stop failed', describeExit(info))
     diagnostics.log('warn', `${slot.name} did not stop: ${describeExit(info)}`)
+    const closeReason = slot.runtime?.connection.closeReason
     slot.runtime?.connection.close()
     const unresponsiveReason = this.clearReleasedRuntime(slot)
     slot.optionsRefreshPending = false
@@ -5237,8 +5267,7 @@ export class AgentManager {
     // A start that failed reports itself.
     if (slot.starting) return
     if (!slot.intentionalStop) {
-      const exitInfo: ExitInfo =
-        unresponsiveReason && !info.error ? { ...info, error: unresponsiveReason } : info
+      const exitInfo = endedInfo(info, unresponsiveReason, closeReason)
       slot.lastExit = { at: Date.now(), info: exitInfo }
       this.hooks.agentExited(slot.id, exitInfo)
       if (this.recordFailure(slot)) {
@@ -5364,6 +5393,8 @@ export class AgentManager {
       },
       account: (account) => this.setAccount(slot, account),
       gatewayModels: async () => (await this.deps.gateways?.offered(agentId)) ?? null,
+      verifyCodexAccess: (workspace, user) =>
+        this.usageLimits.codexAccessWorks(slot, workspace, user),
       balances: (balances) => {
         if (
           throughGateway(slot) ||
@@ -5450,6 +5481,12 @@ export class AgentManager {
               void this.hooks.accountChanged(slot.id)
             }
           })
+          return
+        }
+        // Codex could neither renew its sign-in nor say that there is none.
+        if (slot.def.id === 'codex' && slot.signIn === 'signed-in') {
+          slot.signIn = 'unknown'
+          this.emit(slot)
         }
       },
       ignored: (sessionId, what) => diagnostics.ignored(agentId, sessionId, what),
@@ -5585,6 +5622,11 @@ export class AgentManager {
         slot.resetsError = null
         this.resetCodexCreditsTracking(slot)
       }
+    }
+    // A refusal was of the account before, and says nothing of the one Codex is on now.
+    if (slot.def.id === 'codex' && before && named.kind !== 'none' && otherAccount(before, named)) {
+      slot.credentialExpired = false
+      slot.accountRefused = false
     }
     if (named.kind === 'none') {
       slot.balances = []
@@ -7106,6 +7148,16 @@ export class AgentManager {
     if (hasError) throw failed
   }
 
+  /**
+   * Whether the sign-in Codex keeps was written since `at`: the terminal command of a sign-in also
+   * ends when the user cancels it. True without a file to tell, as in the system's credential store.
+   */
+  private async codexSignInSince(slot: Slot, at: number): Promise<boolean> {
+    const folder = this.configFolder(slot.id)
+    const file = folder ? await stat(path.join(folder, 'auth.json')).catch(() => null) : null
+    return !file || file.mtimeMs >= at
+  }
+
   private async runRefreshAccount(slot: Slot, force: boolean, afterSignIn: boolean): Promise<void> {
     const agentId = slot.id
     if (slot.def.id === 'opencode') return this.refreshProviders(slot, force)
@@ -7129,16 +7181,30 @@ export class AgentManager {
     }
     const wasRequired = slot.signIn === 'required'
     const hadAuthStatus = slot.runtime?.init.capabilities.authStatus === true
+    if (
+      afterSignIn &&
+      slot.def.id === 'codex' &&
+      slot.credentialExpired &&
+      (await this.codexSignInSince(slot, slot.refusedAt))
+    ) {
+      // The refused sign-in is gone; a request the service refuses again puts the mark back.
+      slot.credentialExpired = false
+      slot.accountRefused = false
+    }
     if (afterSignIn && shouldRestartIdleSlotAfterSignIn(slot, this.hooks.liveSessions(slot.id))) {
       await this.stopProcess(slot)
     } else if (afterSignIn && slot.def.id === 'codex' && slot.runtime) {
-      // app-server reads auth.json only at start; ignore hidden sessions on the old credentials.
+      // app-server reads auth.json only as it starts, so a running one keeps the old credentials.
+      const running = slot.launched
       const check = await this.configWatch.inspectCodexConfig(slot)
-      await this.configWatch.reconcileCodexRuntime(
+      // A refresh at the same time may have replaced it, by a process that has the new sign-in.
+      if (slot.launched === running) {
+              await this.configWatch.reconcileCodexRuntime(
         slot,
         { ...check, runtimeStale: true, stale: true },
         { ignoreHidden: true },
       )
+    }
     }
     let authStatusRead = false
     if (
@@ -7147,9 +7213,16 @@ export class AgentManager {
       slot.runtime.init.capabilities.authStatus &&
       slot.runtime.connection.readAuthStatus
     ) {
+      const { connection } = slot.runtime
       try {
-        await slot.runtime.connection.readAuthStatus(force ? { force: true } : undefined)
-        if (!slot.runtime.connection.isClosed) authStatusRead = true
+        // Asked to renew, app-server loads a sign-in written since, or else spends the refresh
+        // token. So Codex is asked only for the first, while a turn puts its restart off.
+        const renew =
+          slot.def.id === 'codex'
+            ? afterSignIn && (await this.codexSignInSince(slot, slot.launched?.startedAt ?? 0))
+            : force
+        await connection.readAuthStatus?.(renew ? { force: true } : undefined)
+        if (!connection.isClosed) authStatusRead = true
       } catch (error) {
         this.deps.diagnostics.log(
           'warn',
@@ -7879,6 +7952,7 @@ export class AgentManager {
         if (slot.signIn === 'required' && slot.credentialExpired === nextExpired) return
         slot.signIn = 'required'
         slot.credentialExpired = nextExpired
+        slot.refusedAt = Date.now()
         this.usageLimits.clearAntigravityLimitsDeferred(slot)
         this.emit(slot)
       },
@@ -10011,6 +10085,10 @@ export class AgentManager {
     if (!slot) return { info: null, stderr: '' }
     const stderr = slot.runStderr.toString()
     if (slot.lastExit) return { info: slot.lastExit.info, stderr }
+    const transportError = slot.runtime?.connection.closeReason
+    if (transportError) {
+      return { info: { code: null, signal: null, closed: true, transportError }, stderr }
+    }
     const child =
       slot.lastChildExit && Date.now() - slot.lastChildExit.at < 10_000 ? slot.lastChildExit : null
     return { info: child?.info ?? null, stderr }

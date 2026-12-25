@@ -986,7 +986,7 @@ describe('host-admin-remote', () => {
           attempt: 'attempt_1',
         }),
       ).toEqual({ result: null })
-      expect(remote.answerPairing).toHaveBeenCalledWith(42, true, 'Owner iPhone', 'attempt_1')
+      expect(remote.answerPairing).toHaveBeenCalledWith(42, true, 'Owner iPhone', 'attempt_1', undefined)
 
       // Invalid attempt ids are rejected with invalid_params.
       expect(
@@ -1728,7 +1728,7 @@ describe('host-admin-remote', () => {
           attempt: 'attempt_web',
         }),
       ).toEqual({ result: null })
-      expect(daemon.remote.answerPairing).toHaveBeenCalledWith(101, true, 'Phone', 'attempt_web')
+      expect(daemon.remote.answerPairing).toHaveBeenCalledWith(101, true, 'Phone', 'attempt_web', undefined)
 
       const desktopCode = await daemon.admin.answer(DESKTOP_ID, 'remote.pair', undefined)
       expect(desktopCode).toEqual({ result: 102 })

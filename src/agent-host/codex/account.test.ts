@@ -6,7 +6,12 @@ import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { holdingLimit, summarizeAgentPlanLimits, windowParts } from '@shared/plan-limits'
 import { resolveLimitReachedNotice } from '@shared/limit-reached-notice'
-import { parseCodexWhamUsage, readCodexResets } from '../vendor-usage/codex'
+import {
+  parseCodexWhamUsage,
+  readCodexResets,
+  verifyCodexAccess,
+  type CodexPlace,
+} from '../vendor-usage/codex'
 import {
   chatGptPlanLabel,
   configuredCodexAccount,
@@ -32,6 +37,53 @@ afterEach(async () => {
     const dir = tempDirs.pop()!
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+it('validates current access only for the same unexpired Codex identity without spending or renewing', async () => {
+  const folder = await mkdtemp(path.join(os.tmpdir(), 'codex-reset-identity-'))
+  tempDirs.push(folder)
+  const now = 1_800_000_000_000
+  const save = async (exp: number, account = 'ws') => {
+    const payload = Buffer.from(JSON.stringify({ exp })).toString('base64url')
+    await writeFile(
+      path.join(folder, 'auth.json'),
+      JSON.stringify({ tokens: { account_id: account, access_token: `test.${payload}.fixture` } }),
+    )
+  }
+  let calls = 0
+  let status = 200
+  let user = 'owner'
+  const place: CodexPlace = {
+    folder,
+    home: folder,
+    platform: process.platform,
+    env: {},
+    now,
+    version: '0.177.4',
+    fetch: async (url, init) => {
+      expect(String(url)).toBe('https://chatgpt.com/backend-api/wham/usage')
+      expect(init?.method).toBe('GET')
+      calls++
+      return Response.json({ account_id: 'ws', user_id: user }, { status })
+    },
+  }
+  const verify = () => verifyCodexAccess(place, 'ws', 'owner')
+  expect(await verify()).toBe(false)
+  await save(now / 1000)
+  expect(await verify()).toBe(false)
+  await save(now / 1000 + 900, 'other')
+  expect(await verify()).toBe(false)
+  expect(calls).toBe(0)
+  await save(now / 1000 + 900)
+  expect(await verify()).toBe(true)
+  user = 'other'
+  expect(await verify()).toBe(false)
+  user = 'owner'
+  status = 401
+  expect(await verify()).toBe(false)
+  status = 503
+  await expect(verify()).rejects.toMatchObject({ status: 503 })
+  expect(calls).toBe(4)
 })
 
 function jwtWithAccountId(accountId: string): string {

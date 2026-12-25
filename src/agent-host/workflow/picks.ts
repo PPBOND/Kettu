@@ -218,7 +218,7 @@ export function resolveStepPick(
         : undefined
 
   return {
-    agentId: pick.agentId,
+    ...pick,
     model,
     effort,
     ...(fast !== undefined ? { fast } : {}),

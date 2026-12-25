@@ -125,7 +125,7 @@ describe('旧版按智能体 API Key 平滑迁移', () => {
       ],
       existingConfigs: {},
       port,
-      platform: 'darwin',
+      platform: process.platform,
       home: root,
     })
 
@@ -183,7 +183,7 @@ describe('旧版按智能体 API Key 平滑迁移', () => {
       ],
       existingConfigs: {},
       port,
-      platform: 'darwin',
+      platform: process.platform,
       home: root,
     })
 
@@ -221,7 +221,7 @@ describe('旧版按智能体 API Key 平滑迁移', () => {
       ],
       existingConfigs: {},
       port,
-      platform: 'darwin',
+      platform: process.platform,
       home: root,
     })
 

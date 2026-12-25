@@ -1,3 +1,4 @@
+import { privateSocketPath } from '@shared/socket-port'
 // Unit tests for daemon web-admin CLI parsing, environment parsing, report formatting, and control validation.
 
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -27,7 +28,10 @@ afterEach(async () => {
 
 async function startControl(overrides: Partial<ControlHandlers>): Promise<string> {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-web-admin-'))
-  const socketPath = path.join(dir, 'control.sock')
+  const socketPath =
+    process.platform === 'win32'
+      ? (await privateSocketPath('control-test')).path
+      : path.join(dir, 'control.sock')
   const stub = async () => {
     throw new Error('unexpected call')
   }

@@ -37,7 +37,7 @@ import type { MarkdownModeAnchor } from '@shared/markdown-scroll-anchor'
 import { useCodeThemes } from '@renderer/features/session/markdown/code-themes'
 import { useDark } from '@renderer/hooks/use-dark'
 import { i18n } from '@renderer/lib/i18n'
-import type { FileReviewItem } from '@renderer/stores/file-reviews'
+import type { FileReviewMarker } from '@renderer/stores/file-reviews'
 import { getBuffer, putBuffer, setDirty, type Buffer, type OpenFile } from '@renderer/stores/files'
 import { editorTheme } from './code-theme'
 import { mountCodeEditorView, reconfigureEditorThemeIfNeeded } from './code-editor-init'
@@ -575,7 +575,7 @@ export default function CodeEditor({
   panel: string
   file: OpenFile
   content: TextContent
-  reviews?: readonly { item: FileReviewItem; number: number }[]
+  reviews?: readonly FileReviewMarker[]
   hoveredReviewId?: string | null
   draftRange?: [number, number] | null
   onGutterSelect?: (range: [number, number], anchor: GutterSelectionAnchor) => void

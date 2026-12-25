@@ -11,6 +11,7 @@ import {
   BROWSER_TOOL_NAMES,
   MAX_SESSION_TABS,
   type BrowserBounds,
+  type BrowserElementAnnotatedEvent,
   type BrowserFindResult,
   type BrowserOriginAnswer,
   type BrowserState,
@@ -310,8 +311,13 @@ const webRequestHooks = vi.hoisted(() => ({
   onErrorOccurred: null as ((details: Electron.OnErrorOccurredListenerDetails) => void) | null,
 }))
 
+const selectionMenu = vi.fn<(items: Array<{ click: () => void }>) => { popup: () => void }>(() => ({
+  popup: () => {},
+}))
+
 vi.mock('electron', () => ({
   BrowserWindow: FakeBrowserWindow,
+  Menu: { buildFromTemplate: (items: Array<{ click: () => void }>) => selectionMenu(items) },
   WebContentsView: class extends FakeWebContentsView {
     constructor() {
       super()
@@ -405,6 +411,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     const hiddenWindows: FakeBrowserWindow[] = []
     const states: BrowserState[] = []
     const findResults: BrowserFindResult[] = []
+    const annotatedEvents: BrowserElementAnnotatedEvent[] = []
     const dialogsOpened: { tabId: string; type: string; accepted: boolean }[] = []
     const navigationNotices: { tabId: string; message: string }[] = []
     const originRequests: { id: number; sessionId: string; origin: string }[] = []
@@ -442,6 +449,9 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       },
       findResult: (result) => {
         findResults.push(result)
+      },
+      annotated: (event) => {
+        annotatedEvents.push(event)
       },
       ...(options?.idleReleaseMs !== undefined ? { idleReleaseMs: options.idleReleaseMs } : {}),
     })
@@ -500,6 +510,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       tools,
       states,
       findResults,
+      annotatedEvents,
       dialogsOpened,
       navigationNotices,
       hiddenWindows,
@@ -3618,5 +3629,98 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
         url: silentFailUrl,
       }),
     )
+  })
+
+  /** Selects a page of a session whose context menu reads what is under the pointer as `read` says. */
+  async function annotatedPage(read: (expression: string) => unknown) {
+    selectionMenu.mockClear()
+    const window = new FakeBrowserWindow()
+    const harness = await setup(window)
+    harness.views.setSessions(['s1'])
+    harness.views.show('s1')
+    harness.views.setBounds('s1', { x: 0, y: 0, width: 1200, height: 800, radius: 0 })
+    harness.views.navigate('s1', 'https://example.com/app')
+    const contents = createdViews.at(-1)!.webContents
+    contents.debugger.sendCommandHandler = async (method, params) => {
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main' } } }
+      if (method === 'Page.createIsolatedWorld') return { executionContextId: 7 }
+      if (method === 'Runtime.evaluate') {
+        return { result: { value: read(String(params?.expression)) } }
+      }
+      return {}
+    }
+    return { ...harness, window, contents }
+  }
+
+  it('retains the selected text across native menu focus changes and drops stale selections', async () => {
+    let selected = true
+    const read = vi.fn(() =>
+      selected
+        ? {
+            url: 'https://example.com/app',
+            selector: '#section',
+            tag: 'p',
+            selection: 'only this',
+          }
+        : null,
+    )
+    const { views, window, contents, annotatedEvents, states } = await annotatedPage(
+      (expression) => (expression.includes('CONTEXT_TARGET') ? read() : undefined),
+    )
+    const params = { selectionText: 'only this', editFlags: { canCopy: true } }
+    contents.emit('context-menu', {}, { ...params, frame: {} })
+    expect(selectionMenu).not.toHaveBeenCalled()
+
+    contents.emit('context-menu', {}, { ...params, frame: contents.mainFrame })
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+    expect(annotatedEvents).toHaveLength(0)
+    selected = false
+    selectionMenu.mock.lastCall?.[0][0]?.click()
+    await vi.waitFor(() => expect(annotatedEvents).toHaveLength(1))
+    expect(annotatedEvents[0]!.annotation.selection).toBe('only this')
+    expect(states.at(-1)?.annotating).toBe(false)
+    expect(window.webContents.focused).toBe(true)
+
+    selected = true
+    contents.emit('context-menu', {}, { ...params, frame: contents.mainFrame })
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+    const stale = selectionMenu.mock.lastCall?.[0][0]
+    views.navigate('s1', 'https://example.com/other')
+    await stale?.click()
+    expect(annotatedEvents).toHaveLength(1)
+  })
+
+  it('opens a comment when the user right-clicks an image with no text selection', async () => {
+    const { contents, annotatedEvents } = await annotatedPage((expression) =>
+      expression.includes('"kind":"image"')
+        ? {
+            url: 'https://example.com/app',
+            selector: '#chart',
+            tag: 'img',
+            attributes: { alt: 'Sales chart' },
+          }
+        : undefined,
+    )
+    contents.emit(
+      'context-menu',
+      {},
+      {
+        frame: contents.mainFrame,
+        mediaType: 'image',
+        srcURL: 'https://example.com/chart.png',
+        selectionText: '',
+        hasImageContents: true,
+        editFlags: { canCopy: false },
+        x: 40,
+        y: 80,
+      },
+    )
+    selectionMenu.mock.lastCall?.[0][0]?.click()
+    await vi.waitFor(() => expect(annotatedEvents).toHaveLength(1))
+    expect(annotatedEvents[0]!.annotation).toMatchObject({
+      tag: 'img',
+      selector: '#chart',
+      attributes: { alt: 'Sales chart' },
+    })
   })
 })

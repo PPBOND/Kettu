@@ -926,7 +926,9 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
     openIfExternal(url)
   })
 
-  attachContextMenu(contents)
+  attachContextMenu(contents, undefined, () => {
+    if (!contents.isDestroyed()) contents.send('app:command', { kind: 'capture-selection' })
+  })
 
   const recoveryHash = options.consumeInitialPageRecovery?.() ? PAGE_RECOVERY_HASH : undefined
   void loadRenderer(window, 'index', recoveryHash).catch((error: unknown) =>

@@ -55,6 +55,17 @@ describe('MediaService.open', () => {
     expect(result.kind).toBe('forbidden')
   })
 
+  it('authorizes regular project binaries without using the thread as an exception', async () => {
+    await writeFile(path.join(root, 'setup.exe'), Buffer.from([0x4d, 0x5a, 0, 1]))
+    expect(await service().authorizeDownload(root, 'setup.exe')).toMatchObject({
+      kind: 'granted',
+      file: { name: 'setup.exe', kind: 'download', mimeType: 'application/octet-stream', size: 4 },
+    })
+    const file = path.join(outside, 'before.png')
+    thread = `Saved to \`${file}\``
+    expect(await service().authorizeDownload(root, file)).toEqual({ kind: 'forbidden' })
+  })
+
   it('grants a file outside the folder that the thread names in full', async () => {
     const file = path.join(outside, 'before.png')
     thread = `Saved to \`${file}\`.`

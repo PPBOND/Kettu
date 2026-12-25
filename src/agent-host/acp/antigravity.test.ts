@@ -4057,6 +4057,8 @@ describe('agy 托管 Auto 模式、本会话总是允许与插件预检', () => 
   })
 
   it('托管 Auto 放行日常操作、拦截删核心文件与改 .env 并透传 destructive 风险与原因，支持本会话总是允许', async () => {
+    const repo = path.resolve('/repo')
+    const outside = path.resolve('/Users/dev/Desktop')
     const requestsSeen: PermissionRequest[] = []
     const answersSent: unknown[] = []
     const { connection } = connect('1.5.17', async (client, sessionId) => {
@@ -4085,8 +4087,13 @@ describe('agy 托管 Auto 模式、本会话总是允许与插件预检', () => 
         )
       }
       // 1. 工作区常规编辑、写 /tmp、安全命令、只读外部 MCP -> 全部自动放行（不弹窗）
-      await ask('tc-edit-ok', 'edit_file', { Path: '/repo/src/app.ts' }, 'edit')
-      await ask('tc-tmp-ok', 'write_file', { Path: '/tmp/driver/verify.mjs' }, 'edit')
+      await ask('tc-edit-ok', 'edit_file', { Path: path.join(repo, 'src/app.ts') }, 'edit')
+      await ask(
+        'tc-tmp-ok',
+        'write_file',
+        { Path: path.join(os.tmpdir(), 'driver/verify.mjs') },
+        'edit',
+      )
       await ask(
         'tc-cmd-ok',
         'run_command',
@@ -4096,14 +4103,14 @@ describe('agy 托管 Auto 模式、本会话总是允许与插件预检', () => 
       await ask('tc-mcp-ok', 'mcp_github_get_commit', { owner: 'a', repo: 'b', sha: '1' })
       // 2. 删除核心文件 & 修改 .env -> destructive 拦截，且不提供本会话总是允许
       await ask('tc-rm-core', 'run_command', { CommandLine: 'rm -f package.json' }, 'execute')
-      await ask('tc-edit-env', 'edit_file', { Path: '/repo/.env' }, 'edit')
+      await ask('tc-edit-env', 'edit_file', { Path: path.join(repo, '.env') }, 'edit')
       // 3. 工作区外普通目录写入 -> risky 拦截 + 合成「本会话总是允许」，选中后同目录第二次 0 弹窗
-      await ask('tc-outside-1', 'write_file', { Path: '/Users/dev/Desktop/a.txt' }, 'edit')
-      await ask('tc-outside-2', 'write_file', { Path: '/Users/dev/Desktop/b.txt' }, 'edit')
+      await ask('tc-outside-1', 'write_file', { Path: path.join(outside, 'a.txt') }, 'edit')
+      await ask('tc-outside-2', 'write_file', { Path: path.join(outside, 'b.txt') }, 'edit')
     })
 
     await connection.initialize('1.0.0')
-    const { sessionId, config } = await connection.newSession('/repo', {
+    const { sessionId, config } = await connection.newSession(repo, {
       mcpServers: [{ type: 'http', name: 'github', url: 'http://127.0.0.1:1/mcp', headers: [] }],
     })
     const base = threadTarget()
@@ -4156,6 +4163,7 @@ describe('agy 托管 Auto 模式、本会话总是允许与插件预检', () => 
   })
 
   it('遵循 PLUG-7：即便在 Auto 模式下命中自动放行，插件预检钩子仍可拒绝工具调用', async () => {
+    const repo = path.resolve('/repo')
     const answersSent: unknown[] = []
     const { connection } = connect('1.5.17', async (client, sessionId) => {
       const tc = {
@@ -4165,7 +4173,7 @@ describe('agy 托管 Auto 模式、本会话总是允许与插件预检', () => 
         kind: 'edit' as const,
         status: 'pending' as const,
         title: 'Edit src/app.ts',
-        rawInput: { Path: '/repo/src/app.ts' },
+        rawInput: { Path: path.join(repo, 'src/app.ts') },
       }
       await client.notify(methods.client.session.update, update(sessionId, tc))
       answersSent.push(
@@ -4178,7 +4186,7 @@ describe('agy 托管 Auto 模式、本会话总是允许与插件预检', () => 
     })
 
     await connection.initialize('1.0.0')
-    const { sessionId } = await connection.newSession('/repo')
+    const { sessionId } = await connection.newSession(repo)
     const base = threadTarget()
     const pluginChecks: string[] = []
     const target: SessionTarget = {
@@ -6452,7 +6460,7 @@ describe('agy transient 404 auto-retry', () => {
     return { connection, prompts }
   }
 
-  it('silently retries a transient inline 404 warning with a continuation prompt and accumulates usage', async () => {
+  it('shows the original inline 404 as a retry warning and accumulates usage', async () => {
     const agy = createRetryAgy(async (attempt, _promptText, client, sessionId) => {
       if (attempt === 1) {
         await client.notify(methods.client.session.update, {
@@ -6496,7 +6504,9 @@ describe('agy transient 404 auto-retry', () => {
     expect(result.stopReason).toBe('end_turn')
     expect(result.tokens).toMatchObject({ input: 300, output: 70 })
     expect(agy.prompts).toEqual(['diagnose error', AGY_TRANSIENT_NOT_FOUND_CONTINUE_PROMPT])
-    expect(base.entries().filter((entry) => entry.kind === 'notice')).toEqual([])
+    expect(base.entries().filter((entry) => entry.kind === 'notice')).toEqual([
+      expect.objectContaining({ severity: 'warning', title: NOT_FOUND_MESSAGE }),
+    ])
     expect(
       base
         .entries()
@@ -6538,6 +6548,8 @@ describe('agy transient 404 auto-retry', () => {
       .entries()
       .filter((entry): entry is Extract<ThreadEntry, { kind: 'notice' }> => entry.kind === 'notice')
     expect(notices).toEqual([
+      expect.objectContaining({ severity: 'warning', title: NOT_FOUND_MESSAGE }),
+      expect.objectContaining({ severity: 'warning', title: NOT_FOUND_MESSAGE }),
       expect.objectContaining({
         kind: 'notice',
         severity: 'error',
@@ -6589,7 +6601,7 @@ describe('agy transient 404 auto-retry', () => {
     const result = await agy.connection.prompt(sessionId, text('long workflow'))
     expect(result.stopReason).toBe('end_turn')
     expect(agy.prompts).toHaveLength(4)
-    expect(base.entries().filter((entry) => entry.kind === 'notice')).toEqual([])
+    expect(base.entries().filter((entry) => entry.kind === 'notice')).toHaveLength(3)
     agy.connection.close()
   })
 
@@ -6648,16 +6660,21 @@ describe('agy transient 404 auto-retry', () => {
     const result = await agy.connection.prompt(sessionId, text('rpc 404'))
     expect(result.stopReason).toBe('end_turn')
     expect(agy.prompts).toEqual(['rpc 404', AGY_TRANSIENT_NOT_FOUND_CONTINUE_PROMPT])
+    expect(base.entries().filter((entry) => entry.kind === 'notice')).toEqual([
+      expect.objectContaining({ severity: 'warning', title: NOT_FOUND_MESSAGE }),
+    ])
     agy.connection.close()
 
     const non404 = createRetryAgy(async () => {
-      throw new RequestError(-32603, 'RESOURCE_EXHAUSTED (code 429): quota reached')
+      throw new RequestError(-32603, 'Internal error', {
+        details: 'RESOURCE_EXHAUSTED (code 429): Too Many Requests',
+      })
     })
     await non404.connection.initialize('1.0.0')
     const s2 = await non404.connection.newSession('/repo')
     non404.connection.register(s2.sessionId, threadTarget().target)
     await expect(non404.connection.prompt(s2.sessionId, text('quota'))).rejects.toMatchObject({
-      message: expect.stringContaining('RESOURCE_EXHAUSTED'),
+      message: 'Internal error\nRESOURCE_EXHAUSTED (code 429): Too Many Requests',
     })
     expect(non404.prompts).toEqual(['quota'])
     non404.connection.close()
@@ -9067,7 +9084,7 @@ describe('agy 1.5.25+ autoReview approval metadata', () => {
       // 2. Soft default_fallback in managed Auto mode still auto-allows a safe workspace edit.
       await ask(
         'tc-soft-default',
-        { Path: '/repo/src/safe.ts' },
+        { Path: path.resolve('/repo/src/safe.ts') },
         {
           antigravity: {
             autoReview: {
@@ -9083,7 +9100,7 @@ describe('agy 1.5.25+ autoReview approval metadata', () => {
       //    and must not synthesize a session-wide allow option.
       await ask(
         'tc-hook-ask',
-        { Path: '/repo/src/deploy.ts' },
+        { Path: path.resolve('/repo/src/deploy.ts') },
         {
           antigravity: {
             autoReview: {
@@ -9096,7 +9113,7 @@ describe('agy 1.5.25+ autoReview approval metadata', () => {
       )
 
       // 4. Hard secure_mode escalation carried only on toolCall._meta is still read and enforced.
-      await ask('tc-secure-mode', { Path: '/repo/src/config.ts' }, undefined, {
+      await ask('tc-secure-mode', { Path: path.resolve('/repo/src/config.ts') }, undefined, {
         antigravity: {
           autoReview: {
             decision: 'escalated',
@@ -9109,7 +9126,7 @@ describe('agy 1.5.25+ autoReview approval metadata', () => {
       // 5. Hard cross_project_isolation escalation prompts and retains autoReview metadata.
       await ask(
         'tc-cross-project',
-        { Path: '/repo/src/symlinked.ts' },
+        { Path: path.resolve('/repo/src/symlinked.ts') },
         {
           antigravity: {
             autoReview: {
@@ -9123,7 +9140,7 @@ describe('agy 1.5.25+ autoReview approval metadata', () => {
     })
 
     await connection.initialize('1.0.0')
-    const { sessionId, config } = await connection.newSession('/repo')
+    const { sessionId, config } = await connection.newSession(path.resolve('/repo'))
     const base = threadTarget()
     const target: SessionTarget = {
       ...base.target,

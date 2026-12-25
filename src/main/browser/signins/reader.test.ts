@@ -243,19 +243,19 @@ describe('firefoxProfiles', () => {
       {
         id: 'Profiles/xyz.default-release',
         name: 'default-release',
-        dir: '/home/me/.mozilla/firefox/Profiles/xyz.default-release',
+        dir: join('/home/me/.mozilla/firefox/Profiles/xyz.default-release'),
         default: true,
       },
       {
         id: 'Profiles/abc.work',
         name: 'work',
-        dir: '/home/me/.mozilla/firefox/Profiles/abc.work',
+        dir: join('/home/me/.mozilla/firefox/Profiles/abc.work'),
         default: false,
       },
       {
         id: '/data/firefox/profile',
         name: 'elsewhere',
-        dir: '/data/firefox/profile',
+        dir: join('/data/firefox/profile'),
         default: false,
       },
     ])

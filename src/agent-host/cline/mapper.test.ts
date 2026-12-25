@@ -1,3 +1,4 @@
+import path from 'node:path'
 // What the Cline mapper makes of the SDK's events, as @cline/sdk 0.2.0 sent them through Kettu's
 // host process (cline 3.0.74), one recorded turn at a time.
 
@@ -467,9 +468,9 @@ describe('Cline tool facts', () => {
       '*** End Patch',
     ].join('\n')
     expect(patchFiles(patch, CWD)).toEqual([
-      { path: '/work/app/src/a.ts', oldText: 'keep\nold', newText: 'keep\nnew' },
-      { path: '/work/app/src/a.ts', oldText: 'gone', newText: '' },
-      { path: '/work/app/src/c.ts', oldText: null, newText: 'fresh' },
+      { path: path.resolve('/work/app/src/a.ts'), oldText: 'keep\nold', newText: 'keep\nnew' },
+      { path: path.resolve('/work/app/src/a.ts'), oldText: 'gone', newText: '' },
+      { path: path.resolve('/work/app/src/c.ts'), oldText: null, newText: 'fresh' },
     ])
   })
 

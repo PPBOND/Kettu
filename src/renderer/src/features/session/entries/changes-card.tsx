@@ -8,6 +8,7 @@ import {
   File01Icon,
   Folder01Icon,
   FolderOpenIcon,
+  GitCompareIcon,
   Link01Icon,
   LinkSquare02Icon,
   Undo02Icon,
@@ -17,6 +18,7 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { ProjectRepository } from '@shared/agent-host'
 import { changedFileCount, type GitStatus, type RepositorySummary } from '@shared/git'
+import { isMarkdownPath } from '@shared/files'
 import { planCommitActions, type CommitAction } from '@shared/git-commit'
 import {
   isDiffContentItem,
@@ -43,6 +45,7 @@ import { relativeToRoot } from '@renderer/features/files/file-location'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import { isHtmlFile, previewHtml, useHtmlPreview } from '@renderer/features/files/html-preview'
 import { OpenInEditorMenu } from '@renderer/features/files/open-in-editor-menu'
+import { ReviewableDiff } from '@renderer/features/files/reviewable-diff'
 import {
   copyFilePathText,
   isLocalProject,
@@ -64,7 +67,7 @@ import { fileManagerName } from '@renderer/lib/platform'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore, useBotWorkReadOnly } from '@renderer/stores/bots'
-import { openDiff, openFile } from '@renderer/stores/files'
+import { openFile, showMarkdownRendered } from '@renderer/stores/files'
 import {
   ghStateOf,
   glabStateOf,
@@ -80,7 +83,7 @@ import {
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { loadFullEntry, useThreadsStore } from '@renderer/stores/threads'
-import { isBotBoardPanel, useViewStore } from '@renderer/stores/view'
+import { isBotBoardPanel, openDoc, useViewStore } from '@renderer/stores/view'
 import { turnChanges, type TurnChange } from '../turn-work'
 import {
   buildGitStatusHints,
@@ -96,11 +99,9 @@ import {
   type TurnChangeGroupDirtyState,
   type TurnChangeGroupGitLiveState,
   type TurnChangeOpenFileAction,
-  type TurnChangePrimaryAction,
   type TurnChangeRepoGroup,
 } from './change-groups'
 import { changeRowMenuModel, isChangeDeleted, type ChangeRowMenuModel } from './change-row-menu'
-import { DiffBlock } from './diff-block'
 import { PANEL } from './helpers'
 import { ThemedChanges } from './themed-changes'
 import { cachedStats, diffsSettled, useDiffStats } from './use-diff-stats'
@@ -532,41 +533,27 @@ export const ChangesCard = memo(function ChangesCard({
     setOpenRows((prev) => (prev[rowKey] === nextOpen ? prev : { ...prev, [rowKey]: nextOpen }))
   }
 
-  const runPrimaryAction = (action: TurnChangePrimaryAction): void => {
-    if (action.kind === 'recorded-diff') {
-      setCardOpen(true)
-      if (grouping.grouped) {
-        setCollapsedGroups((prev) =>
-          prev[action.groupKey] ? { ...prev, [action.groupKey]: false } : prev,
-        )
-      }
-      const targetGroup = grouping.groups.find((group) => group.key === action.groupKey)
-      const firstItem = targetGroup?.items[0]
-      if (firstItem) {
-        const rowKey = `${action.groupKey}\0${firstItem.change.path}`
-        setRowOpen(rowKey, true)
-      }
-      return
-    }
-    if (action.kind === 'diff') {
-      openDiff(
-        projectPath,
-        {
-          path: action.path,
-          oldPath: null,
-          ref: null,
-          projectFile: action.projectFile,
-          ...(action.repoPath ? { repoPath: action.repoPath } : {}),
-        },
-        { preview: true },
-      )
-      return
-    }
-    openFile(projectPath, action.path, null, {
-      preview: true,
-      ...(action.root ? { root: action.root } : {}),
+  // What this turn changed, from its own recorded diffs, in a tab of the side panel.
+  const review = (group?: TurnChangeRepoGroup): void => {
+    openDoc(sessionId, {
+      kind: 'turnReview',
+      id: JSON.stringify([toolIds[0], group?.key]),
+      toolIds,
+      ...(group && { paths: group.items.map(({ change }) => change.path) }),
     })
   }
+  const reviewButton = (
+    <Button
+      variant="outline"
+      className="ks-btn"
+      aria-label={t('changes.review')}
+      title={t('changes.review')}
+      onClick={() => review()}
+    >
+      <Icon icon={ViewIcon} size={14} />
+      <span className="ks-btn__label">{t('changes.review')}</span>
+    </Button>
+  )
 
   const runCommitAction = (action: TurnChangeCommitAction, commitAction: CommitAction): void => {
     openGitPane(projectPath, {
@@ -643,10 +630,9 @@ export const ChangesCard = memo(function ChangesCard({
               }
               openRows={openRows}
               onRowOpenChange={setRowOpen}
-              primaryAction={actions.primary}
               commitAction={actions.commit}
               commitStatusPath={statusPath}
-              onPrimaryAction={runPrimaryAction}
+              onReview={() => review(group)}
               onCommitAction={runCommitAction}
               deletedOf={deletedOf}
               page={page}
@@ -688,8 +674,8 @@ export const ChangesCard = memo(function ChangesCard({
             {totals && <LineCounts insertions={totals.insertions} deletions={totals.deletions} />}
             {undone && <span className="ks-changes__undone">{t('changes.undone')}</span>}
           </button>
-          {showUndo && (
-            <span className="ks-changes__actions">
+          <span className="ks-changes__actions">
+            {showUndo && (
               <Button
                 variant="outline"
                 className="ks-btn"
@@ -702,8 +688,9 @@ export const ChangesCard = memo(function ChangesCard({
                 <Icon icon={Undo02Icon} size={14} />
                 <span className="ks-btn__label">{undoLabel}</span>
               </Button>
-            </span>
-          )}
+            )}
+            {reviewButton}
+          </span>
         </div>
 
         <Collapsible open={cardOpen}>
@@ -721,6 +708,7 @@ export const ChangesCard = memo(function ChangesCard({
         {...drawn}
         of={themed}
         repositories={grouping.repositoryCount}
+        review={{ label: t('changes.review'), onPress: () => review() }}
         list={groups}
         fallback={own}
       />
@@ -738,7 +726,6 @@ export const ChangesCard = memo(function ChangesCard({
     gitLiveState: groupLiveStates[singleGroup.key],
   })
   const hidden = ordered.length - SHOWN
-  const primaryAction = singleActions.primary
   const commitAction = singleActions.commit
   const singleCommitRepo =
     groupStatusMatches[singleGroup.key]?.status?.projectPath ??
@@ -824,26 +811,7 @@ export const ChangesCard = memo(function ChangesCard({
               <span className="ks-btn__label">{undoLabel}</span>
             </Button>
           )}
-          {primaryAction && (
-            <Button
-              variant="outline"
-              className="ks-btn"
-              aria-label={
-                primaryAction.kind === 'open-file' ? t('changes.openInFiles') : t('changes.review')
-              }
-              title={
-                primaryAction.kind === 'open-file' ? t('changes.openInFiles') : t('changes.review')
-              }
-              onClick={() => runPrimaryAction(primaryAction)}
-            >
-              <Icon icon={primaryAction.kind === 'open-file' ? File01Icon : ViewIcon} size={14} />
-              <span className="ks-btn__label">
-                {primaryAction.kind === 'open-file'
-                  ? t('changes.openInFiles')
-                  : t('changes.review')}
-              </span>
-            </Button>
-          )}
+          {reviewButton}
           {commitAction && (
             <CardCommitButton
               repoPath={singleCommitRepo}
@@ -862,19 +830,11 @@ export const ChangesCard = memo(function ChangesCard({
     </section>
   )
   if (!themed) return own
-  const reviewLabel = t(
-    primaryAction?.kind === 'open-file' ? 'changes.openInFiles' : 'changes.review',
-  )
   return (
     <ThemedSingleChanges
       drawn={drawn}
       of={themed}
-      review={
-        primaryAction && {
-          label: reviewLabel,
-          onPress: () => runPrimaryAction(primaryAction),
-        }
-      }
+      review={{ label: t('changes.review'), onPress: () => review() }}
       commitRepoPath={singleCommitRepo}
       commitAction={commitAction}
       onCommit={runCommitAction}
@@ -986,10 +946,9 @@ function ChangeGroupSection({
   onToggleCollapsed,
   openRows,
   onRowOpenChange,
-  primaryAction,
   commitAction,
   commitStatusPath,
-  onPrimaryAction,
+  onReview,
   onCommitAction,
   deletedOf,
   page,
@@ -1005,10 +964,9 @@ function ChangeGroupSection({
   onToggleCollapsed: () => void
   openRows: Readonly<Record<string, boolean>>
   onRowOpenChange: (rowKey: string, nextOpen: boolean) => void
-  primaryAction: TurnChangePrimaryAction | null
   commitAction: TurnChangeCommitAction | null
   commitStatusPath: string | null
-  onPrimaryAction: (action: TurnChangePrimaryAction) => void
+  onReview: () => void
   onCommitAction: (action: TurnChangeCommitAction, commitAction: CommitAction) => void
   deletedOf: (change: TurnChange, repoRoot: string | null) => boolean
   page: (change: TurnChange) => (() => void) | null
@@ -1076,28 +1034,16 @@ function ChangeGroupSection({
           )}
         </button>
         <span className="ks-changes__repo-actions">
-          {primaryAction && (
-            <Button
-              variant="outline"
-              className="ks-btn ks-btn--repo"
-              aria-label={
-                primaryAction.kind === 'open-file'
-                  ? t('changes.openGroupInFiles', { name: groupTitle })
-                  : t('changes.reviewRepo', { repo: groupTitle })
-              }
-              title={
-                primaryAction.kind === 'open-file' ? t('changes.openInFiles') : t('changes.review')
-              }
-              onClick={() => onPrimaryAction(primaryAction)}
-            >
-              <Icon icon={primaryAction.kind === 'open-file' ? File01Icon : ViewIcon} size={13} />
-              <span>
-                {primaryAction.kind === 'open-file'
-                  ? t('changes.openInFilesShort')
-                  : t('changes.review')}
-              </span>
-            </Button>
-          )}
+          <Button
+            variant="outline"
+            className="ks-btn ks-btn--repo"
+            aria-label={t('changes.reviewRepo', { repo: groupTitle })}
+            title={t('changes.review')}
+            onClick={onReview}
+          >
+            <Icon icon={ViewIcon} size={13} />
+            <span>{t('changes.review')}</span>
+          </Button>
           {commitAction && (
             <CardCommitButton
               repoPath={commitStatusPath ?? commitAction.repoRoot ?? rowProjectPath}
@@ -1156,8 +1102,9 @@ function ChangeGroupSection({
 
 /**
  * A changed file; a left click unfolds its diffs under it and a right click offers file actions
- * (open in Files, open in an external editor, reveal in the file manager, and copy path). An HTML
- * file's page has a Preview at its end, whose room the other rows keep while `pages`.
+ * (open in Files, open in an external editor, reveal in the file manager, and copy path). A Markdown
+ * file opens in the reader instead, with a button for its diffs. An HTML file's page has a Preview
+ * at its end, whose room the other rows keep while `pages`.
  */
 function ChangeRow({
   sessionId,
@@ -1219,11 +1166,10 @@ function ChangeRow({
     () => (deleted ? null : resolveFileOpenTarget(change.path, panelProjectPath, groupRoot)),
     [deleted, change.path, panelProjectPath, groupRoot],
   )
-  const trigger = (
-    <CollapsibleTrigger
-      className={cn('ks-file focus-ring', counting && !pages && 'invisible')}
-      title={shown}
-    >
+  const markdown = fileOpenTarget && isMarkdownPath(fileOpenTarget.path) ? fileOpenTarget : null
+  const showActions = pages || markdown !== null
+  const rowContent = (
+    <>
       <FileTypeIcon
         path={change.path}
         projectPath={projectPath}
@@ -1235,12 +1181,43 @@ function ChangeRow({
         {shown.slice(cut)}
       </span>
       {stats && <LineCounts insertions={stats.insertions} deletions={stats.deletions} columns />}
+    </>
+  )
+  const trigger = markdown ? (
+    <button
+      type="button"
+      className="ks-file focus-ring"
+      title={shown}
+      onClick={() => {
+        openFile(panelProjectPath, markdown.path, null, {
+          preview: true,
+          ...(markdown.root ? { root: markdown.root } : {}),
+        })
+        showMarkdownRendered(markdown.root ?? panelProjectPath, markdown.path)
+      }}
+    >
+      {rowContent}
+    </button>
+  ) : (
+    <CollapsibleTrigger
+      className={cn('ks-file focus-ring', counting && !showActions && 'invisible')}
+      title={shown}
+    >
+      {rowContent}
     </CollapsibleTrigger>
   )
-  const row = pages ? (
+  const row = showActions ? (
     <div className={cn('ks-file-row', counting && 'invisible')}>
       {trigger}
-      {onPage ? (
+      {markdown ? (
+        <CollapsibleTrigger
+          className="ks-page-btn focus-ring"
+          aria-label={t('files:preview.showChanges')}
+          title={t('files:preview.showChanges')}
+        >
+          <Icon icon={GitCompareIcon} size={13} />
+        </CollapsibleTrigger>
+      ) : onPage ? (
         <button
           type="button"
           className="ks-page-btn focus-ring"
@@ -1290,7 +1267,19 @@ function ChangeRow({
           ) : (
             change.diffs.map((diff, index) =>
               diff.type === 'diff' ? (
-                <DiffBlock key={index} diff={diff} projectPath={projectPath} />
+                <div
+                  key={index}
+                  className="min-w-0 overflow-hidden rounded-code border border-subtle"
+                >
+                  <ReviewableDiff
+                    panel={sessionId}
+                    path={relativeToRoot(change.path, projectPath) ?? change.path}
+                    displayPath={shown}
+                    diff={diff}
+                    inline
+                    turnPart={index + 1}
+                  />
+                </div>
               ) : null,
             )
           )}

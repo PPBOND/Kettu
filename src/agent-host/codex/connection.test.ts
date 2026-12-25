@@ -236,9 +236,205 @@ describe('the handshake', () => {
     expect(server.requests.some((r) => r.method.startsWith('account/login'))).toBe(false)
   })
 
+  it('reloads the external terminal login without restarting app-server', async () => {
+    const { connection, server, accounts } = await connect()
+    await until(() => accounts.length > 0)
+    expect(server.sent('account/read')).toEqual([{ refreshToken: false }])
+    server.on('account/read', (params) => {
+      expect(params).toEqual({ refreshToken: true })
+      return {
+        requiresOpenaiAuth: true,
+        account: { type: 'chatgpt', email: 'refreshed@example.com', planType: 'pro' },
+      }
+    })
+    await connection.readAuthStatus({ force: true })
+    expect(accounts.at(-1)).toMatchObject({
+      kind: 'account',
+      email: 'refreshed@example.com',
+    })
+    expect(server.sent('initialize')).toHaveLength(1)
+  })
+
+  it.each(['empty', '401', 'offline'])(
+    'rechecks %s once without forcing, shares the read and backs off per connection',
+    async (failure) => {
+      const { connection, server, accounts, logs } = await connect()
+      await connection.readAuthStatus()
+      const other = await connect()
+      await other.connection.readAuthStatus()
+      const flags: boolean[] = []
+      let restored = false
+      server.on('account/read', (p) => {
+        flags.push(Boolean(p.refreshToken))
+        if (p.refreshToken && !restored) {
+          if (failure === 'empty') return { account: null, requiresOpenaiAuth: true }
+          throw new FakeRpcError(-32603, failure + ' synthetic-private-value')
+        }
+        return {
+          account: {
+            type: 'chatgpt',
+            email: 'developer@example.com',
+            planType: restored ? 'pro' : 'plus',
+          },
+          requiresOpenaiAuth: true,
+        }
+      })
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        const refresh = () => connection.readAuthStatus({ force: true })
+        await Promise.all([refresh(), refresh(), refresh()])
+        expect(flags).toEqual([true, false])
+        expect(accounts.some((a) => a.kind === 'none')).toBe(false)
+        expect(accounts.at(-1)?.kind).toBe('account')
+        await refresh()
+        expect(flags).toEqual([true, false, false])
+        expect(logs.join(' ')).not.toContain('synthetic-private-value')
+        await other.connection.readAuthStatus({ force: true })
+        expect(other.server.sent('account/read').at(-1)).toEqual({ refreshToken: true })
+        restored = true
+        vi.setSystemTime(Date.now() + 61_000)
+        await refresh()
+        expect(flags.at(-1)).toBe(true)
+        expect(accounts.at(-1)?.label).toBe('ChatGPT Pro 200')
+      } finally {
+        vi.useRealTimers()
+        connection.close()
+        other.connection.close()
+      }
+    },
+  )
+
+  it('confirms a missing account, accepts a switch and never resurrects a signed-out account', async () => {
+    const { connection, server, accounts } = await connect()
+    await connection.readAuthStatus()
+    const empty = { account: null, requiresOpenaiAuth: true }
+    let reads = 0
+    server.on('account/read', () =>
+      ++reads === 2
+        ? {
+            account: { type: 'chatgpt', email: 'switched@example.com', planType: 'plus' },
+            requiresOpenaiAuth: true,
+          }
+        : empty,
+    )
+    await connection.readAuthStatus()
+    expect(accounts.at(-1)?.email).toBe('switched@example.com')
+    expect(accounts.some((a) => a.kind === 'none')).toBe(false)
+    await connection.readAuthStatus()
+    expect(accounts.at(-1)?.kind).toBe('none')
+    await expect(connection.newSession('/project')).rejects.toMatchObject({ kind: 'auth_required' })
+    expect(server.sent('thread/start')).toEqual([])
+  })
+
+  it('requires fresh same-workspace evidence when app-server hides the account after a rejected renewal', async () => {
+    const server = new FakeAppServer()
+    let hidden = false
+    let valid = true
+    const verify = vi.fn(async () => valid)
+    server.on('account/read', () =>
+      hidden
+        ? { requiresOpenaiAuth: true, account: null }
+        : {
+            requiresOpenaiAuth: true,
+            userId: 'owner',
+            workspaceRouting: { chatgptAccountId: 'workspace' },
+            account: { type: 'chatgpt', email: 'original@example.com', planType: 'plus' },
+          },
+    )
+    const h = hooks()
+    const connection = new CodexConnection(server.transport, {
+      ...h.value,
+      verifyCodexAccess: verify,
+    })
+    await connection.initialize('1')
+    await connection.readAuthStatus()
+    hidden = true
+    await connection.readAuthStatus({ force: true })
+    expect(verify).toHaveBeenCalledWith('workspace', 'owner')
+    expect(h.accounts.at(-1)?.email).toBe('original@example.com')
+    valid = false
+    await connection.readAuthStatus()
+    expect(h.accounts.at(-1)?.kind).toBe('none')
+    await connection.readAuthStatus()
+    expect(verify).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not keep a stale sign-in after repeated network failures or expose RPC details', async () => {
+    const server = new FakeAppServer()
+    const h = hooks()
+    const authState = vi.fn()
+    const connection = new CodexConnection(server.transport, { ...h.value, authState })
+    await connection.initialize('1')
+    await connection.readAuthStatus()
+    server.on('account/read', () => {
+      throw new FakeRpcError(-32603, 'offline synthetic-private-value')
+    })
+    await Promise.all([connection.readAuthStatus(), connection.readAuthStatus()])
+    expect(server.sent('account/read')).toHaveLength(3)
+    expect(authState).toHaveBeenCalledWith('unknown')
+    expect(h.logs.join(' ')).not.toContain('synthetic-private-value')
+    expect(h.accounts.some((a) => a.kind === 'none')).toBe(false)
+  })
+
+  it('waits for the replacement account when startup races account/updated', async () => {
+    const server = new FakeAppServer()
+    const reads: Array<(v: unknown) => void> = []
+    server.on('account/read', () => new Promise((resolve) => reads.push(resolve)))
+    const h = hooks()
+    const connection = new CodexConnection(server.transport, h.value)
+    await connection.initialize('1')
+    let settled = false
+    const ready = connection.readAuthStatus().then(() => {
+      settled = true
+    })
+    server.notify('account/updated', {})
+    await until(() => reads.length === 2)
+    reads[0]!({ requiresOpenaiAuth: true, account: null })
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(settled).toBe(false)
+    reads[1]!({
+      requiresOpenaiAuth: true,
+      account: { type: 'chatgpt', email: 'valid@example.com', planType: 'plus' },
+    })
+    await ready
+    expect(h.accounts.map((a) => a.kind)).toEqual(['account'])
+  })
+
+  it('drops late limits and balances after an account switch', async () => {
+    const { server, connection, accounts, balances } = await connect()
+    await connection.readAuthStatus()
+    let finish!: (reply: unknown) => void
+    server.on(
+      'account/rateLimits/read',
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        }),
+    )
+    const pending = connection.readLimits()
+    await until(() => !!finish)
+    server.on('account/read', () => ({
+      account: { type: 'chatgpt', email: 'new@example.com', planType: 'plus' },
+      requiresOpenaiAuth: true,
+    }))
+    server.notify('account/updated', {})
+    await until(() => accounts.at(-1)?.email === 'new@example.com')
+    finish({
+      rateLimits: {
+        limitId: 'codex',
+        planType: 'pro',
+        credits: { hasCredits: true, unlimited: false, balance: '42' },
+        primary: { usedPercent: 31, windowDurationMins: 300, resetsAt: 2000000000 },
+      },
+    })
+    expect(await pending).toEqual([])
+    expect(accounts.at(-1)?.label).toBe('ChatGPT Plus')
+    expect(balances).toEqual([])
+  })
+
   it('signs out with codex logout, run with the agent environment', async () => {
     const runs: ProgramOptions[] = []
-    const { connection, server } = await connect({
+    const { connection, server, accounts } = await connect({
       run: async (options) => {
         runs.push(options)
         return {
@@ -252,6 +448,7 @@ describe('the handshake', () => {
       },
     })
     await connection.logout()
+    expect(accounts.at(-1)?.kind).toBe('none')
     expect(runs).toEqual([
       expect.objectContaining({
         program: SPEC.command,
@@ -402,7 +599,8 @@ describe('sessions', () => {
 
   it('starts a thread following Codex config by default, with the folder untrusted and Kettu’s MCP server', async () => {
     const { server, connection } = await connect()
-    const opened = await connection.newSession('/project', {
+    const project = path.resolve('/project')
+    const opened = await connection.newSession(project, {
       mcpServers: [
         {
           type: 'http',
@@ -416,9 +614,9 @@ describe('sessions', () => {
     })
     expect(opened.sessionId).toBe('thread-1')
     expect(server.sent('thread/start')[0]).toEqual({
-      cwd: '/project',
+      cwd: project,
       config: {
-        projects: { '/project': { trust_level: 'untrusted' } },
+        projects: { [project]: { trust_level: 'untrusted' } },
         features: { default_mode_request_user_input: true, mcp_tool_list_changed: true },
         suppress_unstable_features_warning: true,
         thread_unload_delay_secs: 0,
@@ -1880,6 +2078,55 @@ describe('a turn', () => {
     ).toEqual(['started', 'ended', 'started', 'ended'])
   })
 
+  it('shows retry notices for the active turn without ending it or duplicating an attempt', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const t = threadTarget()
+    connection.register('thread-1', t.target)
+    const prompt = connection.prompt('thread-1', [{ type: 'text', text: 'go' }])
+    await until(() => server.sent('turn/start').length === 1)
+    const at = { threadId: 'thread-1', turnId: 'turn-1' }
+    server.notify('turn/started', { threadId: 'thread-1', turn: turn('turn-1') })
+
+    const capacity = {
+      ...at,
+      willRetry: true,
+      error: {
+        message: 'Reconnecting... 1/5',
+        codexErrorInfo: 'serverOverloaded',
+        additionalDetails:
+          'Selected model is at capacity. Retrying sampling request (1/5 in 341.9s).',
+      },
+    }
+    server.notify('error', { ...capacity, turnId: 'previous-turn' })
+    server.notify('error', capacity)
+    server.notify('error', capacity)
+    server.notify('error', {
+      ...at,
+      willRetry: true,
+      error: {
+        message: 'Too Many Requests',
+        codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } },
+        additionalDetails: 'Retry-After: 30\nAuthorization: Bearer example-secret-123',
+      },
+    })
+    await until(() => t.entries().filter((entry) => entry.kind === 'notice').length >= 2)
+    expect(t.entries().filter((entry) => entry.kind === 'notice')).toEqual([
+      expect.objectContaining({
+        severity: 'warning',
+        title: 'Reconnecting... 1/5',
+        description: capacity.error.additionalDetails,
+      }),
+      expect.objectContaining({
+        severity: 'warning',
+        title: 'Too Many Requests',
+        description: 'Retry-After: 30\nAuthorization: Bearer <redacted>\nHTTP 429',
+      }),
+    ])
+    server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-1', 'completed') })
+    await expect(prompt).resolves.toMatchObject({ stopReason: 'end_turn' })
+  })
+
   it('fails a turn Codex failed, with what it said, and asks for a sign-in on an expired one', async () => {
     const { server, connection } = await connect()
     await connection.newSession('/project')
@@ -1905,7 +2152,7 @@ describe('a turn', () => {
     })
     await expect(failed).rejects.toMatchObject({
       kind: 'agent_error',
-      message: 'Upgrade',
+      message: 'Quota exceeded\nUpgrade',
       data: { codexErrorInfo: 'usageLimitExceeded', message: 'Quota exceeded' },
     })
     const expired = connection.prompt('thread-1', [{ type: 'text', text: 'again' }])
@@ -2003,6 +2250,26 @@ describe('a turn', () => {
     expect(server.sent('turn/interrupt')[0]).toEqual({ threadId: 'thread-1', turnId: 'turn-9' })
     server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-9', 'interrupted') })
     expect((await prompt).stopReason).toBe('cancelled')
+  })
+
+  it('keeps a fixed stdio failure reason for pending and later requests, without what it read', async () => {
+    const stdout = new PassThrough()
+    const h = hooks()
+    const connection = new CodexConnection(
+      { kind: 'stdio', stdin: new PassThrough(), stdout },
+      h.value,
+    )
+    const pending = connection.initialize('0.1.0')
+    stdout.destroy(new Error('frame: SENTINEL-CONTENT'))
+    const reason = 'Codex app-server stream read failed'
+    await expect(pending).rejects.toMatchObject({ kind: 'closed', message: reason })
+    await connection.closed
+    await expect(connection.request('model/list')).rejects.toMatchObject({
+      kind: 'closed',
+      message: reason,
+    })
+    expect(h.logs.join(' ')).toContain(reason)
+    expect(h.logs.join(' ')).not.toContain('SENTINEL')
   })
 
   it('aborts before sending turn/start or review/start when cancelled during listModels or thread/settings/update (#6426)', async () => {
@@ -3449,6 +3716,33 @@ describe('a replay', () => {
       threadId: 'thread-old',
       excludeTurns: true,
     })
+  })
+
+  it('bounds history pages and follows opaque cursors in replay order', async () => {
+    const { server, connection } = await connect()
+    const t = threadTarget()
+    t.state.replaying = true
+    connection.register('large-history', t.target)
+    server.on('thread/items/list', ({ cursor }) => ({
+      data: [
+        {
+          turnId: 'turn',
+          item: { type: 'agentMessage', id: cursor ? 'b' : 'a', text: cursor ? 'second' : 'first' },
+        },
+      ],
+      nextCursor: cursor ? null : 'opaque',
+    }))
+    await connection.loadSession('large-history', '/project')
+    expect(server.sent('thread/items/list')).toEqual(
+      [null, 'opaque'].map((cursor) => ({
+        threadId: 'large-history',
+        cursor,
+        limit: 16,
+        sortDirection: 'asc',
+      })),
+    )
+    expect(t.entries().map((entry) => entry.id)).toEqual(['m:a', 'm:b'])
+    expect(server.sent('thread/read')).toEqual([])
   })
 
   it('replays legacy rollouts via thread/read when resuming a moved thread into a target project', async () => {
@@ -8481,22 +8775,20 @@ describe('inter-session notifications', () => {
     await connection.readAuthStatus()
     expect(h.accounts.at(-1)?.label).toBe('ChatGPT Plus')
 
-    // 限额读取拿到服务端最新 planType（promax），应立刻更新为 ChatGPT Pro 500 并仅触发一次后台令牌刷新。
+    // Current plan metadata overrides a stale JWT without asking for OAuth renewal.
     await connection.readLimits()
     expect(h.accounts.at(-1)).toEqual({
       kind: 'account',
       label: 'ChatGPT Pro 500',
       email: 'upgrade@example.com',
     })
-    await until(() => refreshFlags.includes(true))
-    expect(refreshFlags).toEqual([false, true])
-    // 后台刷新即便返回未更新的旧 JWT，也不应把刚同步的 ChatGPT Pro 500 覆盖回 ChatGPT Plus。
+    await connection.readAuthStatus()
+    expect(refreshFlags).toEqual([false, false])
     expect(h.accounts.at(-1)?.label).toBe('ChatGPT Pro 500')
     await until(() => modelReads > 0)
 
-    // 再次轮询 readLimits 不应重复发起后台 refreshToken: true。
     await connection.readLimits()
-    expect(refreshFlags).toEqual([false, true])
+    expect(refreshFlags).toEqual([false, false])
 
     // 收到 account/rateLimits/updated 推送新套餐时同样实时更新。
     server.notify('account/rateLimits/updated', {
@@ -8509,8 +8801,7 @@ describe('inter-session notifications', () => {
       },
     })
     await until(() => h.accounts.at(-1)?.label === 'ChatGPT Business Premium')
-    await until(() => refreshFlags.length === 3)
-    expect(refreshFlags).toEqual([false, true, true])
+    expect(refreshFlags).toEqual([false, false])
 
     // 本地 JWT 最终更新后（如用户重新登录），直接采用最新 JWT 套餐。
     jwtPlanType = 'pro'
@@ -8536,17 +8827,17 @@ describe('inter-session notifications', () => {
     resolvers[0]!({ account: null, requiresOpenaiAuth: true })
     await initialDone
 
-    // 并发触发两次 readAuthStatus，让后发出的新请求先返回，先发出的旧请求后返回。
+    // An account change supersedes an in-flight read, even when it completes last.
     const stale = connection.readAuthStatus()
     await until(() => resolvers.length === 2)
-    const fresh = connection.readAuthStatus()
+    server.notify('account/updated', {})
     await until(() => resolvers.length === 3)
 
     resolvers[2]!({
       account: { type: 'chatgpt', email: 'fresh@example.com', planType: 'plus' },
       requiresOpenaiAuth: true,
     })
-    await fresh
+    await until(() => h.accounts.at(-1)?.email === 'fresh@example.com')
     resolvers[1]!({ account: null, requiresOpenaiAuth: true })
     await stale
 
@@ -8557,7 +8848,7 @@ describe('inter-session notifications', () => {
     })
   })
 
-  it('waits for background token refresh and returns fresh paid models on hidden options read after plan upgrade', async () => {
+  it('loads fresh paid models for hidden options after plan upgrade without renewing OAuth', async () => {
     const server = new FakeAppServer()
     const freeModel: Model = {
       ...FAKE_MODELS[0]!,
@@ -8569,26 +8860,10 @@ describe('inter-session notifications', () => {
       id: 'gpt-paid-pro',
       displayName: 'gpt-paid-pro',
     }
-    let jwtPlanType = 'free'
-    let releaseTokenRefresh: (() => void) | null = null
-    server.on('account/read', (params) => {
-      const refreshToken = Boolean((params as { refreshToken?: boolean } | undefined)?.refreshToken)
-      if (refreshToken) {
-        return new Promise((resolve) => {
-          releaseTokenRefresh = () => {
-            jwtPlanType = 'plus'
-            resolve({
-              account: { type: 'chatgpt', email: 'upgrade@example.com', planType: jwtPlanType },
-              requiresOpenaiAuth: true,
-            })
-          }
-        })
-      }
-      return {
-        account: { type: 'chatgpt', email: 'upgrade@example.com', planType: jwtPlanType },
-        requiresOpenaiAuth: true,
-      }
-    })
+    server.on('account/read', () => ({
+      account: { type: 'chatgpt', email: 'upgrade@example.com', planType: 'free' },
+      requiresOpenaiAuth: true,
+    }))
     server.on('account/rateLimits/read', () => ({
       rateLimits: {
         limitId: 'codex',
@@ -8600,11 +8875,13 @@ describe('inter-session notifications', () => {
       rateLimitsByLimitId: null,
     }))
     server.on('model/list', () => ({
-      data: jwtPlanType === 'plus' ? [freeModel, paidModel] : [freeModel],
+      data: server.sent('account/rateLimits/read').length ? [freeModel, paidModel] : [freeModel],
       nextCursor: null,
     }))
     server.on('thread/start', () =>
-      threadResponse('hidden-options-thread', { model: 'gpt-paid-pro' }),
+      threadResponse('hidden-options-thread', {
+        model: server.sent('account/rateLimits/read').length ? 'gpt-paid-pro' : 'gpt-free-mini',
+      }),
     )
 
     const h = hooks()
@@ -8617,16 +8894,15 @@ describe('inter-session notifications', () => {
     await connection.readAuthStatus()
     expect(h.accounts.at(-1)?.label).toBe('ChatGPT Free')
 
-    // Limits detect the Free -> Plus upgrade and start a background OAuth token refresh.
+    expect(
+      (await connection.newSession('/project', { hidden: 'options' })).config
+        .find((option) => option.id === 'model')
+        ?.choices?.map((choice) => choice.value),
+    ).toEqual(['gpt-free-mini'])
     await connection.readLimits()
     expect(h.accounts.at(-1)?.label).toBe('ChatGPT Plus')
-    await until(() => releaseTokenRefresh !== null)
-
-    // Opening a hidden options session while token refresh is still in flight waits for the JWT
-    // refresh and fetches fresh models instead of caching the stale Free-tier list.
-    const optionsPromise = connection.newSession('/project', { hidden: 'options' })
-    releaseTokenRefresh!()
-    const opened = await optionsPromise
+    const opened = await connection.newSession('/project', { hidden: 'options' })
+    expect(server.sent('account/read')).not.toContainEqual({ refreshToken: true })
     const modelOption = opened.config.find((option) => option.id === 'model')
     expect(modelOption?.choices?.map((choice) => choice.value)).toEqual([
       'gpt-free-mini',

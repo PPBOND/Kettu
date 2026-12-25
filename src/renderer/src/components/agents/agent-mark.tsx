@@ -1,12 +1,15 @@
-import type { ReactNode } from 'react'
+import { useContext, useEffect, type ReactNode } from 'react'
 import { agentColorVar, agentDotGeometry } from '@shared/agent-color'
 import type { AgentColor } from '@shared/settings'
 import { externalProvider } from '@shared/external-bots'
-import { harnessOf, type AgentId } from '@shared/thread'
+import type { AgentId } from '@shared/thread'
 import { cn } from '@renderer/lib/utils'
+import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
+import { AgentMarkHost } from './agent-mark-host'
 import { useAgentDot } from './use-agent-dot'
-import { AGENT_MARKS, type AgentMarkModule } from './marks'
+import { findAgentMark } from './marks'
 import { ExternalMark } from './marks/external-service'
+import { NEUTRAL_MARK } from './neutral-mark'
 import { PluginAgentIcon } from './plugin-agent-icon'
 import { usePluginAgentIcon } from './use-plugin-agent-icon'
 
@@ -91,14 +94,44 @@ export function AgentColorDot({
   )
 }
 
-function resolveAgentId(agent: unknown): AgentId | null {
-  return typeof agent === 'string' && agent.length > 0 ? (agent as AgentId) : null
+const warned = new Set<string>()
+
+/** Subscribe to the host's explicit harness only when the ID cannot identify its mark. */
+function RemoteMark({ agent, hostId, ...props }: AgentMarkProps) {
+  const scoped = useContext(AgentMarkHost)
+  const host = hostId === undefined ? scoped : hostId
+  const harness = useAgentsStore((s) =>
+    typeof agent === 'string' && agent ? agentsOn(s, host).byId[agent]?.harnessId : undefined,
+  )
+  const mark = findAgentMark(harness)
+  useEffect(() => {
+    if (mark || warned.size >= 32) return
+    const prefix = typeof agent === 'string' ? agent.split('~', 1)[0] : ''
+    const key = prefix && /^[a-z][a-z0-9-]{0,39}$/.test(prefix) ? prefix : '<invalid>'
+    if (warned.has(key)) return
+    warned.add(key)
+    console.warn(`No local agent mark for harness ${key}, using a neutral icon`)
+  }, [agent, mark])
+  return <MarkSvg {...props} mark={mark ?? NEUTRAL_MARK} />
 }
 
-function resolveAgentMark(agent: AgentId | null): AgentMarkModule | null {
-  if (agent === null) return null
-  const key = harnessOf(agent)
-  return Object.hasOwn(AGENT_MARKS, key) ? AGENT_MARKS[key] : null
+function MarkSvg({
+  mark: { viewBox, Body },
+  size,
+  mono = false,
+  className,
+}: Pick<AgentMarkProps, 'size' | 'mono' | 'className'> & { mark: typeof NEUTRAL_MARK }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      aria-hidden
+      viewBox={viewBox}
+      className={cn('block shrink-0', className)}
+    >
+      <Body mono={mono} />
+    </svg>
+  )
 }
 
 /**
@@ -113,12 +146,11 @@ export function AgentMark({
   hostId,
   dot,
 }: AgentMarkProps) {
-  const id = resolveAgentId(agent)
-  const icon = resolveAgentMark(id)
-  const own = useAgentDot(id, hostId)
+  const icon = findAgentMark(agent)
+  const own = useAgentDot(agent, hostId)
   const color = dot === undefined ? own : dot
+  const id = typeof agent === 'string' && agent ? agent : null
   const pluginIcon = usePluginAgentIcon(id, hostId)
-  const Body = icon?.Body
   const service = id && externalProvider(id)
   const mark = service ? (
     <ExternalMark
@@ -129,23 +161,16 @@ export function AgentMark({
     />
   ) : pluginIcon ? (
     <PluginAgentIcon src={pluginIcon} size={size} mono={mono} className={color ? '' : className} />
+  ) : icon ? (
+    <MarkSvg mark={icon} size={size} mono={mono} className={color ? undefined : className} />
   ) : (
-    <svg
-      width={size}
-      height={size}
-      aria-hidden
-      viewBox={icon?.viewBox ?? '0 0 24 24'}
-      className={cn('block shrink-0', !color && className)}
-    >
-      {Body ? (
-        <Body mono={mono} />
-      ) : (
-        <g fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinejoin="round">
-          <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9Z" />
-          <path d="m4 7.5 8 4.5 8-4.5M12 12v9" />
-        </g>
-      )}
-    </svg>
+    <RemoteMark
+      agent={agent}
+      hostId={hostId}
+      size={size}
+      mono={mono}
+      className={color ? undefined : className}
+    />
   )
   if (!color) return mark
   return (
@@ -173,7 +198,7 @@ export function AgentTile({
   hostId?: string | null
   dot?: AgentColor | null
 }) {
-  const own = useAgentDot(resolveAgentId(agent), hostId)
+  const own = useAgentDot(typeof agent === 'string' && agent ? agent : null, hostId)
   const color = dot === undefined ? own : dot
   return (
     <span
@@ -182,7 +207,13 @@ export function AgentTile({
       style={{ width: size, height: size }}
       className="relative grid shrink-0 place-items-center text-primary"
     >
-      <AgentMark agent={agent} size={Math.round(size * 0.75)} mono={mono} dot={null} />
+      <AgentMark
+        agent={agent}
+        hostId={hostId}
+        size={Math.round(size * 0.75)}
+        mono={mono}
+        dot={null}
+      />
       {color && <AgentDot color={color} size={size} />}
     </span>
   )

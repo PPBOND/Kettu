@@ -86,22 +86,16 @@ import { openProjectSettings } from '@renderer/features/project-settings/project
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
-import { isBetaPromptEligible } from '@shared/updates'
 import { HostNoticeCard } from '@renderer/features/shell/host-notice-card'
 import { useHostNotice } from '@renderer/features/shell/use-host-notice'
-import { BetaVerifyCard } from '@renderer/features/updates/beta-verify-card'
 import { UpdateCardView } from '@renderer/features/updates/update-card'
-import { FleetSidebarCard } from '@renderer/features/updates/fleet-sidebar-card'
 import { NoticeCard } from '@renderer/features/updates/update-notice'
 import { useUpdates } from '@renderer/features/updates/use-updates'
 import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useSameList } from '@renderer/lib/use-same-list'
-import { useFleetSidebarSummary } from '@renderer/stores/fleet-updates'
-import { useUpdatesStore } from '@renderer/stores/updates'
 import { isProjectRepository } from '@renderer/stores/project-repos'
 import {
   flatHostOrder,
@@ -2494,54 +2488,16 @@ function useKeptNodes(next: SessionNode[]): SessionNode[] {
 }
 
 /**
- * The cards over the account row: the web client's insecure page, agents that need sign-in, the
- * offer to turn remote access on and one update card for Kettu and the harnesses, never stacked.
+ * The cards over the account row: the web client's insecure page, agents that need sign-in, a
+ * sign-in that ends soon, the offer to turn remote access on, and agent harness updates.
  */
-const LOCAL_HIGH_PRIORITY_FLEET_PHASES = new Set([
-  'available',
-  'downloading',
-  'ready',
-  'ready_self_hold',
-  'awaiting_confirmation',
-  'waiting_idle',
-  'awaiting_host_confirmation',
-  'restarting',
-  'failed',
-])
-
 export function SidebarNotices() {
   const { proxyUnreachable, signIn } = useNotices()
   const { card, items, batch } = useUpdates()
-  const fleet = useFleetSidebarSummary()
   const insecure = useInsecureState() === 'shown'
   const offer = useRemoteOffer()
   const idleBots = useIdleBots()
   const hostAway = useHostNotice() !== null
-  const beta = useUpdatesStore((s) => s.beta)
-  const [betaHolding, setBetaHolding] = useState(false)
-  const hasUpdateCard = Boolean(fleet || card)
-  const betaEligible = !isWeb && isBetaPromptEligible(beta)
-  // Only active local downloads/restarts/confirmations or active batches supersede an eligible
-  // beta confirmation card; passive post-update notices, remote-only offers, and harness updates
-  // step aside until the user confirms, snoozes, or dismisses the beta prompt.
-  const fleetBlocksBeta = Boolean(
-    fleet &&
-    (fleet.batchActive ||
-      fleet.summary.nodes.some(
-        (node) => node.isSelf && LOCAL_HIGH_PRIORITY_FLEET_PHASES.has(node.phase),
-      )),
-  )
-  const cardBlocksBeta = Boolean(
-    card &&
-    (card.kind === 'installing' ||
-      card.kind === 'batch' ||
-      card.kind === 'waiting' ||
-      card.kind === 'failed' ||
-      (card.kind === 'one' && card.item.kind === 'app' && card.item.notice.kind !== 'updated') ||
-      (card.kind === 'several' &&
-        card.items.some((item) => item.kind === 'app' && item.notice.kind !== 'updated'))),
-  )
-  const showBetaCard = (betaEligible || betaHolding) && !fleetBlocksBeta && !cardBlocksBeta
   return (
     <div className="kettu-foot-cards">
       {insecure && <InsecureCard />}
@@ -2549,15 +2505,7 @@ export function SidebarNotices() {
       {signIn.length > 0 && <SignInCard agents={signIn} />}
       {offer && <RemoteOfferCard offer={offer} />}
       {idleBots.length > 0 && <IdleBotsCard bots={idleBots} />}
-      {showBetaCard ? (
-        <BetaVerifyCard onHoldChange={setBetaHolding} />
-      ) : fleet ? (
-        <FleetSidebarCard fleet={fleet} />
-      ) : card ? (
-        <UpdateCardView card={card} items={items} batch={batch} />
-      ) : (
-        <BetaVerifyCard onHoldChange={setBetaHolding} />
-      )}
+      {card && <UpdateCardView card={card} items={items} batch={batch} />}
       <StarCard
         blocked={
           insecure ||
@@ -2566,8 +2514,7 @@ export function SidebarNotices() {
           !!offer ||
           idleBots.length > 0 ||
           hostAway ||
-          hasUpdateCard ||
-          betaEligible
+          !!card
         }
       />
       <HostNoticeCard />

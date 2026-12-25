@@ -515,6 +515,8 @@ import { IDLE_DAY_MS, IdleArchiver } from './sessions/idle-archive'
 import { LoadMonitor } from './load/monitor'
 import { SystemReader } from './load/system'
 import { PortHub, type Handlers } from './rpc'
+import { GuestWorkspaces } from './guest-workspaces'
+import { GuestHandlers } from './host/guest-handlers'
 import {
   Attachments,
   materializeStepAttachment,
@@ -808,6 +810,7 @@ export class AgentHost {
   /** Validated artifact templates provided by enabled plugins. */
   private readonly pluginTemplates: PluginTemplates
   readonly hub: PortHub
+  private readonly guests: GuestHandlers
   /** This start of the host, told with what counts from it: the sessions' snapshots and patches. */
   private readonly epoch = randomBytes(6).toString('base64url')
   private settings: HostSettings
@@ -5187,8 +5190,24 @@ export class AgentHost {
       servicePort: () => this.artifactService.listeningPort,
     })
     this.syncedChanges = watchSyncedChanges(() => options.send({ type: 'host:sync-local-changed' }))
+    const guests = new GuestWorkspaces(
+      options.userDataPath,
+      platform,
+      (id, filesIsolated) => this.sessions.remoteGuestOwner(id, filesIsolated),
+      (level, message) => this.diagnostics.log(level, message),
+    )
+    this.guests = new GuestHandlers({
+      guests,
+      platform,
+      agents: this.agents,
+      bots: this.bots,
+      projects: this.projects,
+      sessions: this.sessions,
+      hostName: () => this.localHostName(),
+      tellGuests: (event) => this.hub.broadcast(event, true),
+    })
     this.hub = new PortHub({
-      handlers: this.handlers(),
+      handlers: this.guests.over(this.handlers()),
       validators: createValidators(platform),
       closed: (portId) => this.portClosed(portId),
       broadcasted: (event) => {
@@ -5196,6 +5215,8 @@ export class AgentHost {
         this.pluginWorkspace.saw(event)
       },
       onRequestActivity: (active) => this.housekeeping.noteRequestActivity(active),
+      authorizeGuest: (method, params, device) => guests.authorize(method, params, device),
+      guestEvent: (device, event) => this.guests.event(device, event),
       log,
     })
     this.housekeeping = createHostHousekeeping({
@@ -12403,7 +12424,11 @@ export class AgentHost {
       'workflows.list': () => this.workflowLibrary.list(),
       'workflows.read': ({ workflowId }) => this.workflowLibrary.read(workflowId),
       'workflows.add': (source) => this.workflowLibrary.add(source),
-      'workflows.save': (params) => this.workflowLibrary.saveUserWorkflow(params),
+      'workflows.save': async (params) => {
+        const saved = await this.workflowLibrary.saveUserWorkflow(params)
+        this.tasks.workflowChanged(saved.entry.id)
+        return saved
+      },
       'workflows.plan': (params) => this.planWorkflow(params),
       'workflows.cancelPlan': ({ planId }) => this.cancelWorkflowPlan(planId),
       'workflows.update': ({ workflowId }) => this.workflowLibrary.update(workflowId),
@@ -12429,12 +12454,18 @@ export class AgentHost {
               { ...first, portId },
               from,
             )
-            void done.catch((error: unknown) =>
-              this.diagnostics.log(
-                'warn',
-                `Workflow card ${id} stopped: ${(error as Error).message}`,
-              ),
-            )
+            void done
+              .then(({ answer }) =>
+                answer.kind === 'started'
+                  ? this.guests.taskStarted(device, this.tasks.get(answer.taskId))
+                  : undefined,
+              )
+              .catch((error: unknown) =>
+                this.diagnostics.log(
+                  'warn',
+                  `Workflow card ${id} stopped: ${(error as Error).message}`,
+                ),
+              )
             return view
           }
           case 'decline':
@@ -12443,7 +12474,7 @@ export class AgentHost {
           case 'reconsider':
             return this.workflowSuggestions.reconsider(id)
           case 'save':
-            return this.workflowSuggestions.save(id, from)
+            return this.workflowSuggestions.save(id, from, first.pins)
           case 'not_save':
             return this.workflowSuggestions.notSave(id, from)
           case 'revoke':
@@ -12455,7 +12486,7 @@ export class AgentHost {
       },
       'workflows.pin': async ({ workflowId, stepId, pick }) => {
         const entry = await this.workflowLibrary.setPin(workflowId, stepId, pick)
-        this.tasks.recheck()
+        this.tasks.workflowChanged(workflowId)
         return entry
       },
       'workflows.setEnabled': async ({ workflowId, enabled }) => {
@@ -12516,6 +12547,8 @@ export class AgentHost {
       'tasks.runLocal': ({ taskId, stepId }) => this.tasks.runLocal(taskId, stepId),
       'tasks.extendSendBackLimit': ({ taskId, stepId }) =>
         this.tasks.extendSendBackLimit(taskId, stepId),
+      'tasks.setSendBackLimit': ({ taskId, stepId, outcome, limit }) =>
+        this.tasks.setSendBackLimit(taskId, stepId, outcome, limit),
       'tasks.extendCircuitBreaker': ({ taskId, addRounds, addDurationMinutes, unlimited, note }) =>
         this.tasks.extendCircuitBreaker(taskId, {
           ...(addRounds !== undefined ? { addRounds } : {}),
@@ -12538,7 +12571,8 @@ export class AgentHost {
         this.projects.refreshActivity()
       },
       'tasks.note': ({ taskId, text }) => this.tasks.note(taskId, text),
-      'tasks.pin': ({ taskId, stepId, pick }) => this.tasks.pinStep(taskId, stepId, pick),
+      'tasks.pin': ({ taskId, stepId, pick, afterRoundId }) =>
+        this.tasks.pinStep(taskId, stepId, pick, afterRoundId),
       'tasks.update': async ({ taskId, ...change }) => {
         const view = await this.tasks.update(taskId, change)
         if (change.archived !== undefined) this.projects.refreshActivity()
@@ -12699,8 +12733,9 @@ export class AgentHost {
       'files.statOutside': ({ projectPath, path }) =>
         this.filesCall(projectPath, () => statOutsidePath(path, this.options.platform)),
       'files.linkTarget': ({ projectPath, path }) => this.linkTarget(projectPath, path),
-      'files.read': ({ projectPath, path, asText, sessionId }, { device }) =>
+      'files.read': ({ projectPath, path, asText, sessionId, download }, { device }) =>
         this.filesReadCall(projectPath, sessionId, async (root) => {
+          if (download) return this.media.downloadFor(device, root, path)
           // A device's media is read through its remote host, never main's media scheme.
           const content = await readRemembered(
             this.fileEncodings,
@@ -12758,14 +12793,19 @@ export class AgentHost {
         await this.assertReadableFolder(root, sessionId)
         return this.media.open(root, path, sessionId)
       },
-      'media.authorize': async ({ projectPath, path, sessionId, grantSessionId }, { device }) => {
+      'media.authorize': async (
+        { projectPath, path, sessionId, grantSessionId, download },
+        { device },
+      ) => {
         // A window has the media scheme; only a device's remote host streams from the path.
         if (!device) {
           throw new HostError('forbidden', 'Only a paired device may call "media.authorize"')
         }
         const root = await projects.resolveDirectory(projectPath)
         await this.assertReadableFolder(root, grantSessionId ?? sessionId)
-        return this.media.authorize(root, path, sessionId ?? null)
+        return download
+          ? this.media.authorizeDownload(root, path)
+          : this.media.authorize(root, path, sessionId ?? null)
       },
       'usage.summary': ({ dayStarts, from, to, scope, clock, model, project }) =>
         this.usage.summary(

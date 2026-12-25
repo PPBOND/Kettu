@@ -29,17 +29,15 @@ import {
   captureTaskPermissionFromConfig,
   CODEX_COLLABORATION_OPTION_ID,
   explicitTaskPermission,
-  isWorkflowPermissionMode,
   modeOptionIdFor,
   resolveInheritedParentMode,
-  WORKFLOW_PERMISSION_MODES,
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
 import { providerModelsCleared } from '@shared/providers'
 import type { AgentId, SessionProviderView, SlashCommand } from '@shared/thread'
 import {
-  usableWorkflow,
   type StepPick,
+  usableWorkflow,
   type TaskWorktreeChoice,
   type Workflow,
   type WireWorkflowEntry,
@@ -290,7 +288,7 @@ import {
 import { rolesReady } from './new-session/workflow-role-check'
 import { WorkflowComposerCap } from './new-session/workflow-composer-cap'
 import { ModeSwitch } from './new-session/mode-switch'
-import { runsSteps, workflowName } from './new-session/workflow-picks'
+import { runsSteps, startsWithAgent, workflowName } from './new-session/workflow-picks'
 
 const WorkflowLaunchCard = lazyPart(() =>
   import('./new-session/workflow-launch-card').then((m) => ({ default: m.WorkflowLaunchCard })),
@@ -768,13 +766,18 @@ function DraftComposer({
   const aiPlanError = aiPlan?.error ?? null
   const draftStepModelMode = draftOverrides.stepModelMode
   const draftAutoPoolOverride = draftOverrides.autoPoolOverride
-  const workflowPermissionMode = draftOverrides.permissionMode
   const defaultStepAgent = useSettingsStore((s) => s.settings.workflow.defaultStepAgent)
   const workflowUsesAutoMode =
     draftStepModelMode === 'auto' ||
     draftAutoPoolOverride !== undefined ||
     (draftStepModelMode === 'default' && defaultStepAgent?.mode === 'auto')
-
+  const modelPolicy = workflowUsesAutoMode ? 'auto' : 'manual'
+  const fallbackStepAgent = useMemo(() => {
+    const startable = (onAgents ?? []).filter((a) => canStart(a) && runsSteps(a))
+    if (agentId && startable.some((a) => a.id === agentId)) return agentId
+    return startable[0]?.id ?? agentId
+  }, [onAgents, agentId])
+  const effectiveWorkflowAgentId = modelPolicy === 'auto' ? fallbackStepAgent : agentId
   const globalWorkspacePolicy = useHostNewSessionWorkspace(hostId)
   const projectWorkspaceOverride = normalizeProjectNewSessionWorkspace(project?.worktreeDefault)
   const hostSupportsExistingWorktree = useHostSupportsExistingWorktree(hostId)
@@ -942,7 +945,12 @@ function DraftComposer({
   const aiDraftReady = selection?.kind === 'ai' && aiDraft !== null
   const setBoxError = box.setError
   useEffect(() => {
-    if (workflowMode && selection === null && aiPlanError && taskPath) {
+    if (
+      workflowMode &&
+      (selection === null || selection.kind === 'ai') &&
+      aiPlanError &&
+      taskPath
+    ) {
       setBoxError(aiPlanError)
       clearWorkflowAiPlanError(taskPath)
     }
@@ -984,11 +992,10 @@ function DraftComposer({
     }
   }, [startingTask, multiRepoWorktree, ownerProjectPath, defaultRepoSetting])
   // 首步若为智能体步骤，要求当前所选智能体支持工作流步骤执行。
-  const activeStep0 = aiDraftReady ? aiDraft?.workflow.steps[0] : workflow?.workflow.steps[0]
   const firstOff =
     startingTask &&
-    (!activeStep0 || activeStep0.by === 'agent') &&
-    !workflowUsesAutoMode &&
+    modelPolicy === 'manual' &&
+    (!workflow || startsWithAgent(workflow.workflow)) &&
     !!status &&
     !runsSteps(status)
   const workflowUnreadable =
@@ -1008,12 +1015,12 @@ function DraftComposer({
       ? !selectedBotAway && !selectedBot.paused && holdsMessage(text) && !held
       : workflowMode
         ? aiGenerateMode
-          ? !!agentId &&
+          ? !!effectiveWorkflowAgentId &&
             !!taskProject &&
             text.trim().length > 0 &&
             !held &&
             attachments.length === 0
-          : !!agentId &&
+          : !!effectiveWorkflowAgentId &&
             !!taskProject &&
             (!!workflow || aiDraftReady) &&
             !workflowUnreadable &&
@@ -1101,7 +1108,8 @@ function DraftComposer({
     ? config?.find((o): o is SelectOption => o.category === 'thought_level' && isSelect(o))
     : undefined
   const effort = useMemo<SelectOption | undefined>(() => {
-    if (!agentId) return undefined
+    if (!agentId || (workflowMode && modelPolicy === 'auto')) return undefined
+    if (!displayProvider) return rawEffort
     const harnessId = harnessOf(agentId)
     const providerRecord = displayProvider
       ? hostProviders.find((p) => p.id === displayProvider.providerId)
@@ -1110,7 +1118,9 @@ function DraftComposer({
     const picked =
       effortOptId && typeof activePicks?.[effortOptId] === 'string'
         ? (activePicks[effortOptId] as string)
-        : undefined
+        : rawEffort?.value !== undefined
+          ? String(rawEffort.value)
+          : undefined
     return resolveProviderEffortOption({
       harnessId,
       providerView: displayProvider,
@@ -1121,6 +1131,8 @@ function DraftComposer({
       rememberedEfforts: cachedEntry?.rememberedEfforts,
     })
   }, [
+    workflowMode,
+    modelPolicy,
     agentId,
     displayProvider,
     rawEffort,
@@ -1256,7 +1268,7 @@ function DraftComposer({
     options: Record<string, string | boolean>,
     permissionMode?: WorkflowPermissionMode | 'inherit',
   ) => {
-    if (!agentId || !taskPath) return
+    if (!effectiveWorkflowAgentId || !taskPath) return
     displacedRef.current = null
     const taken = box.take()
     const resolvedBaseStatus =
@@ -1288,6 +1300,7 @@ function DraftComposer({
     )
     const pins = filterStepPinsForWorkflow(scopedOverrides.stepPins, entry.workflow)
     const stepRoles = filterStepPinsForWorkflow(scopedOverrides.stepRoles, entry.workflow)
+    const placement = scopedOverrides.placement
     const { maxRounds, maxDurationMinutes, stepModelMode, autoPoolOverride } = scopedOverrides
     const currentDefaultStepAgent = useSettingsStore.getState().settings.workflow.defaultStepAgent
     const usesAutoMode =
@@ -1306,13 +1319,14 @@ function DraftComposer({
           projectPath: taskPath,
           workflowId: entry.id,
           text: expandComposerPrompt({ ...taken, text: taken.prompt }),
-          agentId,
+          agentId: effectiveWorkflowAgentId,
           autoAgent: usesAutoMode,
-          options,
+          options: modelPolicy === 'auto' ? {} : options,
           ...(parent ? { from: { sessionId: parent.id } } : {}),
           ...(pins ? { stepOverrides: pins } : {}),
           ...(stepRoles ? { stepRoles } : {}),
           rolesChecked: true,
+          ...(placement ? { placement } : {}),
           stepModel,
           ...(permissionMode ? { permissionMode } : {}),
           ...(maxRounds !== undefined ? { maxRounds } : {}),
@@ -1386,7 +1400,7 @@ function DraftComposer({
       }
       return
     }
-    const activeAgentId = agentId
+    const activeAgentId = workflowMode ? effectiveWorkflowAgentId : agentId
     if (!canSend(box.source.text) || !activeAgentId || sending.current) return
     sending.current = true
     setSubmitting(true)
@@ -1468,7 +1482,7 @@ function DraftComposer({
           ? (captureTaskPermissionFromConfig(activeAgentId, settledConfig)?.level ?? undefined)
           : (inheritedWorkflowLevel ?? undefined)
         const resolvedPermission: WorkflowPermissionMode | 'inherit' | undefined =
-          explicitPermission ?? (parent ? 'inherit' : derivedLevel)
+          explicitPermission ?? workflow?.permission ?? (parent ? 'inherit' : derivedLevel)
         const kept = Object.fromEntries(
           Object.entries(options ?? {}).filter(([id]) => {
             if (id === CODEX_COLLABORATION_OPTION_ID) return false
@@ -1909,28 +1923,19 @@ function DraftComposer({
     }
     return Promise.resolve(true)
   }
-  const mode: SelectOption | undefined = useMemo(() => {
-    if (!agentId || inBotMode) return undefined
-    if (!startingTask) return rawMode
-    return {
-      id: 'workflow_permission',
-      name: t('workflow.permission.label'),
-      category: 'mode',
-      type: 'select',
-      value: workflowPermissionMode ?? inheritedWorkflowLevel ?? 'ask',
-      choices: WORKFLOW_PERMISSION_MODES.map((level) => ({
-        value: level,
-        name: t(`workflow.permission.modes.${level}.name`),
-        description: t(`workflow.permission.modes.${level}.description`),
-      })),
-    }
-  }, [agentId, inBotMode, startingTask, rawMode, workflowPermissionMode, inheritedWorkflowLevel, t])
-  const pickMode = (optionId: string, value: string | boolean) => {
-    if (startingTask && agentId && typeof value === 'string' && isWorkflowPermissionMode(value)) {
-      chooseWorkflowPermissionMode(draftScopeKey, value)
-      return Promise.resolve(true)
-    }
-    return pick(optionId, value)
+  // Workflow launches use the permission field alongside placement, including saved defaults.
+  const mode = agentId && !inBotMode && !startingTask ? rawMode : undefined
+  const cycleWorkflowPermission = () => {
+    const chosen = draftOverrides.permissionMode ?? workflow?.permission ?? 'inherit'
+    const level =
+      chosen !== 'inherit'
+        ? chosen
+        : agentId && rawMode
+          ? (explicitTaskPermission({ agentId, mode: String(rawMode.value) })?.level ?? 'ask')
+          : 'ask'
+    const steps: WorkflowPermissionMode[] = ['ask', 'accept-edits', 'auto']
+    chooseWorkflowPermissionMode(draftScopeKey, steps[(steps.indexOf(level) + 1) % steps.length]!)
+    return true
   }
   const modeScopeKey = pickScopeKey([
     hostId,
@@ -1968,7 +1973,7 @@ function DraftComposer({
       rawEffort?.id,
     ],
   )
-  const modeControl = useModeControl(mode, pickMode, { scopeKey: modeScopeKey })
+  const modeControl = useModeControl(mode, pick, { scopeKey: modeScopeKey })
   // Tracks rapid Alt+E presses before React commits the updated effort option.
   const steppedEffort = useRef<{
     optionId: string
@@ -1990,6 +1995,7 @@ function DraftComposer({
   const cycle = (category: 'mode' | 'thought_level') => {
     if (inBotMode) return false
     if (category === 'mode') {
+      if (startingTask) return agentId ? cycleWorkflowPermission() : false
       if (!mode) return false
       return modeControl.onApprovalCycle ? modeControl.onApprovalCycle() : true
     }
@@ -2463,8 +2469,11 @@ function DraftComposer({
             <WorkflowLaunchCard
               hostId={hostId}
               projectPath={taskPath}
-              agentId={agentId}
+              agentId={effectiveWorkflowAgentId}
               sessionPick={sessionPick}
+              inheritFrom={
+                modelPolicy === 'manual' && agentId && config ? { agentId, config } : null
+              }
               onSelectChange={() => requestAnimationFrame(() => editor.current?.focus())}
             />
           </PartBoundary>

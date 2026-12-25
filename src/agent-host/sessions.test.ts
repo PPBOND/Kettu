@@ -86,6 +86,7 @@ import { SSH_EXEC, SSH_REQUEST_ACCESS, SshTools } from './ssh/tools'
 import { SessionManager } from './sessions'
 import { carriedBoundaryIndex, forkCut, forkSlice, isolateCopiedEntries } from './sessions/fork'
 import { CONTINUE_STAGGER_MS } from './sessions/constants'
+import { mockNonRootUser } from './testing/non-root'
 import { withMissingUpstream } from './sessions/missing-upstream'
 import { entryHolds } from './sessions/thread-activity'
 import { fallbackTitle } from './sessions/titles'
@@ -2194,7 +2195,7 @@ describe('a long thread, of which memory holds the recent turns', () => {
   })
 
   it('puts an entry it left in the store back in its place when added again', async () => {
-    const { internals } = await stored()
+    const { db, internals } = await stored()
     const live = await internals.revive('s1')
     internals.emit(live, [{ op: 'entry.add', entry: answer('e:8', 'answer 1 again') }])
     expect(live.thread.order.slice(0, 4)).toEqual(['e:1', 'e:5', 'e:8', 'e:9'])
@@ -2204,16 +2205,18 @@ describe('a long thread, of which memory holds the recent turns', () => {
       id: 'e:8',
       changes: { markdown: 'answer 1 again', attachments: [], streaming: false },
     })
+    db.close()
   })
 
   it('reads the whole thread back for what needs it, keeping what memory added', async () => {
-    const { entries, reads, internals } = await stored()
+    const { db, entries, reads, internals } = await stored()
     const live = await internals.revive('s1')
     internals.emit(live, [{ op: 'entry.add', entry: answer('e:601', 'later') }])
     await Promise.all([internals.ensureWhole(live), internals.ensureWhole(live)])
     expect(reads).toEqual(['window', 'load'])
     expect(live.windowFrom).toBe(0)
     expect(live.thread.order).toEqual([...entries.map(({ entry }) => entry.id), 'e:601'])
+    db.close()
   })
 
   it('lets the earlier agent entries go once they are stored', async () => {
@@ -3052,7 +3055,28 @@ describe('preserving prepared session options when creating a worktree session',
     }
   }
 
+  it('starts a list-hidden device conversation in full access unless it chose a different mode', async () => {
+    mockNonRootUser()
+    const repo = path.join(dir, 'repo')
+    await mkdir(repo, { recursive: true })
+    const agent = configurableAgent()
+    const { sessions } = manager({}, { agents: agent.agents })
+    await sessions.load()
+    const guest = {
+      agentId: 'claude-code' as const,
+      projectPath: repo,
+      remoteGuest: { deviceId: 'b'.repeat(32), hideListOnly: true as const },
+    }
+
+    await sessions.create(guest, 'guest')
+    expect(agent.newSession.mock.calls[0]?.[1]?.fullAccess).toBe(true)
+    await sessions.create({ ...guest, options: { mode: 'plan' } }, 'guest')
+    expect(agent.newSession.mock.calls[1]?.[1]?.fullAccess).toBeUndefined()
+    expect(agent.configs.get('acp-2')?.find((option) => option.id === 'mode')?.value).toBe('plan')
+  })
+
   it('carries prepared mode and non-remembered options into a new worktree while honoring explicit settings startModes', async () => {
+    mockNonRootUser()
     const repo = path.join(dir, 'repo')
     const wt1 = path.join(dir, 'wt-1')
     const wt2 = path.join(dir, 'wt-2')
@@ -12635,7 +12659,7 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
   })
 
   it('unarchiving an archived bot_main detaches it to a scratch user session and never calls projects.add on Bot workspace', async () => {
-    const scratch = new ScratchFolders(path.join(dir, 'scratch'), 'darwin')
+    const scratch = new ScratchFolders(path.join(dir, 'scratch'), process.platform)
     await scratch.ready()
     const botWorkspace = path.join(dir, 'bots', 'bot-beta', 'workspace')
     await mkdir(botWorkspace, { recursive: true })
@@ -22546,7 +22570,10 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
       putOrigin: async () => undefined,
     }
 
-    const { sessions } = manager({}, { agents, options: optionsStore, threads })
+    const { sessions } = manager(
+      {},
+      { platform: process.platform, agents, options: optionsStore, threads },
+    )
     await sessions.load()
 
     // 1. 'ask' policy prompts on edits & commands (never silently auto-approved by legacy STEP_SCOPE).
@@ -22845,7 +22872,10 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
     targets.clear()
     resumeCalls.length = 0
 
-    const { sessions: reloaded2 } = manager({}, { agents, options: optionsStore, threads })
+    const { sessions: reloaded2 } = manager(
+      {},
+      { platform: process.platform, agents, options: optionsStore, threads },
+    )
     await reloaded2.load()
     // Cold surfaceAccessOf and sshSessionMode still honor persisted permissionPolicy.
     expect(reloaded2.surfaceAccessOf(fullOcId)).toEqual({ fullAccess: true, planning: false })
@@ -24867,6 +24897,7 @@ describe('implicit adoption of in-flight prepared sessions (#3736)', () => {
   })
 
   it('starts a fresh session when implicit adoption has incompatible fullAccess mode', async () => {
+    mockNonRootUser()
     const repo = path.join(dir, 'repo-full-access')
     await mkdir(repo, { recursive: true })
 
@@ -27117,12 +27148,13 @@ describe('OpenCode 项目级 skill 授权与实例切换', () => {
     const { sessions } = manager(
       {},
       {
+        platform: process.platform,
         agents,
         projectMcp,
         projectHooks,
         folderDeclared: async (cwd) => ({
           servers: [],
-          settings: await folderSettings('opencode', cwd, 'darwin', dir),
+          settings: await folderSettings('opencode', cwd, process.platform, dir),
           harnessServers: [],
           harnessDigests: [],
           turnsOff: false,
@@ -27224,13 +27256,14 @@ describe('OpenCode 项目级 skill 授权与实例切换', () => {
     const { sessions } = manager(
       {},
       {
+        platform: process.platform,
         agents,
         projectMcp,
         projectHooks,
         onProjectConfigConsentsChanged: (change) => consentEvents.push(change ?? {}),
         folderDeclared: async (cwd) => ({
           servers: [],
-          settings: await folderSettings('opencode', cwd, 'darwin', dir),
+          settings: await folderSettings('opencode', cwd, process.platform, dir),
           harnessServers: [],
           harnessDigests: [],
           turnsOff: false,
@@ -27243,7 +27276,7 @@ describe('OpenCode 项目级 skill 授权与实例切换', () => {
       // 预置一个已允许项目，验证正常项目零提示且列表排序将已跳过排在前面。
       const repoReal = await realpath(repo).catch(() => repo)
       const allowedKey = await realpath(allowedRepo).catch(() => allowedRepo)
-      projectHooks.answer(allowedKey, 'digest-ok', 'use', 'opencode')
+      projectHooks.answer(pathKey(allowedKey, process.platform), 'digest-ok', 'use', 'opencode')
 
       const normal = await sessions.create({ agentId: 'opencode', projectPath: allowedRepo })
       const normalOpen = await sessions.open(normal.id)
@@ -27336,7 +27369,7 @@ describe('OpenCode 项目级 skill 授权与实例切换', () => {
 
     const projectMcp = new ProjectMcpAnswers(projectMcpFile(dir, log))
     const projectHooks = new ProjectHooksAnswers(projectHooksFile(dir, log))
-    const { sessions } = manager({}, { projectMcp, projectHooks })
+    const { sessions } = manager({}, { platform: process.platform, projectMcp, projectHooks })
 
     try {
       await sessions.load()
@@ -31338,6 +31371,7 @@ describe('Routine readRoots and full-access outside reads (#3821)', () => {
     const { sessions } = manager(
       {},
       {
+        platform: process.platform,
         agents,
         routine: routineHooks,
         threads: {
@@ -43396,6 +43430,80 @@ describe('waitingBackground completion notification and unread state (#5478)', (
 })
 
 describe('reviving stored sessions ignores stale subagent metadata on non-subagent origins (#5839)', () => {
+  it('recovers only overwritten Codex root titles and keeps intentional names', async () => {
+    const file = sessionsFile(dir, log)
+    const records: SessionRecord[] = ['affected', 'manual', 'given', 'normal', 'outdated'].map(
+      (id) => ({
+        id,
+        agentId: 'codex',
+        acpSessionId: id,
+        projectPath: dir,
+        title: 'root',
+        titleSource: id === 'given' ? 'given' : 'written',
+        ...(id === 'manual' ? { customTitle: 'root' } : {}),
+        createdAt: 1,
+        updatedAt: 2,
+        lastViewedAt: null,
+        parentId: null,
+        origin: 'user',
+        description: null,
+        branch: null,
+      }),
+    )
+    file.save({ version: 1, sessions: records })
+    await file.flush()
+    const db = ThreadDb.open(path.join(dir, 'threads.db'), log, Date.now)
+    try {
+      for (const { id } of records) {
+        db.write(id, {
+          head: { agentId: 'codex', acpSessionId: id === 'outdated' ? 'unrelated' : id },
+          session: {
+            title: 'root',
+            config: [],
+            commands: [],
+            usage: null,
+            context: null,
+            sideChat: null,
+            speed: null,
+            lastRequest: null,
+            turnCache: null,
+            subagent:
+              id === 'normal'
+                ? null
+                : { description: null, canCancel: true, stateKnown: true, stopReason: 'end_turn' },
+          },
+          entries: [
+            {
+              pos: 0,
+              entry: {
+                kind: 'user',
+                id: 'u1',
+                content: [{ type: 'text', text: 'Review the storage changes\nDetails' }],
+              },
+            },
+          ],
+        })
+      }
+      const readTitles = vi.fn(async (id: string) => db.titleEntries(id))
+      const { sessions } = manager(
+        {},
+        { threads: { head: async (id) => db.head(id), titleEntries: readTitles } },
+      )
+      await sessions.load()
+      expect(sessions.summary('affected').title).toBe('Review the storage changes')
+      for (const id of ['manual', 'given', 'normal', 'outdated'])
+        expect(sessions.summary(id).title).toBe('root')
+      expect(readTitles).toHaveBeenCalledTimes(1)
+      await sessions.flush()
+      expect(
+        (await sessionsFile(dir, log).load()).sessions.find((r) => r.id === 'affected')?.title,
+      ).toBe('Review the storage changes')
+      expect(db.load('affected')?.entries).toHaveLength(1)
+    } finally {
+      db.close()
+    }
+  })
+
   it('clears stale persisted subagent metadata when reviving a user session while keeping a real child subagent intact', async () => {
     const repo = path.join(dir, 'repo-5839')
     await mkdir(repo, { recursive: true })

@@ -256,6 +256,7 @@ export const HOST_METHODS_OPEN = {
     'tasks.reopenRound',
     'tasks.runLocal',
     'tasks.extendSendBackLimit',
+    'tasks.setSendBackLimit',
     'tasks.extendCircuitBreaker',
     'tasks.ignorePlanLimits',
     'tasks.setAutoPool',

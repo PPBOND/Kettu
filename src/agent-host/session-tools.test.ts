@@ -46,6 +46,7 @@ import type {
   ToolSwitchAgentResult,
 } from './session-tools/types'
 import type { ModeRank, StartedScope } from './started-mode'
+import { mockNonRootUser } from './testing/non-root'
 import { cameThroughChannel, type SessionStart } from './turn-origin'
 
 /** Stub dispatchers give whole targets, which answer the lookup of one host as well. */
@@ -1447,6 +1448,7 @@ describe('start_session mode', () => {
   })
 
   it('explains lowering when a lower-mode same-scope parent requests Full access', async () => {
+    mockNonRootUser()
     const { tools: t } = starting({
       agent: { id: 'claude-code', name: 'Claude Code' },
       starterRank: 2,
@@ -1548,6 +1550,7 @@ describe('start_session mode', () => {
   })
 
   it('caps cross-scope callers by Settings > Agents startMode / defaultMode and allows same-scope unranked owner callers up to Full access', async () => {
+    mockNonRootUser()
     const withSetting = starting({
       agent: { id: 'codex', name: 'Codex' },
       starterRank: null,

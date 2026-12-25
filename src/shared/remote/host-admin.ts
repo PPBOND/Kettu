@@ -921,6 +921,9 @@ export type HostUpdatesUnavailableReason =
 
 /** The host's own facts, and what it can do beyond its sessions. */
 export interface HostInfo extends AppInfo {
+  deviceProjectAccess?: true
+  hiddenProjectAccess?: true
+  isolatedProjects?: true
   /** Publishing artifacts, which the desktop app has and the daemon does not. */
   sharing: boolean
   /** Updating Kettu from Settings, which the desktop app has and the daemon does not. */
@@ -1153,7 +1156,13 @@ export interface HostAdminContract {
   'remote.closePairing': { params: { codeId: number }; result: null }
   /** Answers a pairing confirmation owned by the calling device. */
   'remote.answerPairing': {
-    params: { codeId: number; add: boolean; name: string; attempt?: string }
+    params: {
+      codeId: number
+      add: boolean
+      name: string
+      attempt?: string
+      projectAccess?: import('./device').DeviceProjectAccess
+    }
     result: null
   }
   /**

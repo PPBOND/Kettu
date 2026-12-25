@@ -27,6 +27,8 @@ import { DATA_LANE_FEATURE } from '@shared/remote/data-lane'
 import {
   normalizeDeviceName,
   otherAccount,
+  hidesProjectList,
+  type DeviceProjectAccess,
   type NewDevice,
   type PairedDevice,
   type PortDevice,
@@ -92,6 +94,7 @@ import {
   MANUAL_UNREAD_FEATURE,
   SESSION_LIST_DELTA_FEATURE,
   SESSION_SCOPE_FEATURE,
+  ISOLATED_PROJECTS_FEATURE,
   STANDBY_FEATURE,
   STRUCTURED_DIFF_FEATURE,
   TOOL_OUTPUT_APPEND_FEATURE,
@@ -617,6 +620,13 @@ export class RemoteServer {
     const added = await this.options.devices.add(device, store)
     if (added) {
       this.held.delete(added.id)
+      if (before?.projectAccess !== added.projectAccess) {
+        for (const lane of this.dataLanes)
+          if (lane.device.id === added.id) void lane.close('unavailable')
+        for (const session of this.sessions) {
+          if (session.device.id === added.id) session.end()
+        }
+      }
       this.options.activity.record(
         added.id,
         via === 'code' ? { kind: 'paired' } : { kind: 'paired', via },
@@ -703,6 +713,24 @@ export class RemoteServer {
     }
     this.options.changed()
     return renamed
+  }
+
+  /** Changes the scope without changing the identity of the device or its workspace. */
+  async setDeviceProjectAccess(id: string, access: DeviceProjectAccess): Promise<boolean> {
+    const before = this.options.devices.get(id)
+    if (!before) return false
+    if ((before.projectAccess ?? 'all') === access) return true
+    const saving = this.options.devices.setProjectAccess(id, access)
+    // Close old sessions and their independent data lanes before changing scope.
+    for (const lane of this.dataLanes) if (lane.device.id === id) void lane.close('unavailable')
+    for (const session of this.sessions) {
+      if (session.device.id === id) session.end()
+    }
+    this.focusedByDevice.delete(id)
+    if (access === 'isolated') this.options.notifications?.()?.forget(id)
+    const saved = await saving
+    if (saved) this.options.changed()
+    return saved
   }
 
   /** Tells the owner's devices something of the host: every one but `except`, or only `deviceId`. */
@@ -1330,6 +1358,7 @@ class DeviceConnection {
       }
     }
     if (hello.role === 'data') {
+      if (this.device.projectAccess === 'isolated') return this.close('rejected')
       const welcome: Welcome = {
         type: 'welcome',
         protocol: version,
@@ -1381,6 +1410,10 @@ class DeviceConnection {
       portDeviceFromHello(device, hello.features),
     )
     if (this.state !== 'opening') return port?.close()
+    if (this.server.options.devices.get(device.id)?.projectAccess !== device.projectAccess) {
+      port?.close()
+      return this.close('unavailable')
+    }
     if (!port) return this.close('unavailable')
     const session = new DeviceSession(this.server, this.device, version, port)
     this.session = session
@@ -1440,6 +1473,7 @@ class DeviceConnection {
     const added = await this.server.addDevice({
       publicKey: Buffer.from(publicKey).toString('base64'),
       name: normalizeDeviceName(answer.name) ?? name,
+      projectAccess: answer.projectAccess,
       model,
       kind,
       platform,
@@ -2109,14 +2143,16 @@ class DeviceSession {
 
   /** Tells the device whether it may use the terminal; once it may not, its terminals close. */
   terminalChanged(allowed: boolean): void {
-    if (!this.live) return
+    if (!this.live || this.device.projectAccess === 'isolated') return
     this.send({ type: 'terminal', allowed } satisfies TerminalAccess)
     if (!allowed) this.terminal?.close(notAllowed())
   }
 
   /** Something of the host its owner hears, beside the agent host's events. */
   adminEvent(event: HostAdminEvent): void {
-    if (this.live && this.role === 'owner') this.send({ type: 'event', event })
+    if (this.live && this.role === 'owner' && this.device.projectAccess !== 'isolated') {
+      this.send({ type: 'event', event })
+    }
   }
 
   /** Settles once everything queued in the outbox so far has reached the device, or the session closed. */
@@ -2186,28 +2222,34 @@ class DeviceSession {
         TOOL_OUTPUT_APPEND_FEATURE,
         STRUCTURED_DIFF_FEATURE,
         SESSION_LIST_DELTA_FEATURE,
-        ARCHIVED_SESSIONS_LAZY_FEATURE,
+        ...(!hidesProjectList(this.device.projectAccess) ? [ARCHIVED_SESSIONS_LAZY_FEATURE] : []),
         DEVICE_LIST_WATCH_FEATURE,
-        SESSION_SCOPE_FEATURE,
-        SESSION_AUTHORIZED_ROOT_FEATURE,
-        SESSION_EXISTING_WORKTREE_FEATURE,
+        ...(hidesProjectList(this.device.projectAccess)
+          ? [ISOLATED_PROJECTS_FEATURE]
+          : [
+              SESSION_SCOPE_FEATURE,
+              SESSION_AUTHORIZED_ROOT_FEATURE,
+              SESSION_EXISTING_WORKTREE_FEATURE,
+            ]),
         MANUAL_UNREAD_FEATURE,
         RESPONSE_STREAM_FEATURE,
-        DATA_LANE_FEATURE,
-        FILE_TRANSFER_FEATURE,
+        ...(this.device.projectAccess !== 'isolated'
+          ? [DATA_LANE_FEATURE, FILE_TRANSFER_FEATURE]
+          : []),
         HOST_FS_FEATURE,
         ...(this.version >= PUSH_VERSION && this.server.options.notifications?.()
           ? [PUSH_FEATURE, WEB_PUSH_FEATURE]
           : []),
         ...(this.regionsOffered ? [REGIONS_CHANNEL_FEATURE] : []),
         ...(this.standbys ? [STANDBY_FEATURE] : []),
-        ...(this.offersP2p ? [P2P_FEATURE, P2P_DATA_FEATURE] : []),
+        ...(this.offersP2p ? [P2P_FEATURE] : []),
+        ...(this.offersP2p && this.device.projectAccess !== 'isolated' ? [P2P_DATA_FEATURE] : []),
         ...(this.server.options.reverseHosts?.() ? [REVERSE_HOST_FEATURE] : []),
         ...(daemon ? [ACCOUNT_ATTACH_FEATURE] : []),
       ],
       role: this.role,
       device: { id: this.device.id, name: this.device.name },
-      terminal: this.server.terminal,
+      terminal: this.device.projectAccess !== 'isolated' && this.server.terminal,
       addresses: this.server.addresses,
       ...this.server.relay(),
       ...(this.token ? { resume: this.token } : {}),
@@ -2284,6 +2326,7 @@ class DeviceSession {
         if (!this.uploads.open(stream, size)) void this.close('invalid')
         return
       case 'forward.open':
+        if (this.device.projectAccess === 'isolated') return
         if (!this.uploads.takeId(stream)) void this.close('invalid')
         else this.forwards.open(stream, value as Record<string, unknown>)
         return
@@ -2347,7 +2390,18 @@ class DeviceSession {
     }
     const refused =
       typeof method === 'string' &&
-      (forbiddenToDevices(method, params) || REMOTE_HOST_ONLY.has(method))
+      (forbiddenToDevices(method, params) ||
+        REMOTE_HOST_ONLY.has(method) ||
+        (this.device.projectAccess === 'isolated' &&
+          ((isHostAdminMethod(method) && method !== 'host.info') ||
+            isTerminalMethod(method) ||
+            isDeviceMethod(method) ||
+            isRemoteDesktopRpcMethod(method) ||
+            method === NOTIFICATIONS_GET ||
+            method === NOTIFICATIONS_SET ||
+            method === 'artifacts.openFrame' ||
+            method === 'artifacts.closeFrame' ||
+            method === 'artifacts.frameRuntime')))
     if (refused) {
       this.server.options.log(
         'warn',
@@ -2458,7 +2512,12 @@ class DeviceSession {
       )
       reply({ type: 'error', id, error: onWire(answer.error) })
     } else {
-      reply({ type: 'response', id, result: answer.result })
+      const isolated = this.device.projectAccess === 'isolated' && method === 'host.info'
+      reply({
+        type: 'response',
+        id,
+        result: isolated ? isolatedHostInfo(answer.result) : answer.result,
+      })
     }
   }
 
@@ -2613,7 +2672,7 @@ class DeviceSession {
     this.mediaReads++
     let streaming = false
     try {
-      const { projectPath, path, sessionId, grantSessionId } = (params ?? {}) as Record<
+      const { projectPath, path, sessionId, grantSessionId, download } = (params ?? {}) as Record<
         string,
         unknown
       >
@@ -2624,6 +2683,7 @@ class DeviceSession {
         path,
         ...(sessionId === undefined ? {} : { sessionId }),
         ...(grantSessionId === undefined ? {} : { grantSessionId }),
+        ...(download === undefined ? {} : { download }),
       })
       if (answer.kind !== 'granted') {
         return reply({ type: 'response', id, result: { kind: answer.kind } })
@@ -2635,6 +2695,10 @@ class DeviceSession {
         return reply({ type: 'response', id, result: { kind: 'not_found' } })
       }
       const { handle, size, mtimeMs, ctimeMs } = opened
+      if (download === true && media.version !== `${size}:${mtimeMs}:${ctimeMs}`) {
+        await handle.close()
+        return fail({ code: 'conflict', message: t('remote.fileUnreadable') })
+      }
       if (range.offset > size) {
         await handle.close()
         return fail({ code: 'invalid_params', message: 'offset is past the end of the file' })
@@ -3239,6 +3303,23 @@ function liveEventSessionId(event: Record<string, unknown>): string | undefined 
 /** Built when needed, so its words follow the language the host was last told. */
 function ended(): PortError {
   return loggedPortError('internal', 'remote.connectionEnded')
+}
+
+/** What a device kept to its own projects may know of the host. */
+function isolatedHostInfo(info: unknown): Record<string, unknown> {
+  const { name, version, system, isPackaged } = info as Record<string, unknown>
+  return {
+    name,
+    version,
+    system,
+    isPackaged,
+    userDataPath: '',
+    sharing: false,
+    updates: false,
+    isolatedProjects: true,
+    mkdir: true,
+    drives: true,
+  }
 }
 
 /** An error as a device hears it, without the English line for the log. */

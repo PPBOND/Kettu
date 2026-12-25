@@ -1,6 +1,7 @@
 // Questions about a workflow's flowchart that the engine asks while a task moves.
 
 import { stepIndex, type Workflow, type WorkflowOutcome, type WorkflowStep } from '@shared/workflow'
+import type { TaskRecord } from './model'
 
 export function stepOf(workflow: Workflow, stepId: string): WorkflowStep | undefined {
   return workflow.steps.find((step) => step.id === stepId)
@@ -37,6 +38,24 @@ export function forwardReach(workflow: Workflow, from: string): Set<string> {
 /** The key an arrow's trips are counted under; a review sent back has its own. */
 export function arrowKey(stepId: string, outcome: string | null): string {
   return outcome === null ? `${stepId}#review` : `${stepId}/${outcome}`
+}
+
+/** Older tasks store only the additional trips granted by Retry. */
+export function sendBackLimit(task: TaskRecord, key: string, outcome: WorkflowOutcome): number {
+  return (
+    (task.sendBackLimits?.[key] ?? outcome.limit ?? task.workflow.sendBackLimit) +
+    (task.extra[key] ?? 0)
+  )
+}
+
+export function sendBackEdit(task: TaskRecord, stepId: string, name: string) {
+  const round = task.rounds.findLast((r) => r.stepId === stepId)
+  const matches = round?.outcome === name
+  const resume = matches && round.state === 'stuck' && round.stuck?.reason === 'send_back_limit'
+  // A report already waiting for review or picks has reserved its next trip.
+  const reserved = resume || (matches && (round.state === 'picking' || round.state === 'reviewing'))
+  const taken = task.arrows[arrowKey(stepId, name)] ?? 0
+  return { min: Math.max(1, taken + (reserved ? 1 : 0)), resume }
 }
 
 /**

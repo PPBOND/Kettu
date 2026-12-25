@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type ReactNode,
   type RefObject,
 } from 'react'
@@ -109,6 +110,7 @@ import { ZoomControls, type ZoomLevel } from '@renderer/features/session/media/z
 import type { Size } from '@renderer/features/session/media/zoom'
 import { toast } from '@renderer/components/ui/toast'
 import { agentName } from '@renderer/stores/agents'
+import { useReplyCommentsStore } from '@renderer/stores/reply-comments'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
@@ -132,13 +134,17 @@ import {
 import {
   addFileReview,
   resolveFileReviewTarget,
-  useFileReviews,
+  useFileReviewMarkers,
   useFileReviewsStore,
-  type FileReviewItem,
+  type FileReviewMarker,
 } from '@renderer/stores/file-reviews'
 import { sameRepoPath } from '@renderer/stores/project-repos'
 import { addPreviewChatContext, usePreviewFloatingChat } from '@renderer/stores/preview-chat'
 import { ChangeBadge } from './change-badge'
+import {
+  canDownloadProjectFile,
+  downloadProjectFile as saveProjectFile,
+} from './download-project-file'
 import { OfficeOpenBar } from './office-open'
 import { PathCopy, PreviewEditToggle } from './file-header'
 import { FileCommentPop, type AnchorBox } from './file-comment-pop'
@@ -148,7 +154,8 @@ import { EncodingPassedOver, EncodingSubmenu } from './encoding-menu'
 import { fileQuote, linesPassage, selectedPassage, type FilePassage } from './file-quote'
 import { mentionPaths, quoteInComposer, useComposerTarget } from './mention-lines'
 import type { PassageAt } from './passage-actions'
-import { askAboutPassage, usePassageComment } from './passage-send'
+import { askAboutPassage } from './passage-send'
+import { stageFileComment, useNoteSendAvailability } from './file-note-send'
 import { resolveFilePath } from './file-location'
 import { rootFileDisplayPath } from './multi-root'
 import { copyPaths } from './operations'
@@ -244,19 +251,17 @@ export function FilePreview({
   const root = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const selected = useSelectedLines(root, projectPath, file, source)
-  const allReviews = useFileReviews(panel)
-  const hoveredReviewId = useFileReviewsStore((s) => s.hovered)
+  const allReviews = useFileReviewMarkers(panel)
+  const localHovered = useFileReviewsStore((s) => s.hovered)
+  const composerHovered = useReplyCommentsStore((s) => s.hovered)
+  const hoveredReviewId = localHovered ?? composerHovered
   const fileReviews = useMemo(
     () =>
-      allReviews
-        .map((item, index) => ({ item, number: index + 1 }))
-        .filter(({ item }) => {
-          if (file.agent) return false
-          const target = resolveFileReviewTarget(item)
-          return (
-            sameRepoPath(target.root ?? target.projectPath, fileRoot) && target.path === relPath
-          )
-        }),
+      allReviews.filter(({ item }) => {
+        if (file.agent) return false
+        const target = resolveFileReviewTarget(item)
+        return sameRepoPath(target.root ?? target.projectPath, fileRoot) && target.path === relPath
+      }),
     [allReviews, file.agent, fileRoot, relPath],
   )
   const [draftPop, setDraftPop] = useState<{
@@ -816,15 +821,23 @@ export function FilePreview({
             at={activeDraftPop.at}
             onCancel={() => setDraftPop(null)}
             onSubmit={(comment) => {
-              addFileReview(panel, {
-                projectPath,
-                ...(activeDraftPop.root && { root: activeDraftPop.root }),
-                path: activeDraftPop.path,
-                startLine: activeDraftPop.range[0],
-                endLine: activeDraftPop.range[1],
-                text: activeDraftPop.text,
-                comment,
-              })
+              const { root, path, range, text } = activeDraftPop
+              const place = { projectPath, ...(root && { root }), path }
+              if (sessionId) {
+                stageFileComment(sessionId, {
+                  ...place,
+                  passage: { lines: range, text },
+                  note: comment,
+                })
+              } else {
+                addFileReview(panel, {
+                  ...place,
+                  startLine: range[0],
+                  endLine: range[1],
+                  text,
+                  comment,
+                })
+              }
               setDraftPop(null)
             }}
           />
@@ -1196,7 +1209,7 @@ function Body({
   panel: string
   file: OpenFile
   onPicture: (path: string, picture: Picture | null) => void
-  reviews: readonly { item: FileReviewItem; number: number }[]
+  reviews: readonly FileReviewMarker[]
   hoveredReviewId: string | null
   draftRange: [number, number] | null
   onGutterSelect?: (range: [number, number], at: AnchorBox) => void
@@ -1363,6 +1376,7 @@ function BinaryFile({
         <button type="button" className="kp-btn" onClick={() => openComputerSettings(hostId)}>
           {t('preview.oldHostOpen', { name: host.name })}
         </button>
+        <ProjectDownloadButton projectPath={fileRoot} path={relPath} />
       </Notice>
     )
   }
@@ -1380,12 +1394,27 @@ function BinaryFile({
           {t('preview.showIn', { name: fileManagerName() })}
         </button>
       )}
-      {canDownloadFromProject(fileRoot) && (
-        <button type="button" className="kp-btn" onClick={() => downloadOpenFileTarget(fileTarget)}>
-          {t('transfer.download')}
-        </button>
-      )}
+      {!file.agent && <ProjectDownloadButton projectPath={fileRoot} path={relPath} />}
     </Notice>
+  )
+}
+
+function ProjectDownloadButton({ projectPath, path }: { projectPath: string; path: string }) {
+  const { t } = useTranslation('files')
+  const [saving, setSaving] = useState(false)
+  if (!canDownloadProjectFile(projectPath)) return null
+  return (
+    <button
+      type="button"
+      className="kp-btn"
+      disabled={saving}
+      onClick={() => {
+        setSaving(true)
+        void saveProjectFile(projectPath, path).finally(() => setSaving(false))
+      }}
+    >
+      {t('preview.saveToComputer')}
+    </button>
   )
 }
 
@@ -1394,8 +1423,7 @@ const readerPassages = new BoundedMap<string, FilePassage>(100)
 const readerKey = (projectPath: string, path: string) => `${projectPath}\0${path}`
 
 /**
- * A Markdown file in the document reader. Selected words are commented on straight to the panel's
- * session as a message quoting the file, its lines and the words, or asked about in its composer.
+ * A Markdown file in the document reader, with selected passages added to the session's composer.
  */
 function FileReader({
   projectPath,
@@ -1470,30 +1498,35 @@ function FileReader({
     [file.root, fileRoot, projectPath],
   )
   return (
+    <RenderedMarkdown
+      viewKey={`${projectPath}\0${panel}\0${file.path}`}
+      text={text}
+      preview={preview}
+      sessionId={send.sessionId}
+      onOpenFile={handleOpenFileLink}
+      initialAnchor={initialAnchor}
+      onConsumeInitialAnchor={onConsumeInitialAnchor}
+      registerAnchorCapture={registerAnchorCapture}
+      tocHeadings={markdownToc?.headings}
+      tocOpen={markdownToc?.open}
+      tocPanelId={markdownToc?.panelId}
+      onTocOpenChange={markdownToc?.onOpenChange}
+      {...send.actions}
+    />
+  )
+}
+
+export function RenderedMarkdown(props: ComponentProps<typeof MarkdownReader>) {
+  return (
     <PartBoundary fallback={<Lines />}>
-      <MarkdownReader
-        viewKey={`${projectPath}\0${panel}\0${file.path}`}
-        text={text}
-        preview={preview}
-        sessionId={send.sessionId}
-        onOpenFile={handleOpenFileLink}
-        initialAnchor={initialAnchor}
-        onConsumeInitialAnchor={onConsumeInitialAnchor}
-        registerAnchorCapture={registerAnchorCapture}
-        tocHeadings={markdownToc?.headings}
-        tocOpen={markdownToc?.open}
-        tocPanelId={markdownToc?.panelId}
-        onTocOpenChange={markdownToc?.onOpenChange}
-        {...send.actions}
-      />
+      <MarkdownReader {...props} />
     </PartBoundary>
   )
 }
 
 /**
- * What words selected in a file's reading view do: commented on straight to the panel's session
- * as a message quoting the file and the words, or asked about in its composer. The passage last
- * selected is kept for the pane's own reference button and shortcut.
+ * Comments and questions about a reading view's selection go to the session's composer. Its last
+ * selection is kept for the pane's own reference button and shortcut.
  */
 function usePassageSend(projectPath: string, panel: string, file: OpenFile) {
   const { t } = useTranslation(['files', 'composer'])
@@ -1501,7 +1534,7 @@ function usePassageSend(projectPath: string, panel: string, file: OpenFile) {
   const sessionId = panelSession(panel)
   const composerTarget = useComposerTarget(panel)
   const floatingChat = usePreviewFloatingChat()
-  const comment = usePassageComment(sessionId, path)
+  const availability = useNoteSendAvailability(sessionId)
   const summary = useSessionsStore((s) => (sessionId ? s.byId[sessionId] : undefined))
   const agent = useMemo(() => {
     if (!summary || (!composerTarget && !floatingChat.active) || file.agent) return null
@@ -1518,11 +1551,19 @@ function usePassageSend(projectPath: string, panel: string, file: OpenFile) {
     actions: {
       path,
       agent,
-      canComment: comment.canComment && !file.agent,
-      queued: comment.queued,
+      canComment: availability.canSend && !file.agent,
       onSelect: (passage: FilePassage | null) =>
         passage ? readerPassages.set(key, passage) : readerPassages.delete(key),
-      onComment: comment.onComment,
+      onComment: async (passage: FilePassage, note: string) => {
+        if (!sessionId) throw new Error(t('note.disabled.noSession'))
+        stageFileComment(sessionId, {
+          projectPath,
+          ...(file.root && { root: file.root }),
+          path: file.relativePath ?? file.path,
+          passage,
+          note,
+        })
+      },
       onAsk: (passage: FilePassage) => {
         if (floatingChat.active && floatingChat.sessionId) {
           const { limitReached } = addPreviewChatContext(

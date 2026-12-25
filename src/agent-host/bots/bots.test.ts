@@ -374,6 +374,7 @@ describe('BotManager & BotTools', () => {
   let remoteTargets: BotHostTarget[]
   let remoteCalls: BotRemoteCall[]
   let manager: BotManager
+  let managerDeps: BotManagerDeps
   let sessions: ReturnType<typeof makeFakeSessionBridge>
   let settings: HostSettings
   let revealed: Array<{ targetPath: string; isDirectory: boolean }>
@@ -410,7 +411,7 @@ describe('BotManager & BotTools', () => {
       fakeAgent('opencode', 'OpenCode', true),
       fakeAgent('gemini', 'Gemini CLI', false),
     ]
-    manager = new BotManager({
+    managerDeps = {
       userDataPath: tmpDir,
       platform: 'darwin',
       hostName: () => 'MacBook Pro',
@@ -441,7 +442,8 @@ describe('BotManager & BotTools', () => {
       },
       log: () => {},
       reportDebounceMs: 10,
-    })
+    }
+    manager = new BotManager(managerDeps)
     await manager.load()
   })
 
@@ -1526,6 +1528,9 @@ describe('BotManager & BotTools', () => {
   })
 
   it("lists, reads, cleans and reveals a Bot's workspace, refusing traversal and links out of it", async () => {
+    await manager.dispose()
+    manager = new BotManager({ ...managerDeps, platform: process.platform })
+    await manager.load()
     const bot = await manager.create({
       name: '文件管家',
       handle: 'filer',
@@ -1653,7 +1658,7 @@ describe('BotManager & BotTools', () => {
     const { MediaService } = await import('../media')
     const grantedRecords: { token: string; path: string; mimeType: string }[] = []
     const mediaService = new MediaService({
-      platform: 'darwin',
+      platform: process.platform,
       homeDir: tmpDir,
       names: async () => false,
       grant: (record) => grantedRecords.push(record),
@@ -1670,7 +1675,7 @@ describe('BotManager & BotTools', () => {
 
     const mediaManager = new BotManager({
       userDataPath: tmpDir,
-      platform: 'darwin',
+      platform: process.platform,
       hostName: () => 'MediaHost',
       settings: () => settings,
       projects: () => [],
@@ -3403,7 +3408,7 @@ describe('BotManager & BotTools', () => {
 
     const upgradeMgr = new BotManager({
       userDataPath: path.join(base, 'upgrade-data'),
-      platform: 'darwin',
+      platform: process.platform,
       hostName: () => 'MacBook Pro',
       settings: () => settings,
       projects: () => projects,
@@ -3639,7 +3644,7 @@ describe('BotManager & BotTools', () => {
     ]
     const linkedMgr = new BotManager({
       userDataPath: path.join(base, 'data'),
-      platform: 'darwin',
+      platform: process.platform,
       hostName: () => 'MacBook Pro',
       settings: () => settings,
       projects: () => projects,
@@ -3721,7 +3726,7 @@ describe('BotManager & BotTools', () => {
     const projects: Project[] = [{ path: proj, name: 'proj', missing: false, lastOpenedAt: 1000 }]
     const mgr = new BotManager({
       userDataPath: path.join(base, 'data'),
-      platform: 'darwin',
+      platform: process.platform,
       hostName: () => 'MacBook Pro',
       settings: () => settings,
       projects: () => projects,
@@ -4956,7 +4961,7 @@ describe('BotManager & BotTools', () => {
       },
     ]
     const projects: Project[] = [
-      { path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1000 },
+      { path: path.resolve('/Users/dev/app'), name: 'app', missing: false, lastOpenedAt: 1000 },
     ]
     const agents: AgentStatus[] = [
       fakeAgent('claude-code', 'Claude Code', true),
@@ -4967,7 +4972,7 @@ describe('BotManager & BotTools', () => {
       new BotManager({
         userDataPath: extraUserData,
         homeDir: fakeHome,
-        platform: 'darwin',
+        platform: process.platform,
         hostName: () => 'MacBook Pro',
         settings: () => settings,
         projects: () => projects,
@@ -5104,7 +5109,7 @@ describe('BotManager & BotTools', () => {
           {
             hostId: null,
             projectMode: 'selected_projects',
-            projects: [{ path: '/Users/dev/app', name: 'app' }],
+            projects: [{ path: path.resolve('/Users/dev/app'), name: 'app' }],
             extraFolders: [
               { path: docsDir, name: 'notes', access: 'read' },
               { path: dataDir, name: 'datasets', access: 'write' },
@@ -5128,7 +5133,13 @@ describe('BotManager & BotTools', () => {
               hostId: null,
               projectMode: 'selected_projects',
               projects: [],
-              extraFolders: [{ path: '/etc', name: 'etc', access: 'read' }],
+              extraFolders: [
+                {
+                  path: process.platform === 'win32' ? path.parse(fakeHome).root : '/etc',
+                  name: 'etc',
+                  access: 'read',
+                },
+              ],
             },
           ],
         }),
@@ -5177,7 +5188,7 @@ describe('BotManager & BotTools', () => {
       await extraMgr.dispatch({
         botId: bot.id,
         targetHostId: null,
-        projectPath: '/Users/dev/app',
+        projectPath: path.resolve('/Users/dev/app'),
         title: 'Normal repo task',
         prompt: 'Run tests',
       })
@@ -8745,13 +8756,13 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
     ]
     const manager = new BotManager({
       userDataPath: userDataDir,
-      platform: 'darwin',
+      platform: process.platform,
       homeDir,
       hostName: () => 'MacBook Pro',
       settings: () => makeHostSettings({ bots: { maxConcurrent: 20, allowAgentHandoff: true } }),
       projects: () => [
-        { path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 },
-        { path: '/Users/dev/docs', name: 'docs', missing: false, lastOpenedAt: 1 },
+        { path: path.resolve('/Users/dev/app'), name: 'app', missing: false, lastOpenedAt: 1 },
+        { path: path.resolve('/Users/dev/docs'), name: 'docs', missing: false, lastOpenedAt: 1 },
       ],
       agents: () => [fakeAgent('codex', 'Codex', true)],
       sessions: sessions.bridge,
@@ -8777,8 +8788,8 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
       handle: 'dev',
       agentId: 'codex',
       grants: [
-        { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'full' },
-        { kind: 'project', hostId: null, path: '/Users/dev/docs', level: 'read' },
+        { kind: 'project', hostId: null, path: path.resolve('/Users/dev/app'), level: 'full' },
+        { kind: 'project', hostId: null, path: path.resolve('/Users/dev/docs'), level: 'read' },
         { kind: 'folder', hostId: null, path: extraDir, level: 'write' },
         { kind: 'project', hostId: 'devbox', path: '/srv/api', level: 'commands' },
         { kind: 'project', hostId: 'devbox', path: '/srv/readonly', level: 'read' },
@@ -8790,14 +8801,14 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
     const writeReq = await manager.dispatch({
       botId: bot.id,
       targetHostId: null,
-      projectPath: '/Users/dev/app',
+      projectPath: path.resolve('/Users/dev/app'),
       title: 'Fix login',
       prompt: 'Fix login bug',
       worktree: false,
     })
     expect(writeReq.worktree).toBe(true)
     expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
-      projectPath: '/Users/dev/app',
+      projectPath: path.resolve('/Users/dev/app'),
       level: 'full',
       worktree: true,
     })
@@ -8806,14 +8817,14 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
     const readGrantReq = await manager.dispatch({
       botId: bot.id,
       targetHostId: null,
-      projectPath: '/Users/dev/docs',
+      projectPath: path.resolve('/Users/dev/docs'),
       title: 'Inspect docs',
       prompt: 'Summarize docs',
       worktree: true,
     })
     expect(readGrantReq.worktree).toBe(false)
     expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
-      projectPath: '/Users/dev/docs',
+      projectPath: path.resolve('/Users/dev/docs'),
       level: 'read',
       worktree: false,
     })
@@ -8822,7 +8833,7 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
     const narrowedReadReq = await manager.dispatch({
       botId: bot.id,
       targetHostId: null,
-      projectPath: '/Users/dev/app',
+      projectPath: path.resolve('/Users/dev/app'),
       title: 'Review code',
       prompt: 'Review changes',
       level: 'read',
@@ -8864,7 +8875,7 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
     const channelReadReq = await manager.dispatch({
       botId: bot.id,
       targetHostId: null,
-      projectPath: '/Users/dev/app',
+      projectPath: path.resolve('/Users/dev/app'),
       title: 'Channel read',
       prompt: 'Answer question',
       worktree: true,
@@ -8881,7 +8892,7 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
     const channelWriteReq = await manager.dispatch({
       botId: bot.id,
       targetHostId: null,
-      projectPath: '/Users/dev/app',
+      projectPath: path.resolve('/Users/dev/app'),
       title: 'Channel write',
       prompt: 'Fix typo',
       worktree: false,
@@ -8932,7 +8943,7 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
 
     await manager.update(bot.id, {
       grants: [
-        { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'full' },
+        { kind: 'project', hostId: null, path: path.resolve('/Users/dev/app'), level: 'full' },
         { kind: 'project', hostId: 'devbox', path: '/srv/api', level: 'read' },
       ],
     })
@@ -8958,13 +8969,13 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
     await mkdir(extraDir, { recursive: true })
     const manager = new BotManager({
       userDataPath: userDataDir,
-      platform: 'darwin',
+      platform: process.platform,
       homeDir,
       hostName: () => 'MacBook Pro',
       settings: () => makeHostSettings({ bots: { maxConcurrent: 20, allowAgentHandoff: true } }),
       projects: () => [
-        { path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 },
-        { path: '/Users/dev/docs', name: 'docs', missing: false, lastOpenedAt: 1 },
+        { path: path.resolve('/Users/dev/app'), name: 'app', missing: false, lastOpenedAt: 1 },
+        { path: path.resolve('/Users/dev/docs'), name: 'docs', missing: false, lastOpenedAt: 1 },
       ],
       agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
       sessions: sessions.bridge,
@@ -8979,8 +8990,8 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
       handle: 'routinebot',
       agentId: 'claude-code',
       grants: [
-        { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' },
-        { kind: 'project', hostId: null, path: '/Users/dev/docs', level: 'read' },
+        { kind: 'project', hostId: null, path: path.resolve('/Users/dev/app'), level: 'commands' },
+        { kind: 'project', hostId: null, path: path.resolve('/Users/dev/docs'), level: 'read' },
         { kind: 'folder', hostId: null, path: extraDir, level: 'commands' },
       ],
     })
@@ -9004,14 +9015,24 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
     // Write-capable project routine -> worktree: true.
     const editProj = await manager.prepareRoutineRun(
       bot.id,
-      makeRoutine({ id: 'r1', name: 'Fix lint', projectPath: '/Users/dev/app', level: 'edit' }),
+      makeRoutine({
+        id: 'r1',
+        name: 'Fix lint',
+        projectPath: path.resolve('/Users/dev/app'),
+        level: 'edit',
+      }),
     )
     expect(editProj).toMatchObject({ ok: true, worktree: true, scope: { level: 'edit' } })
 
     // Read-only routine on write-granted project -> worktree: false.
     const readProj = await manager.prepareRoutineRun(
       bot.id,
-      makeRoutine({ id: 'r2', name: 'Audit', projectPath: '/Users/dev/app', level: 'read' }),
+      makeRoutine({
+        id: 'r2',
+        name: 'Audit',
+        projectPath: path.resolve('/Users/dev/app'),
+        level: 'read',
+      }),
     )
     expect(readProj).toMatchObject({ ok: true, worktree: false, scope: { level: 'read' } })
 
@@ -9021,7 +9042,7 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
       makeRoutine({
         id: 'r3',
         name: 'Docs edit',
-        projectPath: '/Users/dev/docs',
+        projectPath: path.resolve('/Users/dev/docs'),
         level: 'commands',
       }),
     )
@@ -9045,7 +9066,7 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
     const routine = makeRoutine({
       id: 'r1',
       name: 'Fix lint',
-      projectPath: '/Users/dev/app',
+      projectPath: path.resolve('/Users/dev/app'),
       level: 'edit',
     })
     const run = {
@@ -10292,11 +10313,16 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
   function makeManager(): BotManager {
     return new BotManager({
       userDataPath: tmpDir,
-      platform: 'darwin',
+      platform: process.platform,
       hostName: () => 'MacBook Pro',
       settings: () => settings,
       projects: () => [
-        { path: '/Users/dev/KettuAI', name: 'KettuAI', missing: false, lastOpenedAt: 1000 },
+        {
+          path: path.resolve('/Users/dev/KettuAI'),
+          name: 'KettuAI',
+          missing: false,
+          lastOpenedAt: 1000,
+        },
       ],
       agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
       sessions: sessions.bridge,
@@ -10390,7 +10416,7 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
     const work = await manager.dispatch({
       botId: dev.id,
       targetHostId: null,
-      projectPath: '/Users/dev/KettuAI',
+      projectPath: path.resolve('/Users/dev/KettuAI'),
       title: 'Count followers',
       prompt: 'Count followers',
       parentSessionId: second.botSessionId!,
@@ -10424,7 +10450,7 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
     const fromComment = await manager.dispatch({
       botId: dev.id,
       targetHostId: null,
-      projectPath: '/Users/dev/KettuAI',
+      projectPath: path.resolve('/Users/dev/KettuAI'),
       title: 'Answer the review comment',
       prompt: 'Answer the review comment',
       source: { kind: 'channel', channelKey: 'plugin:p1:github', chatId: 'KettuAI/Kettu' },
@@ -10437,7 +10463,7 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
     const fromRoutine = await manager.dispatch({
       botId: dev.id,
       targetHostId: null,
-      projectPath: '/Users/dev/KettuAI',
+      projectPath: path.resolve('/Users/dev/KettuAI'),
       title: 'Nightly build',
       prompt: 'Run the nightly build',
       source: { kind: 'routine', routineId: 'rt-1', runId: 'run-1' },
@@ -10502,7 +10528,7 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
     const routineWork = await manager.dispatch({
       botId: chief.id,
       targetHostId: null,
-      projectPath: '/Users/dev/KettuAI',
+      projectPath: path.resolve('/Users/dev/KettuAI'),
       title: 'Weekly accounts',
       prompt: 'Weekly accounts',
       source: { kind: 'routine', routineId: 'rt-2', runId: 'run-2' },

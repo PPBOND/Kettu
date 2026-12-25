@@ -13,6 +13,7 @@ import { mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { isAgentId } from '@shared/agents'
 import { HANDLE, LISTING_ID, VERSION } from '@shared/market-publish'
+import { isWorkflowPermissionMode, type WorkflowPermissionMode } from '@shared/permission-modes'
 import { PLUGIN_ID, PLUGIN_ITEM_NAME } from '@shared/plugins'
 import {
   isAutoModelCandidate,
@@ -38,6 +39,7 @@ import {
   type WorkflowSource,
   type StepPick,
 } from '@shared/workflow'
+import { upgradedStepPick } from '@shared/workflow-fast'
 import type { AgentId } from '@shared/thread'
 import { hostFetch } from '../network'
 import { downloadFailure, downloadHostError } from '../download-failure'
@@ -162,6 +164,8 @@ export interface WorkflowsFile {
   /** By workflow id; a file in the folder without a record is the user's own, unapproved. */
   entries: Record<string, LibraryRecord>
   pins: Record<string, Record<string, StepPick>>
+  /** By workflow id, the permission mode the user saved for its tasks; absent inherits. */
+  permissions: Record<string, WorkflowPermissionMode>
   suggest: boolean
   autoPick: AutoPickConfig
 }
@@ -301,9 +305,15 @@ export function parseWorkflowsFile(data: Record<string, unknown>): WorkflowsFile
       if (!isRecord(steps)) continue
       const kept: Record<string, StepPick> = {}
       for (const [stepId, pick] of Object.entries(steps)) {
-        if (isStepPick(pick)) kept[stepId] = { ...pick }
+        if (isStepPick(pick)) kept[stepId] = upgradedStepPick({ ...pick })
       }
       if (Object.keys(kept).length > 0) pins[workflowId] = kept
+    }
+  }
+  const permissions: WorkflowsFile['permissions'] = {}
+  if (isRecord(data.permissions)) {
+    for (const [workflowId, mode] of Object.entries(data.permissions)) {
+      if (ID.test(workflowId) && isWorkflowPermissionMode(mode)) permissions[workflowId] = mode
     }
   }
   const autoPickAgents: Partial<Record<AgentId, boolean>> = {}
@@ -332,6 +342,7 @@ export function parseWorkflowsFile(data: Record<string, unknown>): WorkflowsFile
     version: 2,
     entries,
     pins,
+    permissions,
     suggest: typeof data.suggest === 'boolean' ? data.suggest : true,
     autoPick: { agents: autoPickAgents, pool: autoPickPool },
   }
@@ -342,6 +353,7 @@ export function emptyWorkflowsFile(): WorkflowsFile {
     version: 2,
     entries: {},
     pins: {},
+    permissions: {},
     suggest: true,
     autoPick: { agents: {}, pool: null },
   }
@@ -576,6 +588,13 @@ export class WorkflowLibrary {
     return { ...(this.data.pins[workflowId] ?? {}) }
   }
 
+  /** The permission mode the user saved for the workflow's tasks; null inherits. */
+  permission(workflowId: string): WorkflowPermissionMode | null {
+    return Object.hasOwn(this.data.permissions, workflowId)
+      ? this.data.permissions[workflowId]!
+      : null
+  }
+
   // Changes.
 
   /**
@@ -678,6 +697,7 @@ export class WorkflowLibrary {
     this.approvedSynced.delete(workflowId)
     delete this.data.entries[workflowId]
     delete this.data.pins[workflowId]
+    delete this.data.permissions[workflowId]
     this.save()
     this.deps.changed?.()
   }
@@ -779,6 +799,7 @@ export class WorkflowLibrary {
     } else {
       id = await this.publishNew(parsed.workflow.name, text)
       this.data.entries[id] = { source: 'user', origin: null, addedAt: now, approved: null }
+      delete this.data.permissions[id]
     }
 
     const saved = await this.readOne(id)
@@ -791,6 +812,11 @@ export class WorkflowLibrary {
       delete record.changedHash
       delete record.changedAt
       this.prunePins(id, saved.workflow)
+    }
+    if (params.pins && saved.workflow) this.data.pins[id] = structuredClone(params.pins)
+    if (params.permission !== undefined && saved.workflow) {
+      if (params.permission === null) delete this.data.permissions[id]
+      else this.data.permissions[id] = params.permission
     }
     this.save()
     this.deps.changed?.()
@@ -879,6 +905,7 @@ export class WorkflowLibrary {
       this.approvedSynced.delete(id)
       delete this.data.entries[id]
       delete this.data.pins[id]
+      delete this.data.permissions[id]
       removed = true
     }
     if (!removed) return
@@ -979,12 +1006,13 @@ export class WorkflowLibrary {
   async create(
     text: string,
     by: { sessionId: string; agentId: AgentId },
+    pins?: Record<string, StepPick>,
   ): Promise<WorkflowEntry | { problems: WorkflowProblem[] }> {
     const read = parseWorkflow(text, this.deps.log)
     if (!read.workflow) return { problems: read.problems }
     const tools = toolProblems(read.workflow, this.deps.knownTools())
     if (tools.length > 0) return { problems: tools }
-    return this.queued(() => this.write(text, 'agent', { kind: 'agent', ...by }))
+    return this.queued(() => this.write(text, 'agent', { kind: 'agent', ...by }, pins))
   }
 
   /**
@@ -1028,6 +1056,7 @@ export class WorkflowLibrary {
     text: string,
     source: WorkflowSource,
     origin: WorkflowOrigin,
+    pins?: Record<string, StepPick>,
   ): Promise<WorkflowEntry> {
     if (Buffer.byteLength(text, 'utf8') > WORKFLOW_FILE_BYTES)
       throw invalidParams(t('workflow.tooLarge'))
@@ -1043,6 +1072,10 @@ export class WorkflowLibrary {
       approved: null,
       installed: workflowHash(text),
     }
+    if (pins) this.data.pins[id] = structuredClone(pins)
+    // A workflow an agent, a link or a listing brought never starts wider than its runs choose,
+    // even under an id a removed workflow's permission was left on.
+    delete this.data.permissions[id]
     this.save()
     this.deps.changed?.()
     return (await this.read(id)).entry
@@ -1557,6 +1590,9 @@ export class WorkflowLibrary {
       changedAt,
       pins: this.livePins(read.id, read.workflow, approval === 'approved'),
       enabled: record?.disabled !== true,
+      ...(Object.hasOwn(this.data.permissions, read.id)
+        ? { permission: this.data.permissions[read.id] }
+        : {}),
       ...(edited !== undefined ? { edited } : {}),
       pending: this.pendingOf(record, read),
       ...(kept

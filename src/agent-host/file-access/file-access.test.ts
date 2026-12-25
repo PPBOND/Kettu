@@ -1002,7 +1002,7 @@ describe('session attachment copy confinement and size limits', () => {
     ).toBe(true)
     expect(await readFile(copied.copiedPath, 'utf8')).toBe('max_position = 0.20\n')
     const mode = (await lstat(copied.copiedPath)).mode & 0o777
-    expect(mode).toBe(0o400)
+    expect(process.platform === 'win32' ? mode & 0o600 : mode).toBe(0o400)
 
     await removeSessionAttachmentCopies(userData, 'sess-42')
     await expect(lstat(copied.copiedPath)).rejects.toThrow()
@@ -1121,7 +1121,7 @@ describe('Full Disk Access probe and reopen manifest', () => {
     })
     expect(denied).toBe('denied')
     expect(fallbackCalls.some((p) => p.includes('/Containers'))).toBe(false)
-    expect(fallbackCalls).toContain(`${HOME}/Library/Mail`)
+    expect(fallbackCalls).toContain(path.join(HOME, 'Library', 'Mail'))
   })
 
   it('atomically saves, consumes once, and rejects expired reopen records', async () => {

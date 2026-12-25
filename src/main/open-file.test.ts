@@ -116,21 +116,18 @@ describe('openLocalFile', () => {
   })
 
   it('rejects POSIX files with execute permission bits even when the extension looks benign', async () => {
-    const dir = await makeTempDir()
-    const binary = path.join(dir, 'run-tool')
-    const execMd = path.join(dir, 'notes.md')
-    await writeFile(binary, '#!/bin/sh\necho hi\n')
-    await writeFile(execMd, '#!/bin/sh\necho hi\n')
-    await chmod(binary, 0o755)
-    await chmod(execMd, 0o755)
-
     const openPath = vi.fn(async () => '')
-    await expect(openLocalFile(binary, { platform: 'darwin', openPath })).rejects.toThrow(
-      /run-tool.*executable/i,
-    )
-    await expect(openLocalFile(execMd, { platform: 'linux', openPath })).rejects.toThrow(
-      /notes\.md.*executable/i,
-    )
+    const executable = {
+      openPath,
+      realpath: async (file: string) => file,
+      stat: async () => ({ isFile: () => true, isDirectory: () => false, mode: 0o100755 }),
+    }
+    await expect(
+      openLocalFile('/tmp/run-tool', { ...executable, platform: 'darwin' }),
+    ).rejects.toThrow(/run-tool.*executable/i)
+    await expect(
+      openLocalFile('/tmp/notes.md', { ...executable, platform: 'linux' }),
+    ).rejects.toThrow(/notes\.md.*executable/i)
     expect(openPath).not.toHaveBeenCalled()
   })
 
@@ -163,12 +160,13 @@ describe('openLocalFile', () => {
   })
 
   it('blocks .js and PATHEXT extensions on Windows while allowing non-executable .js on POSIX', async () => {
-    const dir = await makeTempDir()
-    const jsFile = path.join(dir, 'index.js')
-    await writeFile(jsFile, 'export const ok = true\n', { mode: 0o644 })
-
     const openPath = vi.fn(async () => '')
-    await openLocalFile(jsFile, { platform: 'darwin', openPath })
+    await openLocalFile('/tmp/index.js', {
+      platform: 'darwin',
+      openPath,
+      realpath: async (file) => file,
+      stat: async () => ({ isFile: () => true, isDirectory: () => false, mode: 0o100644 }),
+    })
     expect(openPath).toHaveBeenCalledTimes(1)
 
     const winOpenPath = vi.fn(async () => '')

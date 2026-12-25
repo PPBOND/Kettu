@@ -1,9 +1,21 @@
 // Errors that cross the port with a code the renderer can act on.
 
+import { createRedactor } from '@shared/log/redact'
 import type { PortError, PortErrorCode } from '@shared/port-rpc'
 
 /** `data.reason` of the `busy` error for a message to a session being closed or removed. */
 export const SESSION_CLOSING = 'closing'
+
+const redactProviderError = createRedactor()
+
+/** Keeps provider text verbatim except for credentials before it is saved or sent to devices. */
+export function providerErrorMessage(...values: unknown[]): string | undefined {
+  const messages = new Set<string>()
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) messages.add(redactProviderError(value))
+  }
+  return messages.size ? [...messages].join('\n') : undefined
+}
 
 export class HostError extends Error {
   constructor(

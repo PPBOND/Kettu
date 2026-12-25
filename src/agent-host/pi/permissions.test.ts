@@ -96,7 +96,7 @@ describe('resolvePiPath and resolvePiPathCandidates', () => {
       resolvePiPath('~/secret', '/work/app', { homeDir: '/Users/dev', platform: 'darwin' }),
     ).toBe('/Users/dev/secret')
     expect(
-      resolvePiPath(pathToFileURL('/etc/hosts').href, '/work/app', {
+      resolvePiPath(pathToFileURL('/etc/hosts', { windows: false }).href, '/work/app', {
         homeDir: '/Users/dev',
         platform: 'darwin',
       }),

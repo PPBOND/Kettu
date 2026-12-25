@@ -22,7 +22,6 @@ import {
 import { useDiscoveredHosts } from './use-discovered'
 import {
   AddHostButton,
-  AutoUpdateSshDaemonsSwitch,
   HostRowById,
   HostsLoading,
   HostsNote,
@@ -201,7 +200,6 @@ function useDesktopHostsSection(): SectionDef {
             }
           })
         : []
-    const hasSshHosts = hostItems.some((host) => host.hasSsh)
     const list = group('hosts', t('hosts.connectedGroup'), {
       count: hasStatus ? 1 + hostItems.length : undefined,
       actions: <AddHostButton />,
@@ -337,16 +335,6 @@ function useDesktopHostsSection(): SectionDef {
       layout: 'custom',
       render: () => <HostWorkspacesCard />,
     })
-    // Only render the SSH daemon auto-update switch when at least one SSH host exists.
-    if (hasSshHosts) {
-      const sshUpdates = group('ssh-updates', t('hosts.sshUpdates.group'))
-      rows.push({
-        id: 'auto-update-ssh-daemons',
-        setting: 'hosts.auto-update-ssh-daemons',
-        group: sshUpdates,
-        render: () => <AutoUpdateSshDaemonsSwitch label={t('hosts.sshUpdates.autoUpdate.name')} />,
-      })
-    }
     return {
       id: 'hosts',
       title: t('sections.hosts'),

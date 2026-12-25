@@ -97,6 +97,7 @@ import {
   isAgyTokenRefreshFailure,
   isAgyTransientNetworkError,
 } from '../antigravity-token'
+import { providerErrorMessage } from '../errors'
 import { t } from '../i18n'
 import { normalizeLocalPath } from '../paths'
 import {
@@ -2527,7 +2528,7 @@ export class AcpConnection implements AgentConnection {
     }
     if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
       const replaying = target.context().replaying
-      const inlineWarning = parseAgyInlineWarning(update.content.text)
+      const inlineWarning = providerErrorMessage(parseAgyInlineWarning(update.content.text)) ?? null
       if (inlineWarning !== null) {
         this.flushAgySuggestionBoundary(sessionId, target, false)
         const suppressForRetry =
@@ -3200,7 +3201,21 @@ export class AcpConnection implements AgentConnection {
           return new AgentRequestError('auth_required', missingKey, error.code, error.data)
         }
       }
-      return new AgentRequestError('agent_error', routerText(error), error.code, error.data)
+      let message = routerText(error)
+      if (this.agy) {
+        const detail = error.data as
+          { message?: unknown; details?: unknown; error?: { message?: unknown } } | undefined
+        message =
+          providerErrorMessage(
+            message.includes(error.message) ? undefined : error.message,
+            message,
+            error.data,
+            detail?.message,
+            detail?.details,
+            detail?.error?.message,
+          ) ?? message
+      }
+      return new AgentRequestError('agent_error', message, error.code, error.data)
     }
     if (this.connection.signal.aborted) {
       return new AgentRequestError('closed', 'The agent connection closed')
@@ -4826,10 +4841,7 @@ export class AcpConnection implements AgentConnection {
           ) {
             const delay = agyRetry.nextDelayMs()
             if (delay !== null) {
-              this.hooks.log(
-                'warn',
-                `agy session ${sessionId}: transient 404 (${attemptError.message}), retrying in ${delay}ms`,
-              )
+              this.showAgyRetry(sessionId, attemptError.message, delay)
               const observedAt = Date.now()
               this.deliverModelRetry(sessionId, {
                 kind: 'modelRetry',
@@ -4875,10 +4887,7 @@ export class AcpConnection implements AgentConnection {
           if (agyRetry && !this.isClosed && isAgyTransientNotFound(trailingNotice.message)) {
             const delay = agyRetry.nextDelayMs()
             if (delay !== null) {
-              this.hooks.log(
-                'warn',
-                `agy session ${sessionId}: transient 404 (${trailingNotice.message}), retrying in ${delay}ms`,
-              )
+              this.showAgyRetry(sessionId, trailingNotice.message, delay)
               const observedAt = Date.now()
               this.deliverModelRetry(sessionId, {
                 kind: 'modelRetry',
@@ -5040,6 +5049,27 @@ export class AcpConnection implements AgentConnection {
       pendingSwitch,
     })
     return result
+  }
+
+  private showAgyRetry(sessionId: string, message: string, delay: number): void {
+    this.hooks.log(
+      'warn',
+      `agy session ${sessionId}: transient 404 (${message}), retrying in ${delay}ms`,
+    )
+    if (this.muted.has(sessionId) || this.isClosed) return
+    const target = this.targets.get(sessionId)
+    if (!target || target.context().replaying) return
+    const ctx = target.context()
+    const out: MapperOutput = { patches: [], effects: [] }
+    addEntry(ctx, out, {
+      kind: 'notice',
+      id: ctx.nextId(),
+      severity: 'warning',
+      title: providerErrorMessage(message) ?? message,
+      description: t('agent.retryIn', { delay }),
+      after: agentEntryBefore(ctx.thread),
+    })
+    target.apply(out)
   }
 
   private sendPrompt(sessionId: string, prompt: readonly PromptBlock[]): Promise<PromptResponse> {

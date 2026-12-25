@@ -360,7 +360,7 @@ async function connect(
         shell: false,
         display: { command: 'pi', args: ['--mode', 'rpc'], env: {} },
       },
-      env: { HOME: root, PI_CODING_AGENT_DIR: agentDir, ...options.env },
+      env: { HOME: root, USERPROFILE: root, PI_CODING_AGENT_DIR: agentDir, ...options.env },
       ...(options.platform ? { platform: options.platform } : {}),
       spawn: (spawnOptions) => {
         const index = spawned.length
@@ -3409,13 +3409,13 @@ describe('Pi enforced permission gate for Routines and workflow steps', () => {
   })
 
   it('auto-allows reading installed skills in default/accept-edits while guarding escapes, Pi auth, and writes', async () => {
-    const virtualHome = '/kettu-virtual-home'
-    const virtualAgentDir = '/kettu-virtual-pi-agent'
-    const virtualSkillRoot = '/kettu-virtual-store/marketplace/skills/plugin-demo-123'
-    const virtualPluginDir = '/kettu-virtual-store/marketplace/claude/plugin-a'
+    const virtualHome = path.resolve('/kettu-virtual-home')
+    const virtualAgentDir = path.resolve('/kettu-virtual-pi-agent')
+    const virtualSkillRoot = path.resolve('/kettu-virtual-store/marketplace/skills/plugin-demo-123')
+    const virtualPluginDir = path.resolve('/kettu-virtual-store/marketplace/claude/plugin-a')
     const { connection, spawned, cwd } = await connect({
       version: '1.8.0',
-      env: { HOME: virtualHome, PI_CODING_AGENT_DIR: virtualAgentDir },
+      env: { HOME: virtualHome, USERPROFILE: virtualHome, PI_CODING_AGENT_DIR: virtualAgentDir },
       piPermissionModes: true,
     })
 

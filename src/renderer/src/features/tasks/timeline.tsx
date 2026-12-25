@@ -20,6 +20,7 @@ import { clockTime, runningFor } from '@renderer/lib/format'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
+import { useOtherHosts } from '@renderer/stores/hosts'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import {
   artifactShown,
@@ -366,6 +367,7 @@ export function DocumentChip({
 /** The steps still to come, in the workflow's order, each marked when it waits for you or is pinned. */
 function Upcoming({ view }: { view: TaskView }) {
   const { t } = useTranslation('tasks')
+  const hosts = useOtherHosts()
   if (view.status !== 'running') return null
   const furthest = Math.max(
     -1,
@@ -380,7 +382,8 @@ function Upcoming({ view }: { view: TaskView }) {
     <p className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-hint text-(--thread-faint)">
       <span>{t('timeline.next')}</span>
       {next.map((step, i) => {
-        const remoteHost = stepHostLabel(view, step.id)
+        const remoteHost = stepHostLabel(view, step.id, hosts)
+        const pin = view.pins[step.id] ?? view.workflowPins?.[step.id]
         return (
           <span key={step.id} className="inline-flex items-center gap-1.5">
             {i > 0 && <span aria-hidden>→</span>}
@@ -395,10 +398,10 @@ function Upcoming({ view }: { view: TaskView }) {
                 {step.by === 'you' ? t('flow.you') : t('timeline.youReview')}
               </Badge>
             )}
-            {view.pins[step.id] && (
+            {pin && (
               <span className="inline-flex items-center gap-1">
-                <AgentMark agent={view.pins[step.id]!.agentId} size={11} hostId={hostId} />
-                {t('timeline.pinned')}
+                <AgentMark agent={pin.agentId} size={11} hostId={hostId} />
+                {pin.model ?? t('timeline.pinned')}
               </span>
             )}
           </span>

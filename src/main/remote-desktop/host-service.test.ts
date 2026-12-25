@@ -919,7 +919,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     }
 
     const realBridge = new LocalRemoteDesktopPluginBridge({
-      platform: 'darwin',
+      platform: process.platform,
       socketDir,
       spawnProcess,
     })
@@ -1039,7 +1039,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
   it('resolves LocalRemoteDesktopPluginBridge.stop() immediately when the child process already exited', async () => {
     const socketDir = await makeTempDir()
     const bridge = new LocalRemoteDesktopPluginBridge({
-      platform: 'darwin',
+      platform: process.platform,
       socketDir,
       quitWaitMs: 5_000,
       spawnProcess: () => {

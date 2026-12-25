@@ -1168,26 +1168,6 @@ export const PromptBox = memo(function PromptBox({
     (popoverKind === 'slash' && rows.length === 0 && noteShown !== null) ||
     (popoverKind === 'hash' && rows.length === 0)
   const [popoverSide, setPopoverSide] = useState<PopoverSide>('top')
-  // Bumped when the editor's inner scroller moves while open so Floating UI re-reads the line.
-  const [scrollTick, setScrollTick] = useState(0)
-  useEffect(() => {
-    if (!open) return
-    const scroller = editor.current?.scrollElement()
-    if (!scroller) return
-    let frame = 0
-    const onScroll = () => {
-      if (frame) return
-      frame = requestAnimationFrame(() => {
-        frame = 0
-        setScrollTick((n) => n + 1)
-      })
-    }
-    scroller.addEventListener('scroll', onScroll, { passive: true })
-    return () => {
-      scroller.removeEventListener('scroll', onScroll)
-      cancelAnimationFrame(frame)
-    }
-  }, [open, editor])
   const measurePlacement = useCallback(() => {
     const boxRect = group.current?.getBoundingClientRect() ?? new DOMRect()
     const triggerRect = editor.current?.rectOf(triggerStart) ?? null
@@ -1200,23 +1180,54 @@ export const PromptBox = memo(function PromptBox({
       compact: popoverCompact,
     })
   }, [editor, popoverCompact, popoverKind, triggerStart])
+  // Coalesce layout changes outside Floating UI's synchronous anchor measurement.
+  const [scrollTick, setScrollTick] = useState(0)
   useLayoutEffect(() => {
     if (!open) return
-    const sync = () => {
-      const next = measurePlacement()
-      setPopoverSide((current) => (current === next.side ? current : next.side))
+    const scroller = editor.current?.scrollElement()
+    let frame = 0
+    let last: ReturnType<typeof measurePlacement> | undefined
+    const schedule = () => {
+      if (frame) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        const next = measurePlacement()
+        if (
+          last &&
+          last.side === next.side &&
+          last.anchor.x === next.anchor.x &&
+          last.anchor.y === next.anchor.y &&
+          last.anchor.width === next.anchor.width &&
+          last.anchor.height === next.anchor.height
+        )
+          return
+        last = next
+        setPopoverSide(next.side)
+        setScrollTick((n) => n + 1)
+      })
     }
-    sync()
-  }, [open, measurePlacement, scrollTick])
+    schedule()
+    scroller?.addEventListener('scroll', schedule, { passive: true })
+    window.addEventListener('resize', schedule)
+    const observer = new ResizeObserver(schedule)
+    if (group.current) observer.observe(group.current)
+    if (scroller) observer.observe(scroller)
+    return () => {
+      scroller?.removeEventListener('scroll', schedule)
+      window.removeEventListener('resize', schedule)
+      observer.disconnect()
+      cancelAnimationFrame(frame)
+    }
+  }, [open, editor, measurePlacement])
   const popoverAnchor = useMemo(() => {
     // Reading `scrollTick` makes a new virtual anchor on inner editor scrolls so Base UI updates.
     const tick = scrollTick
     return {
       getBoundingClientRect: () => {
         void tick
-        const next = measurePlacement()
-        setPopoverSide((current) => (current === next.side ? current : next.side))
-        return new DOMRect(next.anchor.x, next.anchor.y, next.anchor.width, next.anchor.height)
+        // A positioner can read this repeatedly during a single commit. Never write React state here.
+        const { anchor } = measurePlacement()
+        return new DOMRect(anchor.x, anchor.y, anchor.width, anchor.height)
       },
       get contextElement() {
         return group.current ?? undefined

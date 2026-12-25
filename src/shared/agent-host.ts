@@ -3587,6 +3587,8 @@ export interface HostContract
       // The first step's agent and its option values, as the session runs them.
       agentId?: AgentId
       options?: Record<string, string | boolean>
+      pins?: Record<string, StepPick>
+      placement?: import('./workflow').WorkflowPlacement
       // Explicit task-level permission override for `start`, or `'inherit'` for the source session.
       permissionMode?: WorkflowPermissionMode | 'inherit'
       // Optional per-task step model policy for `start`: Auto or locked Agent/model/effort.
@@ -3680,6 +3682,10 @@ export interface HostContract
   'tasks.runLocal': { params: { taskId: string; stepId: string }; result: TaskView }
   // 退回达到上限后单次追加 +1 轮上限并继续推进。
   'tasks.extendSendBackLimit': { params: { taskId: string; stepId: string }; result: TaskView }
+  'tasks.setSendBackLimit': {
+    params: { taskId: string; stepId: string; outcome: string; limit: number }
+    result: TaskView
+  }
   // 命中全局时长或轮数熔断后，由人工追加轮数/时长（或解除上限）并恢复推进。
   'tasks.extendCircuitBreaker': {
     params: {
@@ -3720,7 +3726,7 @@ export interface HostContract
   'tasks.note': { params: { taskId: string; text: string }; result: TaskView }
   // Who does a step for this task only; null goes back to what the workflow's page says.
   'tasks.pin': {
-    params: { taskId: string; stepId: string; pick: StepPick | null }
+    params: { taskId: string; stepId: string; pick: StepPick | null; afterRoundId?: string }
     result: TaskView
   }
   'tasks.update': {
@@ -4497,7 +4503,14 @@ export interface HostContract
   }
   // `asText` reads a media file as any other file, as an SVG's source.
   'files.read': {
-    params: { projectPath: string; path: string; asText?: boolean; sessionId?: string }
+    params: {
+      projectPath: string
+      path: string
+      asText?: boolean
+      sessionId?: string
+      // The file to save as it is, whatever its kind; for a paired device only.
+      download?: boolean
+    }
     result: FileContent
     deviceResult: DeviceFileContent
   }
@@ -4597,7 +4610,14 @@ export interface HostContract
   // only a file in the project is let through, as for `files.read`. Optional `grantSessionId`
   // authorizes reading from a directory granted to that session's Bot without weakening containment.
   'media.authorize': {
-    params: { projectPath: string; path: string; sessionId?: string; grantSessionId?: string }
+    params: {
+      projectPath: string
+      path: string
+      sessionId?: string
+      grantSessionId?: string
+      // Lets any file of the project through, to save rather than to show.
+      download?: boolean
+    }
     result: MediaAuthorization
   }
   // `dayStarts`: the periods to sum, local days or a day's hours, as n + 1 ascending boundaries.
@@ -5768,6 +5788,7 @@ export const HOST_METHODS = [
   'tasks.reopenRound',
   'tasks.runLocal',
   'tasks.extendSendBackLimit',
+  'tasks.setSendBackLimit',
   'tasks.extendCircuitBreaker',
   'tasks.ignorePlanLimits',
   'tasks.setAutoPool',

@@ -134,7 +134,9 @@ export function ReplyMarks({
       const hover: Range[] = []
       const next: Badge[] = []
       comments.forEach((comment, index) => {
-        const message = find(comment.entryId)
+        if (comment.file) return
+        const message = messageOf(column, comment.entryId)
+        if (message && !held.has(message)) held.set(message, holdWhole(message))
         const range = message && findPassage(message, comment)
         if (!range) return
         all.push(range)

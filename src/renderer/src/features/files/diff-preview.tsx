@@ -18,20 +18,23 @@ import {
   ArrowDown01Icon,
   ArrowUp01Icon,
   AtIcon,
+  Comment01Icon,
   File01Icon,
   Layout2ColumnIcon,
   Layout2RowIcon,
   MoreHorizontalIcon,
   SparklesIcon,
 } from '@hugeicons/core-free-icons'
+import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
-import { DIFF_ASK_DISABLED_KEY, type DiffAskTarget } from '@shared/diff-ask'
+import { DIFF_ASK_DISABLED_KEY, shortCommitRef, type DiffAskTarget } from '@shared/diff-ask'
 import {
   diffChangeIdentityKeys,
   extractDiffChangeRefs,
   type DiffChangeRef,
 } from '@shared/diff-change'
-import type { ChangedFile, PullRequest } from '@shared/git'
+import { isMarkdownPath } from '@shared/files'
+import type { ChangedFile, FileDiff, PullRequest } from '@shared/git'
 import type { PullRequestDiscussionThread } from '@shared/git-discussions'
 import { prepareDiffTabView } from '@shared/inline-diff-model'
 import { mediaKindOfName } from '@shared/media'
@@ -57,6 +60,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { handOffDiscussionText } from '@renderer/features/git/hand-off'
+import { repoFileInProject } from '@renderer/features/git/open-change-diff'
 import { PrDiscussionThread } from '@renderer/features/git/pane/pr-discussion-thread'
 import {
   discussionsForFile,
@@ -103,8 +107,12 @@ import type { EncodingTarget } from '@renderer/stores/text-encodings'
 import { panelSession, useViewStore, type DocTab } from '@renderer/stores/view'
 import { EncodingPassedOver, EncodingSubmenu } from './encoding-menu'
 import { FileTypeIcon } from './file-type-icon'
+import { FileCommentCard } from './file-comment-pop'
 import { PathCopy } from './file-header'
-import { useNoteSendAvailability } from './file-note-send'
+import { hostFilePath } from './file-location'
+import { stageFileComment, useNoteSendAvailability } from './file-note-send'
+import { RenderedMarkdown } from './file-preview'
+import { lineRef } from './file-quote'
 import { DiffAskBar } from './diff-ask-bar'
 import { diffChanges, rowsOfChange } from './diff-changes'
 import {
@@ -151,6 +159,7 @@ import {
   type SplitDiffHandle,
   type SplitDiffNoteSpec,
 } from './split-diff'
+import { nameOf } from './paths'
 import { UnifiedDiffActions } from './unified-diff-actions'
 import { useDiffImages } from './use-diff-images'
 import { mentionLines } from './mention-lines'
@@ -160,6 +169,7 @@ const NO_LEFT_OUT: readonly string[] = []
 const EMPTY_EXCLUDED_SET: ReadonlySet<number> = new Set()
 const FROM_PANEL = { fromPanel: true }
 const NO_EXPANDED_FOLDS: ReadonlySet<string> = new Set()
+type DiffViewMode = 'preview' | 'diff'
 // Two columns of code need this much room; a narrower view has one, whatever was chosen.
 const SPLIT_MIN_WIDTH = 720
 const REVERT_UNDO_MS = 6_000
@@ -253,7 +263,24 @@ export function DiffPreview({
   }, [projectPath, path, oldPath, ref, baseRef, prUrl, projectFile, repoPath, toWorkingTree])
   const { result, error } = view
   const tabView = useMemo(() => prepareDiffTabView(result, error), [result, error])
-  const parsed = useParsedDiffTab(result?.path ?? path, oldPath, tabView)
+  // A pull request's comments need the lines around a change; any other diff folds them.
+  const changesOnly = !prUrl
+  const parsed = useParsedDiffTab(result?.path ?? path, oldPath, tabView, result, changesOnly)
+  const markdown = markdownSnapshot(tab, result)
+  const [mode, setMode] = useState<DiffViewMode>('diff')
+  const viewToggle = markdown && (
+    <SegmentedControl<DiffViewMode>
+      aria-label={t('preview.view')}
+      variant="tray"
+      size="md"
+      value={mode}
+      onChange={setMode}
+      options={[
+        { value: 'preview', label: t('preview.preview') },
+        { value: 'diff', label: t('diff.viewChanges') },
+      ]}
+    />
+  )
   const blank = useMemo(
     () =>
       tabView.kind === 'full' &&
@@ -573,7 +600,29 @@ export function DiffPreview({
       data-diff-find-target={parsed && !notice ? findTarget : undefined}
       className="kp-doc relative"
     >
-      {parsed && !notice ? (
+      {markdown && mode === 'preview' ? (
+        <>
+          <Bar
+            projectPath={projectPath}
+            diff={tab}
+            viewRef={root}
+            files={files}
+            onStep={step}
+            encoding={encoding}
+            layout={viewToggle}
+            counts={markdown.before && <span className="kp-doc__ref">{t('diff.beforeSide')}</span>}
+          />
+          <div className="kp-doc__body" data-markdown-diff-preview="">
+            <MarkdownSnapshot
+              key={`${markdown.path}\0${markdown.before}`}
+              projectPath={projectPath}
+              panel={panel}
+              diff={tab}
+              snapshot={markdown}
+            />
+          </div>
+        </>
+      ) : parsed && !notice ? (
         <Changes
           key={`${result?.path ?? path}\0${baseRef ?? ''}\0${ref ?? ''}\0${toWorkingTree ? 'wt' : ''}`}
           projectPath={projectPath}
@@ -597,6 +646,7 @@ export function DiffPreview({
           revertBanner={revertBanner}
           hasRevertToast={revertToast !== null}
           revertToast={revertToastEl}
+          viewToggle={viewToggle}
         />
       ) : (
         <>
@@ -608,10 +658,7 @@ export function DiffPreview({
             onStep={step}
             encoding={encoding}
             layout={
-              images !== null &&
-              images !== 'loading' &&
-              images.before &&
-              images.after && (
+              images !== null && images !== 'loading' && images.before && images.after ? (
                 <SegmentedControl<ImageLayout>
                   aria-label={t('diff.imageLayout')}
                   variant="tray"
@@ -623,6 +670,8 @@ export function DiffPreview({
                     { value: 'over', label: t('diff.imageOver') },
                   ]}
                 />
+              ) : (
+                viewToggle
               )
             }
           />
@@ -653,6 +702,85 @@ export function DiffPreview({
       )}
     </div>
   )
+}
+
+interface MarkdownSide {
+  /** The side's path in its repository. */
+  path: string
+  /** The old side, which is all a deleted file has. */
+  before: boolean
+  text: string
+}
+
+/** The Markdown a diff's new side holds, or its old one when the file is gone. */
+function markdownSnapshot(diff: DiffTarget, result: FileDiff | null): MarkdownSide | null {
+  if (!result || result.binary || result.tooLarge) return null
+  const before = result.newText === null
+  const path = before ? (diff.oldPath ?? diff.path) : diff.path
+  const text = result.newText ?? result.oldText
+  return text !== null && isMarkdownPath(path) ? { path, before, text } : null
+}
+
+function pathInDiffProject(diff: DiffTarget, projectPath: string, path: string): string {
+  return diff.repoPath
+    ? (repoFileInProject(diff.repoPath, projectPath, path) ?? hostFilePath(diff.repoPath, path))
+    : path
+}
+
+/** A review reads the text of the selected revision, independently of the file editor's buffer. */
+function MarkdownSnapshot({
+  projectPath,
+  panel,
+  diff,
+  snapshot: { path, before, text },
+}: {
+  projectPath: string
+  panel?: string
+  diff: DiffTarget
+  snapshot: MarkdownSide
+}) {
+  const { t } = useTranslation('files')
+  const sessionId = panel ? panelSession(panel) : null
+  const availability = useNoteSendAvailability(sessionId)
+  const working = (diff.ref === null || !!diff.toWorkingTree) && !before
+  const previewRoot = diff.projectFile !== null ? projectPath : diff.repoPath
+  const previewPath = diff.projectFile ?? path
+  // Relative images are reads of the working tree; historical text cannot borrow those bytes.
+  const preview = useMemo(
+    () => (working && previewRoot ? { projectPath: previewRoot, path: previewPath } : null),
+    [previewPath, previewRoot, working],
+  )
+  const label = (before ? null : diff.projectFile) ?? pathInDiffProject(diff, projectPath, path)
+  return (
+    <RenderedMarkdown
+      viewKey={`${projectPath}\0${panel ?? ''}\0diff:${diffId(diff)}\0${before}`}
+      text={text}
+      preview={preview}
+      path={label}
+      sessionId={sessionId}
+      agent={null}
+      canComment={availability.canSend}
+      onComment={async (passage, note) => {
+        if (!sessionId) throw new Error(t('note.disabled.noSession'))
+        if (!availability.canSend) throw new Error(t('note.disabled.unavailable'))
+        stageFileComment(sessionId, {
+          projectPath: working && diff.projectFile !== null ? projectPath : null,
+          path: label,
+          passage,
+          note,
+          context: diffContext(t, diff, before),
+        })
+      }}
+    />
+  )
+}
+
+/** Which side and version of a file a comment on its diff is about. */
+function diffContext(t: TFunction<'files'>, diff: DiffTarget, before: boolean): string {
+  const side = t(before ? 'diff.beforeSide' : 'diff.afterSide')
+  return diff.ref && (before || !diff.toWorkingTree)
+    ? t('diff.commentCommit', { side, ref: shortCommitRef(diff.ref) })
+    : t('diff.commentWorkingTree', { side })
 }
 
 const splitPath = (path: string): [folder: string, name: string] => {
@@ -927,6 +1055,7 @@ function Changes({
   revertBanner,
   hasRevertToast,
   revertToast,
+  viewToggle,
 }: {
   projectPath: string
   panel?: string
@@ -955,8 +1084,11 @@ function Changes({
   revertBanner: ReactNode
   hasRevertToast: boolean
   revertToast: ReactNode
+  /** Between the file's changes and how it reads, for a Markdown file. */
+  viewToggle?: ReactNode
 }) {
-  const { t } = useTranslation(['files', 'composer'])
+  const { t } = useTranslation(['files', 'composer', 'artifacts'])
+  const { t: tFiles } = useTranslation('files')
   const { t: tGit } = useTranslation('git')
   const bodyRef = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
@@ -978,6 +1110,8 @@ function Changes({
   const [splitTextSelection, setSplitTextSelection] = useState<SplitTextSelection | null>(null)
   const [domSelection, setDomSelection] = useState<DiffDomSelection | null>(null)
   const [askOpen, setAskOpen] = useState(false)
+  // The lines a comment is being written on, held while the selection moves on.
+  const [commentOn, setCommentOn] = useState<DiffAskTarget | null>(null)
   const [askFocusTick, setAskFocusTick] = useState(0)
   const [pinnedChange, setPinnedChange] = useState<number | null>(null)
   const [findQuery, setFindQuery] = useState('')
@@ -1732,6 +1866,18 @@ function Changes({
     t,
   ])
 
+  const commentPath = (target: DiffAskTarget): string => {
+    const before = target.side === 'deletions'
+    return !before && diff.projectFile
+      ? diff.projectFile
+      : pathInDiffProject(diff, projectPath, before ? (diff.oldPath ?? diff.path) : diff.path)
+  }
+  const commentLabel = (target: DiffAskTarget, shown = (path: string) => path): string => {
+    const side = t(target.side === 'deletions' ? 'files:diff.beforeSide' : 'files:diff.afterSide')
+    const path = shown(commentPath(target))
+    return `${target.lines ? lineRef(path, [...target.lines]) : path} · ${side}`
+  }
+
   const hasAnySelection =
     selected !== null ||
     (isSplit ? !isSplitSelectionCollapsed(splitTextSelection) : domSelection !== null)
@@ -1744,7 +1890,14 @@ function Changes({
         viewRef={viewRef}
         files={files}
         encoding={encoding}
-        layout={wide && !oneSided && <DiffStyleToggle />}
+        layout={
+          (viewToggle || (wide && !oneSided)) && (
+            <>
+              {viewToggle}
+              {wide && !oneSided && <DiffStyleToggle />}
+            </>
+          )
+        }
         hideRef={commitHeader !== null}
         changes={changes.list.length}
         current={stepper.current}
@@ -1883,7 +2036,7 @@ function Changes({
             }}
             viewportRef={scroller}
           />
-          {!askOpen && !hasRevertToast && selectionTarget?.lines && (
+          {!askOpen && !commentOn && !hasRevertToast && selectionTarget?.lines && (
             <div
               role="toolbar"
               aria-label={t('files:floatingChat.selectionToolbarLabel')}
@@ -1906,6 +2059,18 @@ function Changes({
               <button
                 type="button"
                 className="kp-lines__btn"
+                disabled={askDisabledReason !== null}
+                title={askDisabledReason ?? t('artifacts:doc.comment')}
+                data-diff-selection-comment=""
+                onClick={() => setCommentOn(selectionTarget)}
+              >
+                <PaneIcon icon={Comment01Icon} size={13} />
+                <span>{t('artifacts:doc.comment')}</span>
+              </button>
+              <span className="kp-lines__sep" aria-hidden />
+              <button
+                type="button"
+                className="kp-lines__btn"
                 data-diff-selection-mention=""
                 onClick={mention}
               >
@@ -1919,6 +2084,30 @@ function Changes({
                       })}
                 </span>
               </button>
+            </div>
+          )}
+          {commentOn?.lines && (
+            <div className="kp-diff-comment" data-diff-comment="">
+              <FileCommentCard
+                label={commentLabel(commentOn, nameOf)}
+                title={commentLabel(commentOn)}
+                text={commentOn.text}
+                onCancel={() => setCommentOn(null)}
+                onSubmit={(note) => {
+                  if (!sessionId) throw new Error(t('files:note.disabled.noSession'))
+                  if (askDisabledReason !== null) throw new Error(askDisabledReason)
+                  const before = commentOn.side === 'deletions'
+                  stageFileComment(sessionId, {
+                    path: commentPath(commentOn),
+                    passage: { lines: [...commentOn.lines!], text: commentOn.text },
+                    note,
+                    context: diffContext(tFiles, diff, before),
+                    label: commentLabel(commentOn),
+                  })
+                  setCommentOn(null)
+                  clearSelection()
+                }}
+              />
             </div>
           )}
           {revertToast}

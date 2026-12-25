@@ -346,6 +346,47 @@ describe('原子下载、SHA-256 校验、权限设置与版本回滚', () => {
     }
   })
 
+  it('streams many large chunks in order without accumulating write error listeners', async () => {
+    const chunks = Array.from({ length: 16 }, (_, i) => Buffer.alloc(128 * 1024, i))
+    const bytes = Buffer.concat(chunks)
+    const progress: number[] = []
+    const warnings: Error[] = []
+    const capture = (warning: Error): void => {
+      if (
+        warning.name === 'MaxListenersExceededWarning' &&
+        warning.message.includes('WriteStream')
+      ) {
+        warnings.push(warning)
+      }
+    }
+    process.on('warning', capture)
+    try {
+      const installed = await installNativePluginBinary(makeEntry(bytes), {
+        baseDir: await makeTempDir(),
+        route: { downloadSource: 'github', cloudEnabled: true },
+        appVersion: '0.1.51',
+        platform: 'darwin',
+        fetcher: async () => ({
+          ...makeBinaryResponse(bytes),
+          body: new ReadableStream<Uint8Array>({
+            start(controller) {
+              for (const chunk of chunks) controller.enqueue(chunk)
+              controller.close()
+            },
+          }),
+        }),
+        onProgress: (p) => {
+          if (p.stage === 'downloading') progress.push(p.receivedBytes)
+        },
+      })
+      expect((await readFile(installed.binaryPath)).equals(bytes)).toBe(true)
+      expect(progress).toEqual([0, ...chunks.map((chunk, i) => chunk.length * (i + 1))])
+      expect(warnings).toEqual([])
+    } finally {
+      process.off('warning', capture)
+    }
+  })
+
   it('下载内容 SHA-256 被篡改时严格拒绝落盘且无临时残留', async () => {
     const baseDir = await makeTempDir()
     const goodBytes = Buffer.from('trusted-binary-content', 'utf8')

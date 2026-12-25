@@ -17,8 +17,10 @@ import {
   DEVICE_ID,
   isDesktopPairingDevice,
   isDiscoveryApprovalDevice,
+  isDeviceProjectAccess,
   isWebAdminDevice,
   normalizeDeviceName,
+  type DeviceProjectAccess,
   type PairedDevice,
 } from '@shared/remote/device'
 import {
@@ -256,7 +258,13 @@ export interface AdminRemote {
   /** Opens a code, voiding any other, whose progress `listener` hears; null while it is off. */
   pair(listener: (pairing: PairingState) => void): number | null
   closePairing(codeId: number): void
-  answerPairing(codeId: number, add: boolean, name: string, attempt?: string): void
+  answerPairing(
+    codeId: number,
+    add: boolean,
+    name: string,
+    attempt?: string,
+    projectAccess?: DeviceProjectAccess,
+  ): void
   /** The request of a device of the account that waits now, if any. */
   pendingDiscovery(): DiscoveryRequestEvent | null
   /** An answer to it from the paired device named `by`: true when it was the first and counted. */
@@ -989,13 +997,17 @@ export class HostAdmin {
         if (!this.canPairDevice(deviceId)) {
           throw new AdminError('forbidden', t('hostAdmin.pairHostOnly'))
         }
-        const { codeId, add, name, attempt } = fields(params)
+        const { codeId, add, name, attempt, projectAccess } = fields(params)
         if (typeof add !== 'boolean') throw invalid('"add" must be a boolean')
         if (attempt !== undefined && !isPairingAttempt(attempt)) {
           throw invalid('"attempt" must be a valid pairing attempt id')
         }
+        if (projectAccess !== undefined && !isDeviceProjectAccess(projectAccess))
+          throw invalid('Invalid device access')
         const owned = this.ownCode(deviceId, codeId)
-        if (owned !== null) remote.answerPairing(owned, add, add ? deviceName(name) : '', attempt)
+        if (owned !== null) {
+          remote.answerPairing(owned, add, add ? deviceName(name) : '', attempt, projectAccess)
+        }
         return null
       }
       case 'remote.pendingDiscovery':

@@ -192,7 +192,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       connection,
     }
     const sessions = new SessionManager({
-      platform: 'darwin',
+      platform: process.platform,
       agents: {
         has: () => true,
         isDisabled: () => false,
@@ -2417,7 +2417,7 @@ describe('Bot report silent stall and idle release guards (#4714, #4723, #4604)'
     }
 
     const sessions = new SessionManager({
-      platform: 'darwin',
+      platform: process.platform,
       agents: {
         has: () => true,
         isDisabled: () => false,

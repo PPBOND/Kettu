@@ -29,7 +29,13 @@ import type { ControlChannel, PortChannel } from '@shared/port-channel'
 import { DirectWindowEvents } from './window-events'
 import { isPortError, PortRequestError } from '@shared/port-rpc'
 import type { LaneTarget } from '@shared/remote/data-lane'
-import { DEVICE_ID, deviceId, type PairedDevice, type PortDevice } from '@shared/remote/device'
+import {
+  DEVICE_ID,
+  isDeviceProjectAccess,
+  deviceId,
+  type PairedDevice,
+  type PortDevice,
+} from '@shared/remote/device'
 import type { InboxOffer } from '@shared/remote/inbox'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import { isHostAdminEvent, type HostAdminMethod } from '@shared/remote/host-admin'
@@ -2599,6 +2605,24 @@ export function startRemoteHost(
         })
         withRunning(() => (message.retry ? client?.retryOffline() : client?.resume()))
         break
+      case 'remote-host:device-project-access': {
+        const { requestId, id, access } = message
+        if (!Number.isSafeInteger(requestId)) break
+        const done = (changed: boolean): void =>
+          send({ type: 'remote-host:device-project-access-saved', requestId, changed })
+        if (typeof id !== 'string' || !isDeviceProjectAccess(access)) {
+          done(false)
+          break
+        }
+        if (
+          !withServing(
+            ({ server }) => server.setDeviceProjectAccess(id, access).then(done, () => done(false)),
+            () => done(false),
+          )
+        )
+          done(false)
+        break
+      }
       case 'remote-host:rename-device': {
         const { requestId, id, name } = message
         const reply = (renamed: boolean): void => {
@@ -2639,9 +2663,12 @@ export function startRemoteHost(
       case 'remote-host:pair-answer':
         withServing(({ server: s }) =>
           s.options.pairing.answer(message.codeId, {
-            add: message.add === true,
+            add:
+              message.add === true &&
+              (message.projectAccess === undefined || isDeviceProjectAccess(message.projectAccess)),
             name: typeof message.name === 'string' ? message.name : '',
             attempt: typeof message.attempt === 'string' ? message.attempt : '',
+            projectAccess: message.projectAccess,
           }),
         )
         break

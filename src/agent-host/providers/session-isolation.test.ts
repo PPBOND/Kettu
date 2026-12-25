@@ -386,7 +386,7 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
         },
         readAll: () => ({ ...persisted }),
       },
-      platform: 'darwin',
+      platform: process.platform,
       home: dir,
       port: {
         listProviders: async () => [provider],
@@ -480,7 +480,7 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
     }
 
     const sessions = new SessionManager({
-      platform: 'darwin',
+      platform: process.platform,
       agents: {
         has: () => true,
         name: () =>

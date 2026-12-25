@@ -141,7 +141,7 @@ export async function startWindow(client: 'desktop' | 'web') {
   }
 
   renderHook(() => {
-    useAppCommands()
+    useAppCommands(() => {})
     useKeyboardShortcuts()
   })
   void bootstrap()

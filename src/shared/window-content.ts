@@ -34,6 +34,7 @@ const SIDE_KINDS = [
   'artifacts',
   'file',
   'diff',
+  'turnReview',
   'artifact',
   'plugin',
   'board',

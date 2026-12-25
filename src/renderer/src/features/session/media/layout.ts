@@ -58,4 +58,5 @@ export const REASONS = {
   video: 'media.unsupportedPlayShort',
   audio: 'media.unsupportedPlayShort',
   document: 'media.unsupportedShort',
+  download: 'media.unsupportedShort',
 } as const satisfies Record<CardReason, string>

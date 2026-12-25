@@ -31,14 +31,20 @@ import {
 import { flushSync } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { useDefaultLayout } from 'react-resizable-panels'
+import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import {
   DEFAULT_SEND_BACK_LIMIT,
+  DEFAULT_WORKFLOW_PLACEMENT,
   MAX_TASK_STEPS,
   MAX_WORKFLOW_PARALLEL,
+  isLocalHostAlias,
+  workflowStartIds,
   type StepMode,
+  type StepPick,
   type WireWorkflowEntry,
 } from '@shared/workflow'
 import {
+  addParallelSibling,
   addParallelSplit,
   addWorkflowStep,
   connectWorkflowSteps,
@@ -114,6 +120,7 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { UnsavedDot } from '@renderer/components/unsaved-prompt'
 import { copyOrTell } from '@renderer/lib/clipboard'
+import { StepOverrideBar } from '@renderer/features/session/new-session/step-override-bar'
 import { chooseWorkflowSelection } from '@renderer/features/session/new-session/workflow-choice'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useNarrowWindow } from '@renderer/features/shell/narrow'
@@ -133,7 +140,7 @@ import { cn } from '@renderer/lib/utils'
 import { agentsOn, usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import { useBackLayer } from '@renderer/stores/back-layers'
 import { useHostDefaultAgent } from '@renderer/stores/host-scope'
-import { useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
+import { useLocalHostLabel } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { newWorkflowDraftKey, readFormDraft, useFormDraft } from '@renderer/stores/form-drafts'
 import { runWithoutUnsavedGuard, useUnsavedGuard } from '@renderer/stores/unsaved-guard'
@@ -141,6 +148,8 @@ import { goBack, openNewSession, openWorkflowEditor } from '@renderer/stores/vie
 import { useWorkflowsStore } from '@renderer/stores/workflows'
 import { EditorDagCanvas } from './editor-dag-canvas'
 import { StepInspector, type InspectorTab, type StepInspectorHandle } from './step-inspector'
+import { WorkflowPermissionField } from './workflow-permission'
+import { WorkflowPlacementFields, WorkflowTargetFields } from './workflow-placement'
 import { YamlPane, type YamlPaneFocusRequest } from './yaml-pane'
 
 const INSPECT_CACHE_MAX = 8
@@ -174,6 +183,25 @@ interface HistoryStack {
   future: string[]
 }
 
+/** What the library keeps beside a workflow's file: who does its steps and how freely it runs. */
+interface ExecutionChoices {
+  pins: Record<string, StepPick>
+  permission: WorkflowPermissionMode | null
+}
+
+const NO_CHOICES: ExecutionChoices = { pins: {}, permission: null }
+
+/** Whether the host kept the pick as it was sent; one too old for picks keeps none. */
+function samePin(kept: StepPick | undefined, pick: StepPick): boolean {
+  return (
+    kept?.agentId === pick.agentId &&
+    kept.model === pick.model &&
+    kept.effort === pick.effort &&
+    (kept.fast ?? null) === (pick.fast ?? null) &&
+    (kept.serviceTier ?? null) === (pick.serviceTier ?? null)
+  )
+}
+
 /** What a workflow not saved yet keeps while another page shows. */
 interface NewWorkflowDraft {
   yaml: string
@@ -182,6 +210,7 @@ interface NewWorkflowDraft {
   /** The name in its field, null while it is not being edited. */
   title: string | null
   aiPrompt: string
+  choices: ExecutionChoices
 }
 
 export default function WorkflowEditorPage({
@@ -193,7 +222,6 @@ export default function WorkflowEditorPage({
 }) {
   const { t, i18n } = useTranslation(['tasks', 'common', 'session'])
   const narrow = useNarrowWindow()
-  const otherHosts = useOtherHosts()
   const localHostLabel = useLocalHostLabel(t('pin.thisComputer'))
   const projects = useProjectsStore((s) => s.projects)
   const { defaultAgent } = useHostDefaultAgent(hostId)
@@ -222,6 +250,18 @@ export default function WorkflowEditorPage({
     kept ? kept.selectedStepId : workflowId === null ? 'plan' : '',
   )
   const [history, setHistory] = useState<HistoryStack>(kept?.history ?? { past: [], future: [] })
+  const [choices, setChoicesState] = useState<ExecutionChoices>(kept?.choices ?? NO_CHOICES)
+  const [savedChoices, setSavedChoicesState] = useState<ExecutionChoices>(NO_CHOICES)
+  const choicesRef = useRef(choices)
+  const savedChoicesRef = useRef(savedChoices)
+  const setChoices = useCallback((next: ExecutionChoices) => {
+    choicesRef.current = next
+    setChoicesState(next)
+  }, [])
+  const setSavedChoices = useCallback((next: ExecutionChoices) => {
+    savedChoicesRef.current = next
+    setSavedChoicesState(next)
+  }, [])
 
   const loadKey = workflowId ? `${hostId ?? ''}:${workflowId}` : null
   const [readRecord, setReadRecord] = useState<WorkflowEditorReadRecord | null>(null)
@@ -240,6 +280,7 @@ export default function WorkflowEditorPage({
   const activeSaveRef = useRef<{
     promise: Promise<WireWorkflowEntry | null>
     snapshot: WorkflowEditorSaveSnapshot
+    choices: ExecutionChoices
     navigateOnIdChange: boolean
   } | null>(null)
   const mountedRef = useRef(true)
@@ -287,6 +328,7 @@ export default function WorkflowEditorPage({
     history,
     title: editingTitle ? titleDraft : null,
     aiPrompt,
+    choices,
   })
   const [yamlFocusReq, setYamlFocusReq] = useState<YamlPaneFocusRequest | null>(null)
 
@@ -317,6 +359,7 @@ export default function WorkflowEditorPage({
     [editorReady, yamlText],
   )
   const activeView = editorReady ? (inspection.view ?? fallbackView) : null
+  const placement = activeView?.placement ?? DEFAULT_WORKFLOW_PLACEMENT
   const steps = useMemo(() => activeView?.steps ?? [], [activeView])
   const deferredDagWorkflow = useDeferredValue(activeView?.workflow ?? null)
   const deferredDagSteps = useDeferredValue(steps)
@@ -352,12 +395,15 @@ export default function WorkflowEditorPage({
           return
         }
         commitDraft(hydrateWorkflowEditorDraft(draftRef.current, outcome))
+        const read = { pins: res.entry.pins, permission: res.entry.permission ?? null }
+        setChoices(read)
+        setSavedChoices(read)
         const emptyHistory: HistoryStack = { past: [], future: [] }
         historyRef.current = emptyHistory
         setHistory(emptyHistory)
         const parsed = inspectWorkflowYamlCached(outcome.text)
         setFallbackView(parsed.view)
-        setSelectedStepId(parsed.view?.steps[0]?.id ?? '')
+        setSelectedStepId(parsed.view ? (workflowStartIds(parsed.view)[0] ?? '') : '')
         loadStateRef.current = { kind: 'ready' }
         setReadRecord({ key: loadKey, status: 'ready' })
       })
@@ -369,7 +415,7 @@ export default function WorkflowEditorPage({
     return () => {
       active = false
     }
-  }, [commitDraft, workflowId, hostId, loadKey, readAttempt])
+  }, [commitDraft, setChoices, setSavedChoices, workflowId, hostId, loadKey, readAttempt])
 
   useLayoutEffect(() => {
     if (!editingTitle) return
@@ -474,9 +520,16 @@ export default function WorkflowEditorPage({
     syncParsedSelection(next)
   }, [commitDraft, syncParsedSelection])
 
-  const dirty = useMemo(() => isWorkflowEditorDraftDirty(draft, loadState), [draft, loadState])
+  const choicesDirty = editorReady && choices !== savedChoices
+  const dirty = useMemo(
+    () => choicesDirty || isWorkflowEditorDraftDirty(draft, loadState),
+    [choicesDirty, draft, loadState],
+  )
   const isLiveDirty = useCallback(
-    () => isWorkflowEditorDraftDirty(draftRef.current, loadStateRef.current),
+    () =>
+      isWorkflowEditorDraftDirty(draftRef.current, loadStateRef.current) ||
+      (isWorkflowEditorReady(loadStateRef.current) &&
+        choicesRef.current !== savedChoicesRef.current),
     [],
   )
   const validationError = useMemo(
@@ -538,6 +591,7 @@ export default function WorkflowEditorPage({
         }
         if (
           !inFlight.snapshot.asCopy &&
+          choicesRef.current === inFlight.choices &&
           draftRef.current.canonicalYaml === inFlight.snapshot.canonicalYaml
         ) {
           return inFlight.promise
@@ -546,6 +600,7 @@ export default function WorkflowEditorPage({
         if (!mountedRef.current || !isWorkflowEditorReady(loadStateRef.current)) return null
         if (
           !activeSaveRef.current &&
+          choicesRef.current === savedChoicesRef.current &&
           !needsWorkflowEditorSave(draftRef.current, loadStateRef.current)
         ) {
           return draftRef.current.entry
@@ -582,13 +637,23 @@ export default function WorkflowEditorPage({
       let finished = false
       const saveControl = {
         snapshot,
+        choices: choicesRef.current,
         navigateOnIdChange: options?.navigateOnIdChange ?? true,
       }
+      // A step taken out, or given to the user, leaves its pick behind.
+      const pins = Object.fromEntries(
+        (liveInspection.view?.steps ?? []).flatMap((step) => {
+          const pick = saveControl.choices.pins[step.id]
+          return step.by === 'agent' && pick ? [[step.id, pick]] : []
+        }),
+      )
       const runSave = async (): Promise<WireWorkflowEntry | null> => {
         try {
           const res = await hostAt(hostId, 'workflows.save', {
             ...(snapshot.targetId ? { workflowId: snapshot.targetId } : {}),
             text: prepared.text,
+            pins,
+            permission: saveControl.choices.permission,
             approve: true,
           })
           // Saved also when the user has left meanwhile; what they wrote after that stays.
@@ -620,7 +685,25 @@ export default function WorkflowEditorPage({
             toast(res.problems[0]!.message, undefined, { tone: 'warning' })
             return null
           }
-          toast(t('editor.savedToast', { name: res.entry.name }), undefined, {
+          const kept = { pins: res.entry.pins, permission: res.entry.permission ?? null }
+          const lost = Object.entries(pins).find(([id, pick]) => !samePin(kept.pins[id], pick))
+          if (lost || kept.permission !== saveControl.choices.permission) {
+            toast(
+              lost
+                ? t('editor.pinSaveFailed', { step: lost[0] })
+                : t('editor.permissionSaveFailed'),
+              undefined,
+              { tone: 'warning' },
+            )
+            return null
+          }
+          setSavedChoices(kept)
+          if (choicesRef.current !== saveControl.choices) {
+            toast(t('editor.pinsChangedWhileSaving'), undefined, { tone: 'info' })
+            return null
+          }
+          setChoices(kept)
+                    toast(t('editor.savedToast', { name: res.entry.name }), undefined, {
             tone: 'success',
             ...(prepared.notice ? { description: prepared.notice } : {}),
           })
@@ -656,6 +739,8 @@ export default function WorkflowEditorPage({
       draftKey,
       hostId,
       syncParsedSelection,
+      setChoices,
+      setSavedChoices,
       t,
       workflowId,
     ],
@@ -767,10 +852,16 @@ export default function WorkflowEditorPage({
       const current = draftRef.current.yaml
       const next = patchWorkflowStep(current, targetId, patch)
       if (next !== current) {
+        const pick = choicesRef.current.pins[targetId]
+        if (patch.id && patch.id !== targetId && pick) {
+          const pins = { ...choicesRef.current.pins, [patch.id]: pick }
+          delete pins[targetId]
+          setChoices({ ...choicesRef.current, pins })
+        }
         applyYaml(next, patch.id && patch.id !== targetId ? patch.id : targetId)
       }
     },
-    [selectedStep, applyYaml],
+    [selectedStep, applyYaml, setChoices],
   )
 
   const moveStep = useCallback(
@@ -827,6 +918,17 @@ export default function WorkflowEditorPage({
     if (next !== current && stepId) applyYaml(next, stepId)
   }, [selectedStep, steps, applyYaml])
 
+  const handleAddParallelSibling = () => {
+    if (!selectedStep) return
+    const added = addParallelSibling(draftRef.current.yaml, selectedStep.id, {
+      branch: `${t('editor.addStep')} ${steps.length + 1}`,
+      join: t('editor.joinStep'),
+      joinPrompt: t('editor.joinPrompt'),
+    })
+    if (added.stepId) applyYaml(added.yaml, added.stepId)
+    else toast(t('editor.noParallelSibling'), undefined, { tone: 'warning' })
+  }
+
   const startTitleEdit = (event: MouseEvent<HTMLButtonElement>) => {
     if (!editorReady || inspection.syntaxError) return
     setTitlePress({
@@ -842,7 +944,7 @@ export default function WorkflowEditorPage({
     commitPendingEdits()
     let action = resolveWorkflowEditorRunNow(draftRef.current, loadStateRef.current)
     if (action.kind === 'blocked') return
-    if (action.kind === 'save-and-run') {
+    if (action.kind === 'save-and-run' || choicesRef.current !== savedChoicesRef.current) {
       const saved = await saveAndApprove(false, { navigateOnIdChange: false })
       if (!saved || !mountedRef.current) return
       action = resolveWorkflowEditorRunNow(draftRef.current, loadStateRef.current)
@@ -969,7 +1071,10 @@ export default function WorkflowEditorPage({
   const workflowTitle = editorReady
     ? activeView?.name?.trim() || t('editor.newTitle')
     : (workflowId ?? t('editor.newTitle'))
-  const needsSave = useMemo(() => needsWorkflowEditorSave(draft, loadState), [draft, loadState])
+  const needsSave = useMemo(
+    () => choicesDirty || needsWorkflowEditorSave(draft, loadState),
+    [choicesDirty, draft, loadState],
+  )
 
   const handleGuardSave = useCallback(async (): Promise<boolean> => {
     const saved = await saveAndApprove(false, { navigateOnIdChange: false })
@@ -1001,6 +1106,7 @@ export default function WorkflowEditorPage({
     <EditorDagCanvas
       workflow={deferredDagWorkflow}
       steps={deferredDagSteps}
+      pins={choices.pins}
       selectedStepId={selectedStep?.id ?? ''}
       moveUpBlock={moveUpBlock ?? null}
       moveDownBlock={moveDownBlock ?? null}
@@ -1014,6 +1120,7 @@ export default function WorkflowEditorPage({
       onRemoveStep={removeStep}
       onAddStep={addStep}
       onAddParallelSplit={handleAddParallelSplit}
+      onAddParallelSibling={handleAddParallelSibling}
       onUndo={handleUndo}
       onRedo={handleRedo}
       onOpenWorkflowSettings={openWorkflowSettings}
@@ -1353,6 +1460,54 @@ export default function WorkflowEditorPage({
       globalSendBackLimit={sendBackLimit}
       parallelLimit={parallelLimit}
       hostVersion={hostVersion}
+      executionOptions={
+        <WorkflowPlacementFields
+          value={placement}
+          originHostId={hostId}
+          onChange={(next) => updateMeta({ placement: next })}
+        >
+          <WorkflowPermissionField
+            value={choices.permission ?? 'inherit'}
+            onChange={(mode) =>
+              setChoices({ ...choicesRef.current, permission: mode === 'inherit' ? null : mode })
+            }
+            workflowDefault
+          />
+        </WorkflowPlacementFields>
+      }
+      modelOptions={
+        selectedStep && (
+          <StepOverrideBar
+            key={`${selectedStep.id}:${placement.mode === 'single' ? placement.host : selectedStep.host}`}
+            step={{ ...selectedStep, hint: selectedStep.hint || null }}
+            stepTitle={selectedStep.name}
+            hostId={hostId}
+            placement={placement}
+            editTarget={false}
+            currentPin={choices.pins[selectedStep.id] ?? null}
+            onChange={(pick) => {
+              const pins = { ...choicesRef.current.pins }
+              if (pick) pins[selectedStep.id] = pick
+              else delete pins[selectedStep.id]
+              setChoices({ ...choicesRef.current, pins })
+            }}
+          />
+        )
+      }
+      targetOptions={
+        selectedStep &&
+        placement.mode === 'distributed' && (
+          <WorkflowTargetFields
+            host={selectedStep.host}
+            project={selectedStep.project}
+            originHostId={hostId}
+            remoteProjectOnly
+            onChange={(host, project) =>
+              updateSelectedStep({ host: isLocalHostAlias(host) ? '' : host, project })
+            }
+          />
+        )
+      }
       maxRounds={activeView?.maxRounds ?? null}
       maxDurationMinutes={activeView?.maxDurationMinutes ?? null}
       localesCount={localesCount}
@@ -1361,8 +1516,6 @@ export default function WorkflowEditorPage({
       isPlugin={isPlugin}
       isCommunity={isCommunity}
       saving={saving}
-      otherHosts={otherHosts}
-      localHostLabel={localHostLabel}
       disabled={!editorReady || !!inspection.syntaxError}
       saveDisabled={totalErrors > 0}
       onPatchStep={updateSelectedStep}

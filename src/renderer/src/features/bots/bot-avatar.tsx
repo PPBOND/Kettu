@@ -264,7 +264,10 @@ export function BotAvatar({
     parsedRig !== null && (!rigAssetFiles || rigAssetFiles.every((f) => Boolean(rigAssetUrls?.[f])))
 
   const { fontSize } = boxGeometry(size)
-  const resolvedImage = imageDataUrl ?? cachedUrl ?? fallbackUrl ?? null
+  const [failedImage, setFailedImage] = useState<string | null>(null)
+  const readImage = imageDataUrl ?? cachedUrl ?? fallbackUrl ?? null
+  // One that cannot be drawn gives way to the initial.
+  const resolvedImage = readImage === failedImage ? null : readImage
   // Older hosts still send the ids from before the animals.
   const preset = avatar.kind === 'preset' ? (botAvatarPreset(avatar.preset) ?? 'fox') : null
   const paletteStyle =
@@ -318,6 +321,7 @@ export function BotAvatar({
         src={resolvedImage}
         alt={name}
         draggable={false}
+        onError={() => setFailedImage(resolvedImage)}
         className={cn('h-full w-full object-cover', paused && marks && 'opacity-65')}
         style={
           avatar.crop

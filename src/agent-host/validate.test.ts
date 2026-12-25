@@ -5504,6 +5504,17 @@ describe('worktree requests', () => {
     }
   })
 
+  it('requires a concrete task, return path and integer bound for a limit edit', () => {
+    const validate = posix['tasks.setSendBackLimit']
+    const change = { taskId: 't-0123456789ab', stepId: 'review', outcome: 'Revise', limit: 8 }
+    expect(validate(change)).toEqual(change)
+    for (const limit of [undefined, null, 0, -1, 1.5, 501, '8']) {
+      expect(() => validate({ ...change, limit })).toThrow()
+    }
+    expect(() => validate({ ...change, outcome: undefined })).toThrow()
+    expect(() => validate({ ...change, taskId: 'invalid' })).toThrow()
+  })
+
   it('validates optional permissionMode on tasks.start and workflows.answerSuggestion (#3312)', () => {
     for (const permissionMode of ['inherit', 'ask', 'accept-edits', 'auto', 'full-access']) {
       expect(
@@ -5765,6 +5776,17 @@ describe('worktree requests', () => {
     })
     rejects(() => posix['workflows.save']({ workflowId: '../bad', text: 'format: 1' }))
     rejects(() => posix['workflows.save']({ text: 123 }))
+    // A saved default is one of the cross-harness levels, or null to inherit again.
+    for (const permission of ['ask', 'accept-edits', 'auto', 'full-access', null]) {
+      expect(posix['workflows.save']({ text: 'format: 1', permission })).toEqual({
+        text: 'format: 1',
+        permission,
+      })
+    }
+    for (const permission of ['inherit', 'plan', 'bypassPermissions', '', 1, {}]) {
+      rejects(() => posix['workflows.save']({ text: 'format: 1', permission }))
+    }
+
     expect(
       posix['workflows.plan']({
         planId: 'wfplan-1',

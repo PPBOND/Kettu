@@ -1,4 +1,9 @@
 {
+  "areaCapture": {
+    "screenshotSelect": "拖动框选截图区域，按 Esc 取消。",
+    "screenshotCopied": "截图已复制到剪贴板。",
+    "screenshotFailed": "未能复制截图。"
+  },
   "newSession": "新建会话",
   "messageScroller": {
     "toEnd": "滚动到底部",

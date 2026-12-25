@@ -3027,7 +3027,7 @@
     "git": "The top bar’s branch and changes, pull requests and their checks; AutoFix repairs failing checks automatically.",
     "advanced": "Network proxy and diagnostics.",
     "advanced_web": "Network proxy and diagnostics on {{host}}.",
-    "updates": "Manage Kettu and agent updates across your computers.",
+    "updates": "When agent harnesses and extensions are checked for updates. This build does not update Kettu itself.",
     "updates_web": "View Kettu version and update status on {{host}}.",
     "about": "Kettu’s version, repository and how to reach us.",
     "archived": "Off the sidebar but kept. Restore a project, workflow or session to put it back where it was.",
@@ -4031,6 +4031,15 @@
     }
   },
   "remote": {
+    "projectAccess": {
+      "label": "Projects and sessions",
+      "all": "All visible",
+      "allHint": "This device can use this computer’s existing projects and sessions.",
+      "isolated": "Existing files isolated",
+      "hidden": "All existing projects hidden",
+      "hiddenHint": "Hide this computer's existing projects and sessions from the list. Agents can still access files according to their host permissions.",
+      "isolatedHint": "This device gets its own projects, sessions and Bot conversations. Agents run in conversation mode."
+    },
     "keywords": "remote access phone iphone ipad android tablet device devices pair pairing qr code scan connect",
     "switch": "Remote access",
     "state": {
@@ -4460,7 +4469,8 @@
       "gone": "This device is no longer paired.",
       "failed": {
         "not_renamed": "The device could not be renamed. Try again.",
-        "not_removed": "The device could not be removed. Try again."
+        "not_removed": "The device could not be removed. Try again.",
+        "not_changed": "Project access could not be changed. Try again."
       },
       "events": {
         "paired": "Added to this computer from a scanned code",

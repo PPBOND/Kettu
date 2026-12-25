@@ -279,7 +279,7 @@ export const WORKFLOW_TOOLS: Tool[] = [
       'each problem and where it is; fix them and call again. ' +
       'Format (`format: 2`): `format: 2`, `name`, optional `short_name` (compact prefix for flat views), ' +
       '`description`, optional `when` (one line), optional `limits`: `{ send_back?, max_rounds?, max_minutes? }`, ' +
-      'optional `locales`, and `steps` in order, the first being the start. ' +
+      'optional `locales`, and `steps` in order, with optional `start` listing steps that start together (defaults to the first). ' +
       'A step has `id` (kebab-case), `name`, optional `prefix` (immutable node title prefix, e.g. `01 Research`), ' +
       '`mode` (`auto` default, `input` waits for user text/attachments/choices and triggers downstream, ' +
       '`collab` multi-turn user-agent collaboration with an explicit Complete button, `review` pauses for user approval or send-back), ' +

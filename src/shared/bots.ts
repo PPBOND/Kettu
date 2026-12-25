@@ -1862,6 +1862,8 @@ export interface BotView extends Bot {
   /** For an external Bot, how its account does. */
   externalState?: ExternalBotState
   roleMarkdown: string
+  /** This device has its own main conversation and does not list the host's Bot chats. */
+  guestMainOnly?: true
   /** ROLE.md 磁盘内容的 SHA-256 十六进制哈希，供客户端与工具写回时进行冲突保护。 */
   roleHash?: string
   /** Computers and projects derived from `grants` for clients that still read the host list. */
