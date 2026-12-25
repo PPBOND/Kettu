@@ -25,16 +25,14 @@ import {
   MoreHorizontalIcon,
   SparklesIcon,
 } from '@hugeicons/core-free-icons'
-import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
-import { DIFF_ASK_DISABLED_KEY, shortCommitRef, type DiffAskTarget } from '@shared/diff-ask'
+import { DIFF_ASK_DISABLED_KEY, type DiffAskTarget } from '@shared/diff-ask'
 import {
   diffChangeIdentityKeys,
   extractDiffChangeRefs,
   type DiffChangeRef,
 } from '@shared/diff-change'
-import { isMarkdownPath } from '@shared/files'
-import type { ChangedFile, FileDiff, PullRequest } from '@shared/git'
+import type { ChangedFile, PullRequest } from '@shared/git'
 import type { PullRequestDiscussionThread } from '@shared/git-discussions'
 import { prepareDiffTabView } from '@shared/inline-diff-model'
 import { mediaKindOfName } from '@shared/media'
@@ -60,7 +58,6 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { handOffDiscussionText } from '@renderer/features/git/hand-off'
-import { repoFileInProject } from '@renderer/features/git/open-change-diff'
 import { PrDiscussionThread } from '@renderer/features/git/pane/pr-discussion-thread'
 import {
   discussionsForFile,
@@ -107,12 +104,8 @@ import type { EncodingTarget } from '@renderer/stores/text-encodings'
 import { panelSession, useViewStore, type DocTab } from '@renderer/stores/view'
 import { EncodingPassedOver, EncodingSubmenu } from './encoding-menu'
 import { FileTypeIcon } from './file-type-icon'
-import { FileCommentCard } from './file-comment-pop'
 import { PathCopy } from './file-header'
-import { hostFilePath } from './file-location'
-import { stageFileComment, useNoteSendAvailability } from './file-note-send'
-import { RenderedMarkdown } from './file-preview'
-import { lineRef } from './file-quote'
+import { useNoteSendAvailability } from './file-note-send'
 import { DiffAskBar } from './diff-ask-bar'
 import { diffChanges, rowsOfChange } from './diff-changes'
 import {
@@ -124,6 +117,8 @@ import {
 } from './diff-discussions'
 import { DiffFindBar } from './diff-find-bar'
 import { DiffImagesView, type ImageLayout } from './diff-images'
+import { DiffLineComment } from './diff-line-comment'
+import { MarkdownSnapshot } from './diff-markdown'
 import { onlyWhitespaceDiffers, useParsedDiffTab } from './diff-nav'
 import { DiffNotice, type DiffNoticeView } from './diff-notice'
 import { DiffOverview } from './diff-overview'
@@ -134,6 +129,7 @@ import {
   readDiffDomSelection,
   type DiffDomSelection,
 } from './diff-selection'
+import { markdownSnapshot } from './diff-sides'
 import {
   dropLanding,
   useChangeStepper,
@@ -159,7 +155,6 @@ import {
   type SplitDiffHandle,
   type SplitDiffNoteSpec,
 } from './split-diff'
-import { nameOf } from './paths'
 import { UnifiedDiffActions } from './unified-diff-actions'
 import { useDiffImages } from './use-diff-images'
 import { mentionLines } from './mention-lines'
@@ -704,85 +699,6 @@ export function DiffPreview({
   )
 }
 
-interface MarkdownSide {
-  /** The side's path in its repository. */
-  path: string
-  /** The old side, which is all a deleted file has. */
-  before: boolean
-  text: string
-}
-
-/** The Markdown a diff's new side holds, or its old one when the file is gone. */
-function markdownSnapshot(diff: DiffTarget, result: FileDiff | null): MarkdownSide | null {
-  if (!result || result.binary || result.tooLarge) return null
-  const before = result.newText === null
-  const path = before ? (diff.oldPath ?? diff.path) : diff.path
-  const text = result.newText ?? result.oldText
-  return text !== null && isMarkdownPath(path) ? { path, before, text } : null
-}
-
-function pathInDiffProject(diff: DiffTarget, projectPath: string, path: string): string {
-  return diff.repoPath
-    ? (repoFileInProject(diff.repoPath, projectPath, path) ?? hostFilePath(diff.repoPath, path))
-    : path
-}
-
-/** A review reads the text of the selected revision, independently of the file editor's buffer. */
-function MarkdownSnapshot({
-  projectPath,
-  panel,
-  diff,
-  snapshot: { path, before, text },
-}: {
-  projectPath: string
-  panel?: string
-  diff: DiffTarget
-  snapshot: MarkdownSide
-}) {
-  const { t } = useTranslation('files')
-  const sessionId = panel ? panelSession(panel) : null
-  const availability = useNoteSendAvailability(sessionId)
-  const working = (diff.ref === null || !!diff.toWorkingTree) && !before
-  const previewRoot = diff.projectFile !== null ? projectPath : diff.repoPath
-  const previewPath = diff.projectFile ?? path
-  // Relative images are reads of the working tree; historical text cannot borrow those bytes.
-  const preview = useMemo(
-    () => (working && previewRoot ? { projectPath: previewRoot, path: previewPath } : null),
-    [previewPath, previewRoot, working],
-  )
-  const label = (before ? null : diff.projectFile) ?? pathInDiffProject(diff, projectPath, path)
-  return (
-    <RenderedMarkdown
-      viewKey={`${projectPath}\0${panel ?? ''}\0diff:${diffId(diff)}\0${before}`}
-      text={text}
-      preview={preview}
-      path={label}
-      sessionId={sessionId}
-      agent={null}
-      canComment={availability.canSend}
-      onComment={async (passage, note) => {
-        if (!sessionId) throw new Error(t('note.disabled.noSession'))
-        if (!availability.canSend) throw new Error(t('note.disabled.unavailable'))
-        stageFileComment(sessionId, {
-          projectPath: working && diff.projectFile !== null ? projectPath : null,
-          path: label,
-          passage,
-          note,
-          context: diffContext(t, diff, before),
-        })
-      }}
-    />
-  )
-}
-
-/** Which side and version of a file a comment on its diff is about. */
-function diffContext(t: TFunction<'files'>, diff: DiffTarget, before: boolean): string {
-  const side = t(before ? 'diff.beforeSide' : 'diff.afterSide')
-  return diff.ref && (before || !diff.toWorkingTree)
-    ? t('diff.commentCommit', { side, ref: shortCommitRef(diff.ref) })
-    : t('diff.commentWorkingTree', { side })
-}
-
 const splitPath = (path: string): [folder: string, name: string] => {
   const slash = path.lastIndexOf('/')
   return [path.slice(0, Math.max(slash, 0)), path.slice(slash + 1)]
@@ -1088,7 +1004,6 @@ function Changes({
   viewToggle?: ReactNode
 }) {
   const { t } = useTranslation(['files', 'composer', 'artifacts'])
-  const { t: tFiles } = useTranslation('files')
   const { t: tGit } = useTranslation('git')
   const bodyRef = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
@@ -1866,18 +1781,6 @@ function Changes({
     t,
   ])
 
-  const commentPath = (target: DiffAskTarget): string => {
-    const before = target.side === 'deletions'
-    return !before && diff.projectFile
-      ? diff.projectFile
-      : pathInDiffProject(diff, projectPath, before ? (diff.oldPath ?? diff.path) : diff.path)
-  }
-  const commentLabel = (target: DiffAskTarget, shown = (path: string) => path): string => {
-    const side = t(target.side === 'deletions' ? 'files:diff.beforeSide' : 'files:diff.afterSide')
-    const path = shown(commentPath(target))
-    return `${target.lines ? lineRef(path, [...target.lines]) : path} · ${side}`
-  }
-
   const hasAnySelection =
     selected !== null ||
     (isSplit ? !isSplitSelectionCollapsed(splitTextSelection) : domSelection !== null)
@@ -2086,29 +1989,16 @@ function Changes({
               </button>
             </div>
           )}
-          {commentOn?.lines && (
-            <div className="kp-diff-comment" data-diff-comment="">
-              <FileCommentCard
-                label={commentLabel(commentOn, nameOf)}
-                title={commentLabel(commentOn)}
-                text={commentOn.text}
-                onCancel={() => setCommentOn(null)}
-                onSubmit={(note) => {
-                  if (!sessionId) throw new Error(t('files:note.disabled.noSession'))
-                  if (askDisabledReason !== null) throw new Error(askDisabledReason)
-                  const before = commentOn.side === 'deletions'
-                  stageFileComment(sessionId, {
-                    path: commentPath(commentOn),
-                    passage: { lines: [...commentOn.lines!], text: commentOn.text },
-                    note,
-                    context: diffContext(tFiles, diff, before),
-                    label: commentLabel(commentOn),
-                  })
-                  setCommentOn(null)
-                  clearSelection()
-                }}
-              />
-            </div>
+          {commentOn && (
+            <DiffLineComment
+              projectPath={projectPath}
+              sessionId={sessionId}
+              diff={diff}
+              target={commentOn}
+              disabledReason={askDisabledReason}
+              onClose={() => setCommentOn(null)}
+              onStaged={clearSelection}
+            />
           )}
           {revertToast}
         </div>

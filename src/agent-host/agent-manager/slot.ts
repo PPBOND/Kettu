@@ -22,6 +22,7 @@ import type { AgentRun, ExitInfo } from '../agent-process'
 import type { Provider as DshRoute } from '../dsh/credentials'
 import type { ClaudeConfigSnapshot } from '../claude/config-fingerprint'
 import type { CodexCatalogSnapshot } from '../codex/originator'
+import { RenewalLog } from '../codex/renewal'
 import type { GlobalInstall, InstallPlan } from '../binary-install'
 import type { AgentDefinition, AgentProtocol, Detection, LaunchSpec } from '../catalog'
 import type { AgentInit } from '../connection'
@@ -226,6 +227,14 @@ export class Slot {
   credentialExpired = false
   /** When a request was last refused for the sign-in, to tell a sign-in written since. */
   refusedAt = 0
+  /** When Codex last could not renew its sign-in for no known reason; 0 once one works again. */
+  signInUnprovenAt = 0
+  /** Counts the answers of the service to requests made with Codex's sign-in, to tell one since. */
+  signInProofs = 0
+  /** The Codex process that only finishes its turns, for a sign-in newer than its own. */
+  supersededRun: AgentRun | null = null
+  /** Whether a session was refused for that process's old sign-in, to go on with the new one. */
+  refusedOld = false
   account: AgentAccount | null = null
   providers: AgentProvider[] = []
   providersError: string | null = null
@@ -362,6 +371,8 @@ export class Slot {
   openCodeProbedFingerprint: string | null = null
   /** Pending idle restart/refresh flush scheduled after active OpenCode sessions end. */
   openCodeIdleFlush: Promise<void> | null = null
+  /** The end of the process between turns, for one that loads what changed; starts wait for it. */
+  replacing: Promise<boolean> | null = null
   /** Deferred process restart queued when effective proxy changed while sessions were busy. */
   proxyRestartPending = false
   /** Pending idle restart flush triggered once sessions become idle after a proxy change. */
@@ -432,6 +443,8 @@ export class Slot {
   progress = new TextRing(8 * 1024)
   /** Stderr written during the agent's current or most recent run, reset on each launch. */
   runStderr = new TextRing(16 * 1024)
+  /** The renewals of Codex's sign-in that failed, in what the run writes there. */
+  readonly renewalLog = new RenewalLog()
   /** Active hook invoked when stderr indicates interactive OAuth blocking during `initialize`. */
   onStartAuthPrompt: (() => void) | null = null
   /** Monotonic counter incremented on each launch so stale callbacks never affect a new process. */

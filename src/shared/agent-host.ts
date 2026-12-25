@@ -313,6 +313,7 @@ import type {
   DeviceFileContent,
   FileContent,
   FileList,
+  FileReadParams,
   FileSearch,
   FileWritten,
   FolderList,
@@ -4503,14 +4504,7 @@ export interface HostContract
   }
   // `asText` reads a media file as any other file, as an SVG's source.
   'files.read': {
-    params: {
-      projectPath: string
-      path: string
-      asText?: boolean
-      sessionId?: string
-      // The file to save as it is, whatever its kind; for a paired device only.
-      download?: boolean
-    }
+    params: FileReadParams
     result: FileContent
     deviceResult: DeviceFileContent
   }

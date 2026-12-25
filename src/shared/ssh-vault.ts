@@ -1602,3 +1602,26 @@ export interface SshAgentKeyInfo {
 
 export type SshAgentKeysResult =
   { state: 'ok'; keys: SshAgentKeyInfo[] } | { state: 'unavailable'; reason: string }
+
+/** The vault as a window reaches it. */
+export interface SshVaultApi {
+  get(): Promise<SshVaultSnapshot>
+  setEnabled(enabled: boolean): Promise<SshVaultSnapshot>
+  upsertServer(input: SshServerUpsertInput): Promise<ManagedSshServer>
+  bulkUpdateServers(ids: string[], patch: SshBulkUpdatePatch): Promise<SshVaultSnapshot>
+  deleteServers(ids: string[]): Promise<SshVaultSnapshot>
+  trustHostKeys(entries: SshTrustHostKeyEntry[]): Promise<SshVaultSnapshot>
+  upsertCredential(input: SshCredentialUpsertInput): Promise<SshCredentialMeta>
+  deleteCredential(id: string): Promise<SshVaultSnapshot>
+  discoverConfig(): Promise<SshConfigDiscoveryResult>
+  importServers(
+    candidates: SshImportCandidate[],
+    options?: SshBatchImportOptions,
+  ): Promise<{ imported: ManagedSshServer[]; skipped: string[] }>
+  queryAudit(query?: SshAuditQuery): Promise<SshAuditRecord[]>
+  exportAudit(): Promise<string>
+  openConfig(serverId?: string): Promise<void>
+  chooseKeyFile(defaultPath?: string): Promise<string | null>
+  inspectKeyFile(filePath: string): Promise<SshKeyFileInspection>
+  onChanged(listener: (snapshot: SshVaultSnapshot) => void): () => void
+}

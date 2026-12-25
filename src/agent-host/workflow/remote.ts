@@ -60,6 +60,18 @@ export function stepTargetSpecs(
   }
 }
 
+/**
+ * Whether a first step on the one computer all steps run on takes the model, effort and speed the
+ * user chose for the task, as a local first step does.
+ */
+export function runsAsFirst(
+  task: Pick<TaskRecord, 'first' | 'placement'>,
+  pick: StepPick,
+): boolean {
+  const { first, placement } = task
+  return first.manual === true && placement?.mode === 'single' && pick.agentId === first.agentId
+}
+
 /** 判断主机引用是否指向本机（空值、local/self/this 别名，或匹配本机 ID/名称）。 */
 export function isSelfHostRef(
   spec: string | null | undefined,
@@ -311,9 +323,10 @@ export function resolveStepHostTarget(input: {
       refresh: stale,
     }
   }
-  const resolvedProject = input.task.placement?.mode === 'single'
-    ? { projectPath: input.task.placement.project ?? null }
-    : resolveRemoteProject(target, specs.project, input.task.projectPath)
+  const resolvedProject =
+    input.task.placement?.mode === 'single'
+      ? { projectPath: input.task.placement.project ?? null }
+      : resolveRemoteProject(target, specs.project, input.task.projectPath)
   if ('blocked' in resolvedProject) {
     return { kind: 'blocked', reason: resolvedProject.blocked, refresh: stale }
   }

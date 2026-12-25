@@ -247,7 +247,12 @@ describe('tool calls', () => {
     const confirmedNew = run(tools, { before: { [call]: null } }).entries[3]
     expect(confirmedNew).toMatchObject({
       content: [
-        { type: 'diff', path: path.resolve('/work/app/out.txt'), oldText: null, newText: 'made by pi\n' },
+        {
+          type: 'diff',
+          path: path.resolve('/work/app/out.txt'),
+          oldText: null,
+          newText: 'made by pi\n',
+        },
       ],
     })
     if (confirmedNew?.kind === 'tool' && confirmedNew.content[0]?.type === 'diff') {

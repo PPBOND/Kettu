@@ -49,6 +49,7 @@ import {
   type TaskStatus,
   type TaskStepModelPolicy,
 } from '@shared/workflow'
+import { upgradedStepPick } from '@shared/workflow-fast'
 import type { WorktreeHold } from '@shared/git'
 import type { AgentId } from '@shared/thread'
 import type { WorktreeRecord } from '../storage'
@@ -68,6 +69,16 @@ export interface LaneRecord {
   /** Why its worktree is still there although the branch is done with. */
   kept?: WorktreeHold[]
   createdAt: number
+}
+
+export function newLane(
+  id: string,
+  parent: string | null,
+  worktree: WorktreeRecord | null,
+  base: string | null,
+  createdAt: number,
+): LaneRecord {
+  return { id, parent, worktree, base, state: 'open', createdAt }
 }
 
 /** The files of one repository before a step with `allowed_paths` began. */
@@ -605,6 +616,18 @@ function isLockedWorkflow(value: unknown): value is Workflow {
   )
 }
 
+/** Keeps the speeds that 0.1.85 previews stored with a task's picks, in the form of today. */
+function upgradePicks(task: TaskRecord): void {
+  for (const [id, pick] of Object.entries(task.pins)) task.pins[id] = upgradedStepPick(pick)
+  if (task.origin) task.origin = upgradedStepPick(task.origin)
+  if (task.stepModel && 'pick' in task.stepModel && task.stepModel.pick) {
+    task.stepModel.pick = upgradedStepPick(task.stepModel.pick)
+  }
+  for (const held of [...task.rounds, ...Object.values(task.ahead)]) {
+    if (held.by) held.by = upgradedStepPick(held.by)
+  }
+}
+
 /** A stored task, or null when it does not read. */
 export function taskRecordOf(value: unknown): TaskRecord | null {
   if (!isRecord(value)) return null
@@ -689,6 +712,7 @@ export function taskRecordOf(value: unknown): TaskRecord | null {
     isNullableTime(value.endedAt)
   if (!ok) return null
   const task = structuredClone(value) as unknown as TaskRecord
+  upgradePicks(task)
   if (task.pinnedAt === null || (task.pinScope !== 'project' && task.pinScope !== 'sidebar')) {
     delete task.pinScope
   }

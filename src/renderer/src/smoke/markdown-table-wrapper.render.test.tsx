@@ -57,7 +57,6 @@ describe('Markdown preview tables with images share .tableWrapper (#11815)', () 
           sessionId={null}
           agent={null}
           canComment={false}
-          queued={false}
           onSelect={() => {}}
           onComment={async () => {}}
           onAsk={() => {}}

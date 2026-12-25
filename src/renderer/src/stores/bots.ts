@@ -1389,12 +1389,10 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     }
     try {
       const content = options?.content ? { content: options.content } : {}
-      // A device kept from the host's projects has only a main conversation of its own, whose
-      // agent the Bot's update picks.
-      if (existing?.guestMainOnly && startingFirst && options?.start) {
-        await get().update(botId, options.start)
-      }
-      const res = existing?.guestMainOnly
+      // A device kept from the host's projects has one conversation, whose agent the update picks.
+      const guest = existing?.guestMainOnly
+      if (guest && startingFirst && options?.start) await get().update(botId, options.start)
+      const res = guest
         ? await hostAt(home, 'bots.sendMain', { botId, text, ...content })
         : await hostAt(home, 'bots.sendChat', {
             botId,

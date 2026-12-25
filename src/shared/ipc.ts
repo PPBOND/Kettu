@@ -139,6 +139,7 @@ import type {
   SshKeyFileInspection,
   SshServerUpsertInput,
   SshTrustHostKeyEntry,
+  SshVaultApi,
   SshVaultSnapshot,
 } from './ssh-vault'
 import type { AreaCaptureResult } from './area-capture'
@@ -1576,27 +1577,7 @@ export interface KettuApi
     setAgentEnv(agentId: string, variable: string, value: string | null): Promise<void>
   }
   /** Host-local Managed SSH Servers vault, shared credentials, import and audit log. */
-  sshVault: {
-    get(): Promise<SshVaultSnapshot>
-    setEnabled(enabled: boolean): Promise<SshVaultSnapshot>
-    upsertServer(input: SshServerUpsertInput): Promise<ManagedSshServer>
-    bulkUpdateServers(ids: string[], patch: SshBulkUpdatePatch): Promise<SshVaultSnapshot>
-    deleteServers(ids: string[]): Promise<SshVaultSnapshot>
-    trustHostKeys(entries: SshTrustHostKeyEntry[]): Promise<SshVaultSnapshot>
-    upsertCredential(input: SshCredentialUpsertInput): Promise<SshCredentialMeta>
-    deleteCredential(id: string): Promise<SshVaultSnapshot>
-    discoverConfig(): Promise<SshConfigDiscoveryResult>
-    importServers(
-      candidates: SshImportCandidate[],
-      options?: SshBatchImportOptions,
-    ): Promise<{ imported: ManagedSshServer[]; skipped: string[] }>
-    queryAudit(query?: SshAuditQuery): Promise<SshAuditRecord[]>
-    exportAudit(): Promise<string>
-    openConfig(serverId?: string): Promise<void>
-    chooseKeyFile(defaultPath?: string): Promise<string | null>
-    inspectKeyFile(filePath: string): Promise<SshKeyFileInspection>
-    onChanged(listener: (snapshot: SshVaultSnapshot) => void): () => void
-  }
+  sshVault: SshVaultApi
   /** Remote access: devices paired with this computer, and pairing more. */
   remote: {
     status(): Promise<RemoteStatus>

@@ -135,8 +135,7 @@ export function ReplyMarks({
       const next: Badge[] = []
       comments.forEach((comment, index) => {
         if (comment.file) return
-        const message = messageOf(column, comment.entryId)
-        if (message && !held.has(message)) held.set(message, holdWhole(message))
+        const message = find(comment.entryId)
         const range = message && findPassage(message, comment)
         if (!range) return
         all.push(range)

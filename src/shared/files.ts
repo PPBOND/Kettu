@@ -1941,3 +1941,12 @@ export function shouldRefreshFilesForGitStatus(
   }
   return false
 }
+
+export interface FileReadParams {
+  projectPath: string
+  path: string
+  asText?: boolean
+  sessionId?: string
+  /** The file to save as it is, whatever its kind; for a paired device only. */
+  download?: boolean
+}

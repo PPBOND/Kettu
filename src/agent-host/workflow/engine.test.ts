@@ -881,6 +881,23 @@ steps:
     expect(stored?.workflow.steps.at(-1)?.outcomes.at(-1)?.limit).toBe(1)
   })
 
+  it('reads the speeds a 0.1.85 preview stored with the picks of a task', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel')
+    await h.settle()
+    const stored = structuredClone(h.store.get(task.id)!)
+    const old = (id: string, value: boolean | string) =>
+      ({ agentId: 'codex', model: null, effort: null, speed: { id, value } }) as StepPick
+    stored.pins = { join: old('fast-mode', true), a: old('service-tier', 'default') }
+    stored.origin = old('service-tier', 'priority')
+    stored.rounds[0]!.by = old('fast', false)
+    const read = taskRecordOf(JSON.parse(JSON.stringify(stored)))!
+    expect(read.pins).toMatchObject({ join: { fast: true }, a: { fast: false } })
+    expect(read.origin).toMatchObject({ fast: true })
+    expect(read.rounds[0]!.by).toMatchObject({ fast: false })
+    expect(JSON.stringify(read)).not.toContain('"speed"')
+  })
+
   it.each(['retry', 'edit'])('sends work back and resumes at the limit via %s', async (mode) => {
     const h = await harness({ workflows: { parallel: PARALLEL } })
     const task = await h.start('parallel')

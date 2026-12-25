@@ -180,6 +180,7 @@ import {
 import {
   POPOVER_SIDE_OFFSET,
   resolvePopoverPlacement,
+  samePlacement,
   viewportBounds,
   type PopoverKind,
   type PopoverSide,
@@ -1192,15 +1193,7 @@ export const PromptBox = memo(function PromptBox({
       frame = requestAnimationFrame(() => {
         frame = 0
         const next = measurePlacement()
-        if (
-          last &&
-          last.side === next.side &&
-          last.anchor.x === next.anchor.x &&
-          last.anchor.y === next.anchor.y &&
-          last.anchor.width === next.anchor.width &&
-          last.anchor.height === next.anchor.height
-        )
-          return
+        if (last && samePlacement(last, next)) return
         last = next
         setPopoverSide(next.side)
         setScrollTick((n) => n + 1)

@@ -1001,3 +1001,30 @@ export function downgradePatchBatchDiffs(batch: PatchBatch): PatchBatch {
   }
   return patches === null ? batch : { ...batch, patches }
 }
+
+interface LinePlace {
+  deletionLineIndex: number
+  additionLineIndex: number
+}
+
+/**
+ * In a diff parsed without context, a hunk that only adds or only removes lines is numbered on its
+ * other side by the line before it, which leaves its indexes there one short. Moves them to where
+ * the change is: a change is reverted and committed by them.
+ */
+export function placeBareHunks(
+  hunks: readonly (LinePlace & {
+    deletionCount: number
+    additionCount: number
+    hunkContent: readonly LinePlace[]
+  })[],
+): void {
+  for (const hunk of hunks) {
+    const before = hunk.deletionCount === 0 ? 1 : 0
+    const after = hunk.additionCount === 0 ? 1 : 0
+    for (const at of [hunk, ...hunk.hunkContent]) {
+      at.deletionLineIndex += before
+      at.additionLineIndex += after
+    }
+  }
+}

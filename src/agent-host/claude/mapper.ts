@@ -34,6 +34,7 @@ import {
   upgradeContext,
 } from '../replayed-content'
 import { providerErrorMessage } from '../errors'
+import { retryNotice } from './retry-notice'
 import {
   addEntry,
   closeThoughts,
@@ -1438,22 +1439,9 @@ export class ClaudeMapper {
             map: (ctx) => {
               const out = output()
               if (error) {
-                const retry =
-                  attempt && maxAttempts && retryDelayMs
-                    ? t('agent.retryAttemptIn', {
-                        attempt,
-                        total: maxAttempts,
-                        delay: retryDelayMs,
-                      })
-                    : undefined
-                const description = providerErrorMessage(reason ? http : undefined, retry)
-                addEntry(ctx, out, {
-                  kind: 'notice',
-                  id: ctx.nextId(),
-                  severity: 'warning',
-                  title: error,
-                  ...(description ? { description } : {}),
-                })
+                const status = reason ? http : undefined
+                const notice = retryNotice(error, status, attempt, maxAttempts, retryDelayMs)
+                addEntry(ctx, out, { id: ctx.nextId(), ...notice })
               }
               return {
                 patches: out.patches,

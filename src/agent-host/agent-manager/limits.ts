@@ -35,14 +35,7 @@ import {
   UsageReadError,
   type StoredSignInReader,
 } from '../vendor-usage/stored-sign-in'
-import {
-  CODEX_RESETS_VERSION,
-  readCodexResets,
-  spendCodexReset,
-  verifyCodexAccess,
-  type CodexPlace,
-  type CodexWhamUsage,
-} from '../vendor-usage/codex'
+import { readCodexResets, spendCodexReset, type CodexWhamUsage } from '../vendor-usage/codex'
 import {
   chatGptPlanLabel,
   isExhaustedPlanLimit,
@@ -51,6 +44,7 @@ import {
   pruneStaleCodexSpendLimits,
 } from '../codex/account'
 import type { VendorUsage } from '../vendor-usage/common'
+import { codexPlace } from './codex-place'
 import {
   ANTIGRAVITY_ACP_USAGE_VERSION,
   ANTIGRAVITY_USAGE_VERSION,
@@ -203,6 +197,8 @@ export interface UsageLimitsHost {
   ): void
   authRequired(agentId: AgentId, options?: { credentialExpired?: boolean; error?: unknown }): void
   signedIn(agentId: AgentId, options?: { verified?: boolean }): void
+  /** The service answered with the sign-in the agent holds. */
+  signInProven(slot: Slot): void
   binaryProgram(slot: Slot): string
   display(slot: Slot): CommandWords
   chosenFolder(slot: Slot): string | null
@@ -804,6 +800,7 @@ export class UsageLimits {
       throw this.limitsError(slot, error)
     }
     if (this.host.isOfficialDisabled(slot.id) || readForOther(slot, epoch)) return
+    this.host.signInProven(slot)
     const now = Date.now()
     slot.limitsReadAt = now
     this.clearLimitsError(slot)
@@ -829,35 +826,7 @@ export class UsageLimits {
     }
   }
 
-  /** Where Codex keeps its ChatGPT sign-in; null for another agent or an unchecked version. */
-  private codexPlace(slot: Slot): CodexPlace | null {
-    if (slot.def.id !== 'codex' || slot.account?.kind !== 'account') return null
-    const version = slot.init?.version ?? slot.h.binaryVersion
-    const folder = this.host.configFolder(slot.id)
-    if (!folder || !version || !versionAtLeast(version, CODEX_RESETS_VERSION)) return null
-    if (!/^[\w.+-]+$/.test(version)) return null
-    return {
-      env: this.host.deps.env.agentEnv(slot.id),
-      fetch: this.host.network().fetchFor(slot.id),
-      home: os.homedir(),
-      platform: this.host.deps.platform,
-      now: Date.now(),
-      folder,
-      version,
-    }
-  }
-
-  /**
-   * Whether the sign-in Codex keeps still works for the account it named before, asked of the
-   * service: after a renewal that failed, app-server names no account though the token is good.
-   */
-  async codexAccessWorks(slot: Slot, workspace: string, user: string): Promise<boolean> {
-    const place = this.codexPlace(slot)
-    if (!place || slot.credentialExpired || slot.intentionalStop) return false
-    const epoch = slot.accountEpoch
-    const works = await verifyCodexAccess(place, workspace, user)
-    return works && epoch === slot.accountEpoch && !slot.credentialExpired
-  }
+  private codexPlace = (slot: Slot) => codexPlace(this.host, slot)
 
   /**
    * Reads Codex's reset credits with the windows, never twice within `RESETS_GAP_MS` however
@@ -968,9 +937,8 @@ export class UsageLimits {
   }
 
   /**
-   * Spends one of Codex's reset credits, which cannot be undone, then has the windows and the
-   * credits read again: both changed with it, so neither is edited here. The answer does not wait
-   * for those reads, whose failure or delay would say that the credit was not spent.
+   * Spends one of Codex's reset credits, which cannot be undone, then has the windows and credits
+   * it changed read again. The answer does not wait for that, whose failure would deny the spend.
    */
   async spendReset(
     agentId: AgentId,

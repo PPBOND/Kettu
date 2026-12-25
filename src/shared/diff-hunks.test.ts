@@ -1,9 +1,8 @@
-import { parseDiffFromFile, type FileDiffMetadata } from '@pierre/diffs'
+import { parseDiffFromFile, type FileContents, type FileDiffMetadata } from '@pierre/diffs'
 import { describe, expect, it } from 'vitest'
-import { extractDiffChangeRefs, revertChangeInLines, splitLinesKeepEol } from '@shared/diff-change'
-import { buildSplitLayout, type SplitDiffInput } from '@shared/split-diff'
-import { diffChanges } from './diff-changes'
-import { parseWithoutContext } from './no-context-diff'
+import { extractDiffChangeRefs, revertChangeInLines, splitLinesKeepEol } from './diff-change'
+import { placeBareHunks } from './diff-hunks'
+import { buildSplitLayout, type SplitDiffInput } from './split-diff'
 
 const LINES = Array.from({ length: 40 }, (_, i) => `line ${i + 1}\n`)
 const edited = (edit: (lines: string[]) => void): string => {
@@ -12,6 +11,11 @@ const edited = (edit: (lines: string[]) => void): string => {
   return lines.join('')
 }
 const file = (contents: string) => ({ name: 'a.ts', contents })
+const parseWithoutContext = (before: FileContents, after: FileContents): FileDiffMetadata => {
+  const diff = parseDiffFromFile(before, after, { context: 0 })
+  placeBareHunks(diff.hunks)
+  return diff
+}
 const input = (diff: FileDiffMetadata): SplitDiffInput => ({
   oldLines: diff.deletionLines,
   newLines: diff.additionLines,
@@ -46,7 +50,6 @@ describe('a diff without the lines around its changes', () => {
     const bare = parseWithoutContext(before, after)
     expect(extractDiffChangeRefs(input(bare))).toEqual(extractDiffChangeRefs(input(whole)))
     expect(placed(bare)).toEqual(placed(whole))
-    expect(diffChanges(bare)).toEqual(diffChanges(whole))
   })
 
   it('puts lines taken out back where they were', () => {

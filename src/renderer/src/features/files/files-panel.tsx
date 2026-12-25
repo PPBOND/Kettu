@@ -85,7 +85,6 @@ import {
 import { errorMessage, host } from '@renderer/lib/host'
 import { formatShortcut, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
-import { layoutStorage } from '@renderer/lib/storage'
 import { fileReviewTabId, useFileReviewMarkers } from '@renderer/stores/file-reviews'
 import {
   resetFilesRailWidth,

@@ -128,7 +128,7 @@ import { clearTurnTimers, preSteerResult, resumeTurnActivity } from './round-res
 import { loseSteers, turnSettled, withdrawSteers } from './unread-steers'
 import { findClaudeTranscript } from '../prompt-cache'
 import { ReplayGate } from '../replay-pace'
-import { claudeRequestError, isProviderKeyError } from './request-errors'
+import { claudeRequestError, isProviderKeyError, turnErrorText } from './request-errors'
 import { replayHistory } from './replay'
 import { lastRunningTotal } from './running-total'
 import { isOutsideStepAllowedPaths } from '../routines/scope'
@@ -2081,11 +2081,8 @@ export class ClaudeConnection implements AgentConnection {
           : {
               type: 'preset',
               preset: 'claude_code',
-              ...(options.isolatedRemote && options.role
-                ? { append: options.role }
-                : prompts.length > 0 && !bare
-                  ? { append: prompts.join('\n\n') }
-                  : {}),
+              ...(prompts.length > 0 && !bare ? { append: prompts.join('\n\n') } : {}),
+              ...(options.isolatedRemote && options.role ? { append: options.role } : {}),
             },
       // Hidden utility sessions (`sample`, `titles`) get no tools or user MCP servers at all.
       tools: bare ? [] : { type: 'preset', preset: 'claude_code' },
@@ -2920,8 +2917,7 @@ export class ClaudeConnection implements AgentConnection {
       turn.stopReason = 'max_turn_requests'
     } else if (result.is_error && !isFalseErrorClaudeResult(result, turn.lastReply, turn.failure)) {
       const said = result.subtype === 'success' ? result.result : result.errors?.join('\n')
-      const notice = turn.notice && !said?.includes(turn.notice) ? turn.notice : undefined
-      const text = providerErrorMessage(said, notice) ?? result.subtype
+      const text = turnErrorText(said, turn.notice) ?? result.subtype
       turn.error = this.requestError(session, turn, text)
       if (turn.error.code === RESOURCE_NOT_FOUND) session.stale = true
     } else {

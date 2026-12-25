@@ -26,6 +26,11 @@ export interface PopoverPlacement {
   anchor: { x: number; y: number; width: number; height: number }
 }
 
+export function samePlacement(a: PopoverPlacement, b: PopoverPlacement): boolean {
+  const keys = ['x', 'y', 'width', 'height'] as const
+  return a.side === b.side && keys.every((key) => a.anchor[key] === b.anchor[key])
+}
+
 /** Maximum popup height matching `max-h-[min(var(--available-height),320px)]`. */
 export const POPOVER_MAX_HEIGHT = 320
 

@@ -621,7 +621,6 @@ async function start(): Promise<void> {
   networkGate.guardSessions([
     session.defaultSession,
     avatarsSession,
-    releaseNotesSession,
     extensionUpdatesSession,
     nativePluginsSession,
     accountSession,
@@ -2957,7 +2956,7 @@ async function start(): Promise<void> {
       computerOverlay.setRemoteDesktop(null)
       browserViews.closeAll()
     },
-    onCleanExit: (reason) => {
+    onCleanExit: () => {
       clearThemeStabilityTimer()
       themeSafeGuard.markCleanExit()
       windowsSessionEnd?.stop()

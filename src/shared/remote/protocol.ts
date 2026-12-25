@@ -700,7 +700,9 @@ export function portDeviceFromHello(
     name: device.name,
     ...(device.kind ? { kind: device.kind } : {}),
     ...(device.projectAccess !== undefined ? { projectAccess: device.projectAccess } : {}),
-    ...(device.projectAccess !== 'isolated' && has(BROWSER_FEATURE) ? { browser: true as const } : {}),
+    ...(device.projectAccess !== 'isolated' && has(BROWSER_FEATURE)
+      ? { browser: true as const }
+      : {}),
     ...(has(IMAGE_REFS_FEATURE) ? { imageRefs: true as const } : {}),
     ...(has(PATCH_IMAGE_REFS_FEATURE) ? { patchImageRefs: true as const } : {}),
     ...(has(TOOL_DIGESTS_FEATURE) ? { toolDigests: true as const } : {}),

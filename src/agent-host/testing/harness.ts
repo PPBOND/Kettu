@@ -124,25 +124,36 @@ export function inProcessLauncher(module: FakeAgentModule, env: Env = {}): InPro
   return launcher
 }
 
-/** Gives Codex a scripted app-server in place of a process, and every other agent the base launcher. */
-function appServerLauncher(base: AgentLauncher, server: FakeAppServer): AgentLauncher {
+/**
+ * Gives Codex a scripted app-server in place of a process, and every other agent the base launcher.
+ * A function gives each start one of its own, which exits when it is stopped.
+ */
+function appServerLauncher(
+  base: AgentLauncher,
+  servers: FakeAppServer | (() => FakeAppServer),
+): AgentLauncher {
   return {
     launch: (def, spec, env, output) => {
       if (def.id !== 'codex') return base.launch(def, spec, env, output)
-      const exited = new Promise<ExitInfo>(() => {})
+      const several = typeof servers === 'function'
+      const server = several ? servers() : servers
+      const exited = Promise.withResolvers<ExitInfo>()
+      const end = (): ExitInfo => {
+        const info: ExitInfo = { code: 0, signal: null }
+        server.close()
+        if (several) exited.resolve(info)
+        return info
+      }
       return {
         pid: null,
         startedAt: Date.now(),
         transport: server.transport,
-        exited,
-        hasExited: false,
-        stop: async () => {
-          server.close()
-          return { code: 0, signal: null }
+        exited: exited.promise,
+        get hasExited() {
+          return several && server.closed
         },
-        kill: async () => {
-          server.close()
-        },
+        stop: async () => end(),
+        kill: async () => void end(),
       }
     },
   }
@@ -310,8 +321,11 @@ export interface TestHostOptions {
    * `router` false, as one process for all their sessions, to show what the router is for.
    */
   fakeThroughRouter?: { agentIds: AgentId[]; oneSession?: boolean; router?: boolean }
-  /** A scripted `codex app-server` that Codex runs against, with Codex enabled and found. */
-  fakeAppServer?: FakeAppServer
+  /**
+   * A scripted `codex app-server` that Codex runs against, with Codex enabled and found, or what
+   * gives each start of it a new one.
+   */
+  fakeAppServer?: FakeAppServer | (() => FakeAppServer)
   /** Protocols over the fake agent's default ACP, by agent id. */
   protocols?: HostOptions['protocols']
   /** Drivers over the built-in ones, by protocol. */

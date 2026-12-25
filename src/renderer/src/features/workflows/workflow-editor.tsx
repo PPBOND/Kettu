@@ -44,7 +44,6 @@ import {
   type WireWorkflowEntry,
 } from '@shared/workflow'
 import {
-  addParallelSibling,
   addParallelSplit,
   addWorkflowStep,
   connectWorkflowSteps,
@@ -60,6 +59,7 @@ import {
   type WorkflowAstView,
 } from '@shared/workflow-ast'
 import { workflowYamlMinKettuVersion } from '@shared/workflow-parallel'
+import { addParallelSibling } from '@shared/workflow-ast-sibling'
 import {
   beginWorkflowEditorSave,
   createWorkflowEditorDraftState,
@@ -703,7 +703,7 @@ export default function WorkflowEditorPage({
             return null
           }
           setChoices(kept)
-                    toast(t('editor.savedToast', { name: res.entry.name }), undefined, {
+          toast(t('editor.savedToast', { name: res.entry.name }), undefined, {
             tone: 'success',
             ...(prepared.notice ? { description: prepared.notice } : {}),
           })

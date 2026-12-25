@@ -854,7 +854,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
           : !canAnnotate
             ? t('annotate.disabledNoPage')
             : t('annotate.startHint')
-const commentOnPage =
+  const commentOnPage =
     pendingComment &&
     !readOnly &&
     state?.selected === pendingComment.tabId &&

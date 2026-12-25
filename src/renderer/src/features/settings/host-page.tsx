@@ -61,11 +61,7 @@ import {
   SshIdleTimeoutRow,
   SshStartupRow,
 } from './host-ssh-manage'
-import {
-  RemoveWslHost,
-  WslConnectionActions,
-  WslStartupRow,
-} from './host-wsl-manage'
+import { RemoveWslHost, WslConnectionActions, WslStartupRow } from './host-wsl-manage'
 import { openHostSettings } from './host-sections'
 import {
   changeHost,

@@ -255,12 +255,6 @@ export function StepInspector({
       if (roleDraftState?.stepId === step.id && roleDraftState.value.trim() !== (step.role ?? '')) {
         return true
       }
-      if (
-        projectDraftState?.stepId === step.id &&
-        projectDraftState.value.trim() !== (step.project ?? '')
-      ) {
-        return true
-      }
       return false
     },
   }))

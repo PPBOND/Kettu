@@ -455,7 +455,8 @@ export function heldWorking(round: RoundRecord): boolean {
  * 仅限 agent 步骤，且不存在除限额挂起（`heldWorking`）与卡死（`stuck`）之外的其他活跃轮次；
  * 正在排队、启动、普通运行、选人或人工审核中的步骤继续受保护。
  */
-export function canPinStep(task: TaskRecord, stepId: string): boolean {
+export function canPinStep(task: TaskRecord, stepId: string, afterRoundId?: string): boolean {
+  if (afterRoundId !== undefined) return canPinAfter(task, stepId, afterRoundId)
   const step = stepOf(task.workflow, stepId)
   if (step?.by !== 'agent') return false
   return !task.rounds.some(
@@ -465,6 +466,14 @@ export function canPinStep(task: TaskRecord, stepId: string): boolean {
       !heldWorking(round) &&
       round.state !== 'stuck',
   )
+}
+
+/** Whether the step's running round is still the one a choice for its next one was made on. */
+function canPinAfter(task: TaskRecord, stepId: string, roundId: string): boolean {
+  if (task.status !== 'running' || task.ending) return false
+  if (stepOf(task.workflow, stepId)?.by !== 'agent') return false
+  const round = task.rounds.findLast((item) => item.stepId === stepId)
+  return round?.id === roundId && LIVE.has(round.state)
 }
 
 /**

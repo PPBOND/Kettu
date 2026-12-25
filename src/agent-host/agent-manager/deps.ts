@@ -159,6 +159,12 @@ export interface AgentTimings {
    * limit of its stage in `QUIT_LIMITS`.
    */
   quitStopMs: number
+  /** How long a process whose connection broke may take to exit before it is ended. */
+  disconnectedMs: number
+  /** How long a Codex that may be renewing its sign-in is waited for before it is stopped. */
+  codexRenewalMs: number
+  /** How long another program that renewed the same sign-in gets to store it. */
+  codexRefusalMs: number
   /** Bounded backoff delays (ms) when retrying transient `spawn EBUSY`/`ETXTBSY` startup errors. */
   spawnRetryDelaysMs: readonly number[]
   /** Bounded backoff delays (ms) when retrying transient Antigravity usage probe network errors. */
@@ -193,6 +199,10 @@ export const AGENT_TIMINGS: AgentTimings = {
   updateIntervalMs: 24 * 60 * 60_000,
   registryIntervalMs: 6 * 60 * 60_000,
   quitStopMs: QUIT_AGENT_STOP_MS,
+  disconnectedMs: 1_000,
+  // Codex gives an exchange 45 s, and storing what came of it a few more.
+  codexRenewalMs: 50_000,
+  codexRefusalMs: 5_000,
   spawnRetryDelaysMs: DEFAULT_SPAWN_BUSY_RETRY_DELAYS_MS,
   antigravityUsageRetryDelaysMs: DEFAULT_AGY_USAGE_RETRY_DELAYS_MS,
   kiroRefreshWaitMs: DEFAULT_KIRO_REFRESH_WAIT_MS,
@@ -222,6 +232,11 @@ export interface AgentSessionHooks {
   liveSessions(agentId: AgentId): number
   /** Connected sessions excluding un-adopted prepared drafts; falls back to `liveSessions`. */
   activeSessions?(agentId: AgentId): number
+  /**
+   * Sessions that hold the agent's process, unlike one of `liveSessions` that let go of it, such as
+   * one that waits for a sign-in; falls back to `liveSessions`.
+   */
+  attachedSessions?(agentId: AgentId): number
   /**
    * Sessions of `agentId` currently running a turn, awaiting user input/approval, or holding
    * active background work (background commands, timers, or subagents).

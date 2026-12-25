@@ -288,7 +288,6 @@ describe('Restart Kettu entry points and QuitFlow integration', () => {
           quit.restart(() => ({ args: ['--use-mock-keychain'] }))
         },
         newSession: vi.fn(),
-        checkForUpdates: vi.fn(),
         openDebugMode: vi.fn(),
       })
 

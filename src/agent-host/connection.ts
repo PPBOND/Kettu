@@ -658,6 +658,8 @@ export interface PromptResult {
   turnId?: string
   /** Next-message suggestion extracted from a hidden reply-tail marker (`<!--kettu-next: ...-->`). */
   markerSuggestion?: { text: string | null; status: MarkerSuggestStatus }
+  /** Set when a gateway of the agent's own configuration answered, which its sign-in is not for. */
+  gateway?: true
 }
 
 /** One-shot next-message sample returned natively by an agent (e.g. Codex `thread/sample`). */
@@ -988,6 +990,10 @@ export interface AgentConnection {
   readonly isClosed: boolean
   /** Safe transport diagnostic without any message content. */
   readonly closeReason?: string
+  /** Whether the connection ended with requests of Kettu's unanswered. */
+  readonly cutOff?: boolean
+  /** Settles once all Kettu asked so far is answered or the connection ends; null for nothing. */
+  unanswered?(): Promise<void> | null
   close(): void
 
   initialize(appVersion: string, signal?: AbortSignal): Promise<AgentInit>
