@@ -7908,6 +7908,8 @@ export class AgentHost {
         if (firstLoad) {
           this.memory.invalidateOverviewCache()
           this.hub.broadcast({ type: 'plugins.changed' })
+          // The agents and providers of plugins came back at the start, before these were here.
+          for (const id of changedIds) void this.pluginDomains.changed(id, 'settings')
         } else if (external.length > 0) {
           for (const id of external) {
             void this.pluginDomains.changed(id, 'settings')

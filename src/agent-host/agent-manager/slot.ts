@@ -198,6 +198,8 @@ export class Slot {
   runtime: AgentRuntime | null = null
   launched: AgentRun | null = null
   starting: Promise<AgentRuntime> | null = null
+  /** Whether a process of it was started, so that it may hold what that one was told or refused. */
+  everStarted = false
   stopping: Promise<void> | null = null
   /** The stop of a process whose connection closed, shared by the callers that need a new one. */
   clearing: Promise<void> | null = null
@@ -524,6 +526,16 @@ export class Slot {
 
   get def(): AgentDefinition {
     return this.h.def
+  }
+
+  /**
+   * Whether it starts as `def` says, or can from now on: until its first start nothing depends on
+   * its variables, which lack a plugin's secrets while Kettu itself starts.
+   */
+  startsAs(def: AgentDefinition): boolean {
+    const same = (key: 'launch' | 'launchEnv'): boolean =>
+      JSON.stringify(this.def[key]) === JSON.stringify(def[key])
+    return same('launch') && (!this.everStarted || same('launchEnv'))
   }
 
   get name(): string {

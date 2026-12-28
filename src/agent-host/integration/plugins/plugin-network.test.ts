@@ -419,6 +419,59 @@ describe('a plugin that reaches the network, listens and adds models and agents'
     }
   }
 
+  it('starts its agent with its secret right after Kettu starts again', async () => {
+    const environments: Env[] = []
+    const real = processLauncher(process.platform)
+    const launcher: AgentLauncher = {
+      launch: (def, spec, env, output) => {
+        environments.push(env)
+        return real.launch(def, spec, env, output)
+      },
+    }
+    const userDataPath = await tempFolder('kettu-host-')
+    const before = await started({ launcher, userDataPath })
+    await before.window.request('plugins.setSecret', {
+      pluginId: before.id,
+      key: 'apiKey',
+      value: 'my-own',
+    })
+    const { agent: agentId } = await before.call<{ agent: AgentId }>('agents.register', {
+      ...HELPER,
+      env: { HELPER_TOKEN: { secret: 'apiKey' } },
+    })
+    const { project } = before.host
+    for (const host of hosts.splice(0)) await host.stop()
+
+    const host = await startTestHost({
+      pluginHost: true,
+      fakeAs: ['plugin'],
+      launcher,
+      userDataPath,
+      projectDir: project,
+    })
+    hosts.push(host)
+    const { agents } = host.host as unknown as {
+      agents: { removePluginAgent(id: AgentId): Promise<void> }
+    }
+    const removed = vi.spyOn(agents, 'removePluginAgent')
+    // The secrets come once the host has started, before any script of the plugin runs.
+    host.host.setMarketKeys({}, {}, {}, { [before.id]: { apiKey: 'my-own' } })
+    const window = host.connect()
+    await vi.waitFor(async () => {
+      const agents = await window.request('agents.list', undefined)
+      expect(agents.map((agent) => agent.id)).toContain(agentId)
+    })
+    const { id: sessionId } = await window.request('sessions.create', {
+      agentId,
+      projectPath: project,
+    })
+    await window.open(sessionId)
+    await window.untilStatus(sessionId, 'ready')
+    expect(environments.at(-1)?.HELPER_TOKEN).toBe('my-own')
+    // To take it away first would close its sessions and drop what they were to go on with.
+    expect(removed).not.toHaveBeenCalled()
+  })
+
   it.skipIf(process.platform === 'win32')(
     'starts its agent without the credentials of the user, and ends what that left behind',
     async () => {

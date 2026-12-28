@@ -709,11 +709,9 @@ export class AgentManager {
     return [...this.slots.values()].flatMap(({ id, def }) => (def.plugin ? [id] : []))
   }
 
-  /** Whether an agent of a plugin is there and starts as `def` says. */
+  /** Whether an agent of a plugin is there and starts as `def` says, or can from now on. */
   startsAs(agentId: AgentId, def: AgentDefinition): boolean {
-    const now = this.slots.get(agentId)?.def
-    const start = ({ launch, launchEnv }: AgentDefinition) => JSON.stringify([launch, launchEnv])
-    return now !== undefined && start(now) === start(def)
+    return this.slots.get(agentId)?.startsAs(def) ?? false
   }
 
   /**
@@ -1454,6 +1452,7 @@ export class AgentManager {
   private start(slot: Slot, spec: LaunchSpec | null): Promise<AgentRuntime> {
     const run = this.runStart(slot, spec).finally(() => (slot.starting = null))
     slot.starting = run
+    slot.everStarted = true
     return run
   }
 
