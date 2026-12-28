@@ -550,4 +550,38 @@ describe('createExec neutralizes repository-local git config execution (#12159)'
       expect(commitRes.stderr).toContain('pre-commit-ran')
     }
   })
+
+  it('stores and checks out content through the filters of the repository, as git-crypt sets them up', async () => {
+    const repo = await makeTempDir('kettu-safe-filter-write-')
+    gitSync(repo, 'init', '-q', '-b', 'main')
+    gitSync(repo, 'config', 'user.name', 't')
+    gitSync(repo, 'config', 'user.email', 't@example.invalid')
+    const turn =
+      'node -e "process.stdin.on(\'data\',d=>process.stdout.write(Buffer.from(d.map(b=>b>31?158-b:b))))"'
+    gitSync(repo, 'config', 'filter.git-crypt.clean', turn)
+    gitSync(repo, 'config', 'filter.git-crypt.smudge', turn)
+    gitSync(repo, 'config', 'filter.git-crypt.required', 'true')
+    await writeFile(path.join(repo, '.gitattributes'), 'secret.txt filter=git-crypt\n')
+    await writeFile(path.join(repo, 'secret.txt'), 'plain secret\n')
+    const runner = createExec(() => CLEAN_ENV)
+    cleanups.push(() => runner.killAll())
+    const run = async (args: string[], stdin?: string): Promise<string> => {
+      const result = await runner.exec('git', args, { cwd: repo, timeoutMs: 20_000, stdin })
+      expect(result, args.join(' ')).toMatchObject({ code: 0 })
+      return result.stdout.trim()
+    }
+
+    await run(['add', '--', '.gitattributes', 'secret.txt'])
+    await run(['commit', '-q', '-m', 'secret'])
+    expect(gitSync(repo, 'cat-file', 'blob', 'HEAD:secret.txt')).not.toContain('plain')
+    const oid = await run(
+      ['hash-object', '-w', '--path=secret.txt', '--stdin'],
+      'another plain secret\n',
+    )
+    expect(gitSync(repo, 'cat-file', 'blob', oid)).not.toContain('plain')
+
+    const checkout = path.join(await makeTempDir('kettu-safe-filter-tree-'), 'tree')
+    await run(['worktree', 'add', '-q', '--detach', checkout])
+    expect(await readFile(path.join(checkout, 'secret.txt'), 'utf8')).toBe('plain secret\n')
+  })
 })

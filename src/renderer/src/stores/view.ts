@@ -416,13 +416,9 @@ export type SidePane =
   | 'computer'
   | 'requests'
   | 'artifacts'
-  | 'file'
-  | 'diff'
-  | 'turnReview'
-  | 'artifact'
-  | 'plugin'
   | 'board'
   | 'swarm'
+  | DocKind
 
 /**
  * The kinds opened from a list, each a tab of its own: files, their changes, artifacts and the
@@ -4600,14 +4596,10 @@ export function openDoc(
     }
     const open = docs.find((tab) => docKey(tab) === key)
     if (open) {
-      if (target.kind === 'turnReview' && open.kind === 'turnReview') {
-        const updated = docs.map((tab) =>
-          tab === open ? { ...target, preview: preview && open.preview } : tab,
-        )
-        return { ...shown, sideDocs: withDocs(s.sideDocs, panel, updated) }
-      }
-      if (!open.preview || preview) return shown
-      const kept = docs.map((tab) => (tab === open ? { ...tab, preview: false } : tab))
+      // A turn goes on changing files, so its tab takes what it lists now.
+      const next = target.kind === 'turnReview' ? target : open
+      if (next === open && (!open.preview || preview)) return shown
+      const kept = docs.with(docs.indexOf(open), { ...next, preview: preview && open.preview })
       return { ...shown, sideDocs: withDocs(s.sideDocs, panel, kept) }
     }
     const added: DocTab = { ...target, preview }

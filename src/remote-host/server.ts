@@ -27,7 +27,6 @@ import { DATA_LANE_FEATURE } from '@shared/remote/data-lane'
 import {
   normalizeDeviceName,
   otherAccount,
-  hidesProjectList,
   type DeviceProjectAccess,
   type NewDevice,
   type PairedDevice,
@@ -75,7 +74,6 @@ import { pairingCode } from '@shared/remote/pairing'
 import { bytesOf, findPlaces, isBinary } from '@shared/remote/places'
 import {
   ACCOUNT_ATTACH_FEATURE,
-  ARCHIVED_SESSIONS_LAZY_FEATURE,
   BACKGROUND_PACE_MS,
   BACKGROUND_RESUME_MS,
   DEVICE_LIST_WATCH_FEATURE,
@@ -89,12 +87,8 @@ import {
   RESPONSE_STREAM_FEATURE,
   RESUME_MS,
   RESUME_VERSION,
-  SESSION_AUTHORIZED_ROOT_FEATURE,
-  SESSION_EXISTING_WORKTREE_FEATURE,
   MANUAL_UNREAD_FEATURE,
   SESSION_LIST_DELTA_FEATURE,
-  SESSION_SCOPE_FEATURE,
-  ISOLATED_PROJECTS_FEATURE,
   STANDBY_FEATURE,
   STRUCTURED_DIFF_FEATURE,
   TOOL_OUTPUT_APPEND_FEATURE,
@@ -163,7 +157,7 @@ import { DeviceDevices, isDeviceMethod } from './device-devices'
 import { DeviceRemoteDesktop, isRemoteDesktopRpcMethod } from './device-remote-desktop'
 import type { DiscoveryRequests, DiscoverySlot } from './discovery'
 import { DeviceTerminal, isTerminalMethod, notAllowed } from './device-terminal'
-import { isolatedHostInfo, refusedToIsolated } from './isolated-device'
+import { isolatedHostInfo, projectFeatures, refusedToIsolated } from './isolated-device'
 import { mediaRange, openMedia } from './media-file'
 import type { DeviceStore, RemovedDevice } from './devices'
 import { bytesSource, chunkStreamSource, Downloads, fileSource } from './downloads'
@@ -2220,15 +2214,7 @@ class DeviceSession {
         TOOL_OUTPUT_APPEND_FEATURE,
         STRUCTURED_DIFF_FEATURE,
         SESSION_LIST_DELTA_FEATURE,
-        ...(!hidesProjectList(this.device.projectAccess) ? [ARCHIVED_SESSIONS_LAZY_FEATURE] : []),
-        DEVICE_LIST_WATCH_FEATURE,
-        ...(hidesProjectList(this.device.projectAccess)
-          ? [ISOLATED_PROJECTS_FEATURE]
-          : [
-              SESSION_SCOPE_FEATURE,
-              SESSION_AUTHORIZED_ROOT_FEATURE,
-              SESSION_EXISTING_WORKTREE_FEATURE,
-            ]),
+        ...projectFeatures(this.device.projectAccess),
         MANUAL_UNREAD_FEATURE,
         RESPONSE_STREAM_FEATURE,
         ...(this.device.projectAccess !== 'isolated'

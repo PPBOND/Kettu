@@ -62,8 +62,9 @@ import {
   pinFileAcrossPanels,
   pinUnsavedPreviewTab,
   resolvePanelProject,
+  showsFile,
 } from './file-panels'
-import { changesAny, reuseFileDiff, sameText } from './file-content'
+import { changesAny, sameText, settledDiff } from './file-content'
 import { followFileReviewMoves, pruneRemovedFileReviews } from './file-reviews'
 import { useGitStore } from './git'
 import { hostPlatformById, useHostPlatformsStore } from './host-platforms'
@@ -1650,9 +1651,7 @@ export function openFile(
     ...(preview !== undefined && { preview: effectivePreview }),
     ...(fromPanel !== undefined && { fromPanel }),
   }
-  const view = useViewStore.getState()
-  const pane = view.sidePane[panel]
-  const alreadyShown = (pane === 'file' || pane === 'files') && shownFileTab(view, panel)?.id === id
+  const alreadyShown = showsFile(panel, id)
   const replaced = openFileTab(
     panel,
     {
@@ -2801,12 +2800,9 @@ async function readDiff(projectPath: string, target: DiffTarget): Promise<void> 
   diffReadGens.set(key, gen)
   const settle = (change: Partial<DiffView>): void => {
     if (diffReadGens.get(key) !== gen) return
-    useFilesStore.setState(({ diffs }) => {
-      const now = diffs[key]
-      if (!now) return {}
-      const result = change.result ? reuseFileDiff(now.result, change.result) : now.result
-      return { diffs: { ...diffs, [key]: { ...now, ...change, result } } }
-    })
+    useFilesStore.setState(({ diffs }) =>
+      diffs[key] ? { diffs: { ...diffs, [key]: settledDiff(diffs[key], change) } } : {},
+    )
   }
   try {
     const { path, oldPath, ref, baseRef, repoPath, toWorkingTree } = target

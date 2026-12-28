@@ -986,7 +986,36 @@ describe('host-admin-remote', () => {
           attempt: 'attempt_1',
         }),
       ).toEqual({ result: null })
-      expect(remote.answerPairing).toHaveBeenCalledWith(42, true, 'Owner iPhone', 'attempt_1', undefined)
+      expect(remote.answerPairing).toHaveBeenCalledWith(
+        42,
+        true,
+        'Owner iPhone',
+        'attempt_1',
+        undefined,
+      )
+
+      // The projects the owner lets the device see go with the answer, never dropped on the way.
+      const isolated = {
+        codeId: 42,
+        add: true,
+        name: 'Guest',
+        attempt: 'attempt_2',
+        projectAccess: 'isolated',
+      }
+      await admin.answer(DESKTOP_ID, 'remote.answerPairing', isolated)
+      expect(remote.answerPairing).toHaveBeenLastCalledWith(
+        42,
+        true,
+        'Guest',
+        'attempt_2',
+        'isolated',
+      )
+      expect(
+        await admin.answer(DESKTOP_ID, 'remote.answerPairing', {
+          ...isolated,
+          projectAccess: 'everything',
+        }),
+      ).toMatchObject({ error: { code: 'invalid_params' } })
 
       // Invalid attempt ids are rejected with invalid_params.
       expect(
@@ -1728,7 +1757,13 @@ describe('host-admin-remote', () => {
           attempt: 'attempt_web',
         }),
       ).toEqual({ result: null })
-      expect(daemon.remote.answerPairing).toHaveBeenCalledWith(101, true, 'Phone', 'attempt_web', undefined)
+      expect(daemon.remote.answerPairing).toHaveBeenCalledWith(
+        101,
+        true,
+        'Phone',
+        'attempt_web',
+        undefined,
+      )
 
       const desktopCode = await daemon.admin.answer(DESKTOP_ID, 'remote.pair', undefined)
       expect(desktopCode).toEqual({ result: 102 })

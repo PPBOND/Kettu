@@ -15,6 +15,8 @@ import { RENEWAL_SAID, type RenewalFailure } from '../codex/renewal'
 import type { AgentConnection } from '../connection'
 import type { Env } from '../find-command'
 import { codexRenewalDue } from '../vendor-usage/codex'
+import type { HostNetwork } from '../network'
+import { codexAccessWorks } from './codex-place'
 import type { ConfigWatch } from './config-watch'
 import type { AgentManagerDeps, AgentTimings } from './deps'
 import type { Slot } from './slot'
@@ -22,7 +24,8 @@ import { settledWithin } from './timings'
 
 /** What it needs of the agent manager. */
 export interface CodexSignInHost {
-  readonly deps: Pick<AgentManagerDeps, 'diagnostics' | 'settings' | 'platform'>
+  readonly deps: AgentManagerDeps
+  network(): HostNetwork
   readonly timings: Pick<AgentTimings, 'codexRenewalMs' | 'codexRefusalMs' | 'disconnectedMs'>
   stopped(): boolean
   configFolder(agentId: AgentId): string | null
@@ -43,6 +46,11 @@ export class CodexSignIn {
   /** Ends every wait, for a quit, which has no time for them. */
   quit(): void {
     this.quitting.resolve()
+  }
+
+  /** Whether the service still takes the sign-in Codex keeps for the account it named before. */
+  accessWorks(slot: Slot, workspace: string, user: string): Promise<boolean> {
+    return codexAccessWorks(this.host, slot, workspace, user)
   }
 
   /** When the sign-in Codex keeps was last written; null without a file, as in a system's store. */

@@ -702,7 +702,7 @@ export function WorkflowBlueprint({
                       <SelectValue className="min-w-0">
                         <Glyph
                           icon={
-                            draftPermissionMode === null
+                            draftPermissionMode === null || draftPermissionMode === 'inherit'
                               ? Link01Icon
                               : MODE_GLYPH[modeLook(draftPermissionMode)]
                           }
@@ -720,7 +720,9 @@ export function WorkflowBlueprint({
                         >
                           {draftPermissionMode === null
                             ? t('newSession.workflow.stepPermissionFollow')
-                            : t(`workflow.permission.modes.${draftPermissionMode}.name`)}
+                            : draftPermissionMode === 'inherit'
+                              ? t('workflow.permission.inherit')
+                              : t(`workflow.permission.modes.${draftPermissionMode}.name`)}
                         </span>
                       </SelectValue>
                     </SelectTrigger>

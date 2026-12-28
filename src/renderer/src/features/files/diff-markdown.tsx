@@ -1,10 +1,37 @@
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
+import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { diffId, type DiffTarget } from '@renderer/stores/files'
 import { panelSession } from '@renderer/stores/view'
 import { diffContext, pathInDiffProject, type MarkdownSide } from './diff-sides'
 import { stageFileComment, useNoteSendAvailability } from './file-note-send'
 import { RenderedMarkdown } from './file-preview'
+
+export type DiffViewMode = 'preview' | 'diff'
+
+/** Between how a Markdown file reads and its changes. */
+export function DiffViewToggle({
+  mode,
+  onChange,
+}: {
+  mode: DiffViewMode
+  onChange: (mode: DiffViewMode) => void
+}) {
+  const { t } = useTranslation('files')
+  return (
+    <SegmentedControl<DiffViewMode>
+      aria-label={t('preview.view')}
+      variant="tray"
+      size="md"
+      value={mode}
+      onChange={onChange}
+      options={[
+        { value: 'preview', label: t('preview.preview') },
+        { value: 'diff', label: t('diff.viewChanges') },
+      ]}
+    />
+  )
+}
 
 /** A review reads the text of the selected revision, independently of the file editor's buffer. */
 export function MarkdownSnapshot({

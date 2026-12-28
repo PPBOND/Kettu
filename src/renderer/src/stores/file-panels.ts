@@ -2,7 +2,7 @@ import { DRAFT_BROWSER_PREFIX } from '@shared/browser'
 import { allPanes } from '@renderer/features/split/layout'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { sessionArchived, useSessionsStore } from './sessions'
-import { docKey, keepDoc, useViewStore, type FileDocTab } from './view'
+import { docKey, keepDoc, shownFileTab, useViewStore, type FileDocTab } from './view'
 
 const DRAFT_NO_PROJECT_PREFIX = `${DRAFT_BROWSER_PREFIX}no-project:`
 
@@ -111,4 +111,11 @@ export function pinUnsavedPreviewTab(
   if (existing && isUnsaved(existing.id)) {
     keepDoc(panel, docKey(existing))
   }
+}
+
+/** Whether the panel has the file in front now. */
+export function showsFile(panel: string, id: string): boolean {
+  const view = useViewStore.getState()
+  const pane = view.sidePane[panel]
+  return (pane === 'file' || pane === 'files') && shownFileTab(view, panel)?.id === id
 }

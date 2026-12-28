@@ -14717,13 +14717,14 @@ export class SessionManager {
     if (params.remoteGuest?.hideListOnly) {
       const harness = harnessOf(params.agentId)
       const id = modeOptionId(params.agentId)
+      const full = isRanked(harness) ? fullAccessModeId(harness) : null
       if (
         id &&
-        isRanked(harness) &&
+        full !== null &&
         params.options?.[id] === undefined &&
         this.allowsAgentFullAccess(params.agentId)
       ) {
-        params = { ...params, options: { ...params.options, [id]: fullAccessModeId(harness) } }
+        params = { ...params, options: { ...params.options, [id]: full } }
       }
     }
     if (params.bot !== undefined && params.parentId !== undefined) {

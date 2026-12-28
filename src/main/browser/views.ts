@@ -3,7 +3,7 @@
 // sits.
 
 import { randomUUID } from 'node:crypto'
-import { BrowserWindow, Menu, session as electronSession, shell, WebContentsView } from 'electron'
+import { BrowserWindow, session as electronSession, shell, WebContentsView } from 'electron'
 import type {
   HandlerDetails,
   Input,
@@ -60,19 +60,17 @@ import type { ThemesState } from '@shared/themes'
 import { forwardedKey } from '../artifacts/guards'
 import { limitBroadcasts } from '../events'
 import { sendEvent } from '../events'
-import { t } from '../i18n'
 import { liveContents } from '../live-contents'
 import { createLogger } from '../log'
-import { annotationWorld, readContextAnnotation } from './annotation-world'
+import { annotatable, popupAnnotationMenu } from './annotation-menu'
+import { annotationWorld } from './annotation-world'
 import { isAuxiliaryWindow } from '../window'
 import { notifyWindowChildBlur, notifyWindowChildFocus } from '../window-focus'
 import type { AllowedSites } from '@shared/ipc'
 import {
   ANNOTATE_BINDING,
   ANNOTATE_WORLD,
-  buildAnnotateImageScript,
   buildAnnotateInstallScript,
-  buildAnnotateSelectionScript,
   buildAnnotateTeardownScript,
   parseBindingMessage,
   sanitizeAnnotatedPayload,
@@ -4300,20 +4298,13 @@ export class BrowserViews {
       notifyWindowChildBlur(tab.hostWindow)
     })
     contents.on('context-menu', (_event, params) => {
-      const selection = params.selectionText.trim()
-      const image = !selection && params.mediaType === 'image' && params.srcURL
-      if ((!selection && !image) || (params.frame && params.frame !== contents.mainFrame)) return
+      if (!annotatable(contents, params)) return
       if (this.selected(tab.sessionId) !== tab || !this.canAnnotate(tab)) return
       const window = tab.hostWindow ?? this.visibleWindow()
       if (!window || window.isDestroyed()) return
       const sessionId = tab.sessionId
       const url = this.urlOf(tab)
       const op = tab.annotateOp
-      // The native menu can blur the page and collapse its selection before the click.
-      // Read through the same isolated-world checks, but only deliver on explicit selection.
-      const snapshot = selection
-        ? readContextAnnotation(contents, buildAnnotateSelectionScript(selection))
-        : null
       const current = () =>
         tab.sessionId === sessionId &&
         this.selected(sessionId) === tab &&
@@ -4321,30 +4312,9 @@ export class BrowserViews {
         tab.annotateOp === op &&
         this.urlOf(tab) === url &&
         this.canAnnotate(tab)
-      Menu.buildFromTemplate([
-        {
-          label: t(image ? 'menu.annotateBrowserImage' : 'menu.annotateBrowserSelection'),
-          click: async () => {
-            if (!current()) return
-            const element = await (snapshot ??
-              readContextAnnotation(
-                contents,
-                buildAnnotateImageScript(params.x, params.y, params.srcURL),
-              ))
-            if (element && current()) this.openAnnotation(tab, element)
-          },
-        },
-        {
-          label: t(image ? 'menu.copyImage' : 'menu.copy'),
-          enabled: image ? params.hasImageContents : params.editFlags.canCopy,
-          click: () => {
-            if (!contents.isDestroyed()) {
-              if (image) contents.copyImageAt(params.x, params.y)
-              else contents.copy()
-            }
-          },
-        },
-      ]).popup({ window, sourceType: params.menuSourceType })
+      popupAnnotationMenu(contents, params, window, current, (element) =>
+        this.openAnnotation(tab, element),
+      )
     })
     this.watchDialogs(tab.id, contents)
     contents.once('destroyed', () => {

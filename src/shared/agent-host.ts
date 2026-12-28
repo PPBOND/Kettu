@@ -314,6 +314,7 @@ import type {
   FileContent,
   FileList,
   FileReadParams,
+  MediaAuthorizeParams,
   FileSearch,
   FileWritten,
   FolderList,
@@ -4604,14 +4605,7 @@ export interface HostContract
   // only a file in the project is let through, as for `files.read`. Optional `grantSessionId`
   // authorizes reading from a directory granted to that session's Bot without weakening containment.
   'media.authorize': {
-    params: {
-      projectPath: string
-      path: string
-      sessionId?: string
-      grantSessionId?: string
-      // Lets any file of the project through, to save rather than to show.
-      download?: boolean
-    }
+    params: MediaAuthorizeParams
     result: MediaAuthorization
   }
   // `dayStarts`: the periods to sum, local days or a day's hours, as n + 1 ascending boundaries.

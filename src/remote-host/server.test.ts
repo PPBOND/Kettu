@@ -340,6 +340,12 @@ async function setup(
   }
 }
 
+/** The attempt id the owner's answer to a pairing has to name. */
+function attemptOf(asked: PairingState): string {
+  if (asked.state !== 'confirm' || !asked.attempt) throw new Error('Expected confirm attempt')
+  return asked.attempt
+}
+
 describe('a paired device', () => {
   it('provides model options to a list-hidden device before it sends a Bot message', async () => {
     const t = await setup({ withAgent: true })
@@ -493,8 +499,13 @@ describe('a paired device', () => {
     const fullBot = await full.port.request('bots.sendMain', { botId: bot.id, text: 'owner note' })
     const isolatedKey = await generateKeyPair()
     const isolated = await t.pairWith(t.openCode(), isolatedKey)
-    await t.until(1, 'confirm')
-    t.pairing.answer(1, { add: true, name: 'Guest', projectAccess: 'isolated' })
+    const asked = await t.until(1, 'confirm')
+    t.pairing.answer(1, {
+      add: true,
+      name: 'Guest',
+      attempt: attemptOf(asked),
+      projectAccess: 'isolated',
+    })
     expect(await isolated.first).toMatchObject({
       terminal: false,
       features: expect.arrayContaining(['isolated-projects']),
@@ -547,8 +558,13 @@ describe('a paired device', () => {
       fullBot.sessionId,
     )
     const peer = await t.pairWith(t.openCode(2), await generateKeyPair())
-    await t.until(2, 'confirm')
-    t.pairing.answer(2, { add: true, name: 'Other guest', projectAccess: 'isolated' })
+    const peerAsked = await t.until(2, 'confirm')
+    t.pairing.answer(2, {
+      add: true,
+      name: 'Other guest',
+      attempt: attemptOf(peerAsked),
+      projectAccess: 'isolated',
+    })
     await peer.first
     const changedBot = await isolated.port.request('bots.update', {
       botId: bot.id,

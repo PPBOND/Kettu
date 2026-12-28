@@ -459,7 +459,7 @@ describe('HostAdmin remote trust boundary', () => {
         projectAccess: 'hidden',
       }),
     ).toEqual({ result: null })
-    expect(remote.answerPairing).toHaveBeenCalledWith(42, true, 'Owner iPhone', 'hidden')
+    expect(remote.answerPairing).toHaveBeenCalledWith(42, true, 'Owner iPhone', undefined, 'hidden')
 
     // Disconnecting the owning desktop client automatically closes an active pairing code.
     events.length = 0

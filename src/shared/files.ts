@@ -1950,3 +1950,12 @@ export interface FileReadParams {
   /** The file to save as it is, whatever its kind; for a paired device only. */
   download?: boolean
 }
+
+export interface MediaAuthorizeParams {
+  projectPath: string
+  path: string
+  sessionId?: string
+  grantSessionId?: string
+  /** Lets any file of the project through, to save rather than to show. */
+  download?: boolean
+}

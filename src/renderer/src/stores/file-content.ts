@@ -31,3 +31,9 @@ export function reuseFileDiff(previous: FileDiff | null | undefined, next: FileD
     ? previous
     : next
 }
+
+/** A diff shown now with `change` read for it, keeping its contents while they are the same. */
+export function settledDiff<T extends { result: FileDiff | null }>(now: T, change: Partial<T>): T {
+  const result = change.result ? reuseFileDiff(now.result, change.result) : now.result
+  return { ...now, ...change, result }
+}

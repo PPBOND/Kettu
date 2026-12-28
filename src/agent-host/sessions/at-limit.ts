@@ -1,6 +1,6 @@
 // Per-agent quota-exhausted relay, waiting, pre-send switching, and restart recovery.
 
-import { harnessOf, isExternalAgent, type AgentId } from '@shared/agents'
+import { harnessOf, isExternalAgent, type AgentId, type HarnessId } from '@shared/agents'
 import type { AgentStatus, LastTurn, LastTurnLimit, PlanLimit } from '@shared/agent-host'
 import {
   AT_LIMIT_FALLBACK_WAIT_MS,
@@ -56,6 +56,7 @@ import {
 } from './constants'
 import type { Live, Turn } from './live'
 import { lastTurnLimit, limitWindowOf, sameLimitWindow } from './limit-windows'
+import { onlyHarnessFor, type RemoteGuest } from './remote-guest'
 import type { RoutedAccount } from './plugin-routing'
 import { CONTINUE_PROMPT, RETRY_CONTINUE_PROMPT, retryContinueFrom } from './resume'
 import { agentAddedNothing } from './thread-activity'
@@ -171,7 +172,8 @@ export class AtLimitController {
 
   /** Builds ordered candidates for pure at-limit evaluation, optionally filtered by task pool. */
   private candidates(
-    checkTaskPool: ((agentId: AgentId, model: string) => boolean) | null = null,
+    checkTaskPool: ((agentId: AgentId, model: string) => boolean) | null,
+    onlyHarness: HarnessId | null,
   ): AtLimitCandidate[] {
     if (typeof this.host.deps.agents.statuses !== 'function') return []
     const statuses = this.host.deps.agents.statuses()
@@ -188,7 +190,7 @@ export class AtLimitController {
     const list: AtLimitCandidate[] = []
     for (const id of orderedIds) {
       const status = byId.get(id)
-      if (!status) continue
+      if (!status || (onlyHarness !== null && harnessOf(id) !== onlyHarness)) continue
       const opts = this.host.deps.options?.get(status.id)
       const filteredConfig =
         checkTaskPool && opts?.config
@@ -279,7 +281,7 @@ export class AtLimitController {
       rule,
       homeConfig,
       currentConfig: config,
-      candidates: this.candidates(checkTaskPool),
+      candidates: this.candidates(checkTaskPool, onlyHarnessFor(record)),
       now: this.host.now(),
       excludeAgentIds,
       allowFullAccess: (id) => this.host.allowsAgentFullAccess(id),
@@ -320,7 +322,7 @@ export class AtLimitController {
       rule,
       homeConfig,
       currentConfig: config,
-      candidates: this.candidates(checkTaskPool),
+      candidates: this.candidates(checkTaskPool, onlyHarnessFor(record)),
       now: this.host.now(),
       excludeAgentIds,
       allowFullAccess: (id) => this.host.allowsAgentFullAccess(id),
@@ -338,6 +340,7 @@ export class AtLimitController {
     provider?: SessionProviderView | null
     prompt?: UserContent[]
     bot?: BotSessionRef
+    remoteGuest?: RemoteGuest
   }): {
     home: SessionHome
     sourceConfig: ConfigOption[]
@@ -406,12 +409,12 @@ export class AtLimitController {
       takeover: () =>
         chooseAtLimitTakeover({
           ...common,
-          candidates: this.candidates(),
+          candidates: this.candidates(null, onlyHarnessFor(params)),
         }),
       accounts: () =>
         atLimitStandInChoices({
           ...common,
-          candidates: this.candidates(),
+          candidates: this.candidates(null, onlyHarnessFor(params)),
         }).map(toSelectedBackup),
     }
   }
@@ -423,6 +426,7 @@ export class AtLimitController {
     provider?: SessionProviderView | null
     prompt?: UserContent[]
     bot?: BotSessionRef
+    remoteGuest?: RemoteGuest
   }): CreateSwitch | null {
     const found = this.createStandIns(params)
     if (!found) return null
@@ -459,6 +463,7 @@ export class AtLimitController {
     provider?: SessionProviderView | null
     prompt?: UserContent[]
     bot?: BotSessionRef
+    remoteGuest?: RemoteGuest
   }): Promise<CreateSwitch | null> {
     const found = this.createStandIns(params)
     if (!found) return null
@@ -1363,7 +1368,7 @@ export class AtLimitController {
       rule: effectiveRule,
       homeConfig,
       currentConfig: config,
-      candidates: this.candidates(checkTaskPool),
+      candidates: this.candidates(checkTaskPool, onlyHarnessFor(record)),
       now,
       currentLimitResetsAt: turn.limit?.resetsAt ?? null,
       currentRetryAt: plannedTry ?? turn.retryAt ?? null,

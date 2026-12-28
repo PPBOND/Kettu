@@ -2,9 +2,30 @@
 
 import { isHostAdminMethod } from '@shared/remote/host-admin'
 import { NOTIFICATIONS_GET, NOTIFICATIONS_SET } from '@shared/remote/push'
+import { hidesProjectList, type DeviceProjectAccess } from '@shared/remote/device'
+import {
+  ARCHIVED_SESSIONS_LAZY_FEATURE,
+  DEVICE_LIST_WATCH_FEATURE,
+  ISOLATED_PROJECTS_FEATURE,
+  SESSION_AUTHORIZED_ROOT_FEATURE,
+  SESSION_EXISTING_WORKTREE_FEATURE,
+  SESSION_SCOPE_FEATURE,
+} from '@shared/remote/protocol'
 import { isDeviceMethod } from './device-devices'
 import { isRemoteDesktopRpcMethod } from './device-remote-desktop'
 import { isTerminalMethod } from './device-terminal'
+
+/** What the device may do with the owner's projects and sessions, as its welcome names it. */
+export function projectFeatures(access: DeviceProjectAccess | undefined): string[] {
+  if (hidesProjectList(access)) return [DEVICE_LIST_WATCH_FEATURE, ISOLATED_PROJECTS_FEATURE]
+  return [
+    ARCHIVED_SESSIONS_LAZY_FEATURE,
+    DEVICE_LIST_WATCH_FEATURE,
+    SESSION_SCOPE_FEATURE,
+    SESSION_AUTHORIZED_ROOT_FEATURE,
+    SESSION_EXISTING_WORKTREE_FEATURE,
+  ]
+}
 
 /** Whether the device may not call `method`, though another paired device may. */
 export function refusedToIsolated(method: string): boolean {

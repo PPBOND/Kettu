@@ -197,7 +197,11 @@ function encodedPowerShellArgs(script: string): string[] {
 }
 
 export interface WindowsProcessHelperChild {
-  readonly stdin: { write(chunk: string): boolean; end(): void }
+  readonly stdin: {
+    write(chunk: string): boolean
+    end(): void
+    on?(event: 'error', listener: () => void): unknown
+  }
   readonly stdout: { on(event: 'data', listener: (chunk: Buffer | string) => void): unknown }
   on(event: 'exit' | 'error', listener: (...args: unknown[]) => void): unknown
   kill(): unknown
@@ -351,6 +355,9 @@ export function createWindowsProcessReader(
       }
       child.on('exit', onGone)
       child.on('error', onGone)
+      // A write to a helper that just ended fails here, before its exit is heard; unheard, that
+      // error would end the terminal host and every shell with it.
+      child.stdin.on?.('error', onGone)
       return child
     } catch {
       return null

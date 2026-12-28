@@ -86,7 +86,7 @@ function AtLimitTakeover({
     (s) =>
       agentsOn(s, hostId).byId[details.fromAgentId]?.name ??
       details.fromAgentName ??
-      AGENT_NAMES[harnessOf(details.fromAgentId)],
+      fallbackAgentName(details.fromAgentId),
   )
   const session = useSessionView(sessionId)
   const { providers: hostProviders, configs: hostProviderConfigs } = useHostModelProviders(hostId)
@@ -136,7 +136,7 @@ function AtLimitTakeover({
   const subline = [whyText, changeText, turnsText].filter(Boolean).join(' · ')
 
   const skippedText = (item: AtLimitSkippedStep): string => {
-    const label = item.agentName ?? AGENT_NAMES[harnessOf(item.agentId)]
+    const label = item.agentName ?? fallbackAgentName(item.agentId)
     const reason =
       item.reason === 'exhausted' && item.resetsAt
         ? t('takeover.atLimit.skip.exhaustedResets', { time: resetTime(item.resetsAt, details.at) })

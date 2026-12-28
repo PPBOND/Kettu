@@ -294,6 +294,7 @@ async function createHarness(opts: {
       unregister: () => {},
       closeSession: async () => {},
       reopen: () => {},
+      answerQuestion: async () => '',
       newSession: async () => {
         const acpId = `${agentId}-acp-${++seq}`
         const cfg = structuredClone(defaultConfigs[agentId]!)
@@ -610,6 +611,34 @@ describe('per-agent atLimit host behavior', () => {
       (e) => e.kind === 'notice' && e.severity === 'info' && e.title.includes('Switched'),
     )
     expect(duplicateInfoNotice).toHaveLength(0)
+  })
+
+  it('keeps an isolated device on the harness that can keep it to its workspace', async () => {
+    vi.useFakeTimers()
+    const h = await createHarness({
+      settings: {
+        atLimit: {
+          [CLAUDE_ID]: {
+            mode: 'swap',
+            to: [{ agent: CODEX_ID, model: 'gpt-5.4' }, { agent: CLAUDE_ALT }],
+          },
+        },
+      },
+    })
+    h.setLimits(CLAUDE_ID, [reachedLimit(BASE_NOW + 2 * HOUR)])
+    const prompt = [{ type: 'text' as const, text: 'Work' }]
+    const params = { agentId: CLAUDE_ID, projectPath: h.repoDir, prompt }
+
+    const own = await h.sessions.create(params)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(h.sessions.summary(own.id).agentId).toBe(CODEX_ID)
+
+    const guest = await h.sessions.create({
+      ...params,
+      remoteGuest: { deviceId: 'b'.repeat(32) },
+    })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(h.sessions.summary(guest.id).agentId).toBe(CLAUDE_ALT)
   })
 
   it('follows home rule to step 2 even when step 1 own rule is wait, then returns to home after reset', async () => {

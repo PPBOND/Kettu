@@ -17,8 +17,6 @@ import {
 import {
   ArrowDown01Icon,
   ArrowUp01Icon,
-  AtIcon,
-  Comment01Icon,
   File01Icon,
   Layout2ColumnIcon,
   Layout2RowIcon,
@@ -118,10 +116,11 @@ import {
 import { DiffFindBar } from './diff-find-bar'
 import { DiffImagesView, type ImageLayout } from './diff-images'
 import { DiffLineComment } from './diff-line-comment'
-import { MarkdownSnapshot } from './diff-markdown'
+import { DiffViewToggle, MarkdownSnapshot, type DiffViewMode } from './diff-markdown'
 import { onlyWhitespaceDiffers, useParsedDiffTab } from './diff-nav'
 import { DiffNotice, type DiffNoticeView } from './diff-notice'
 import { DiffOverview } from './diff-overview'
+import { DiffSelectionBar } from './diff-selection-bar'
 import {
   extractDiffChangeContext,
   extractDiffSelectionContext,
@@ -164,7 +163,6 @@ const NO_LEFT_OUT: readonly string[] = []
 const EMPTY_EXCLUDED_SET: ReadonlySet<number> = new Set()
 const FROM_PANEL = { fromPanel: true }
 const NO_EXPANDED_FOLDS: ReadonlySet<string> = new Set()
-type DiffViewMode = 'preview' | 'diff'
 // Two columns of code need this much room; a narrower view has one, whatever was chosen.
 const SPLIT_MIN_WIDTH = 720
 const REVERT_UNDO_MS = 6_000
@@ -263,19 +261,7 @@ export function DiffPreview({
   const parsed = useParsedDiffTab(result?.path ?? path, oldPath, tabView, result, changesOnly)
   const markdown = markdownSnapshot(tab, result)
   const [mode, setMode] = useState<DiffViewMode>('diff')
-  const viewToggle = markdown && (
-    <SegmentedControl<DiffViewMode>
-      aria-label={t('preview.view')}
-      variant="tray"
-      size="md"
-      value={mode}
-      onChange={setMode}
-      options={[
-        { value: 'preview', label: t('preview.preview') },
-        { value: 'diff', label: t('diff.viewChanges') },
-      ]}
-    />
-  )
+  const viewToggle = markdown && <DiffViewToggle mode={mode} onChange={setMode} />
   const blank = useMemo(
     () =>
       tabView.kind === 'full' &&
@@ -1003,7 +989,7 @@ function Changes({
   /** Between the file's changes and how it reads, for a Markdown file. */
   viewToggle?: ReactNode
 }) {
-  const { t } = useTranslation(['files', 'composer', 'artifacts'])
+  const { t } = useTranslation(['files', 'composer'])
   const { t: tGit } = useTranslation('git')
   const bodyRef = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
@@ -1940,54 +1926,13 @@ function Changes({
             viewportRef={scroller}
           />
           {!askOpen && !commentOn && !hasRevertToast && selectionTarget?.lines && (
-            <div
-              role="toolbar"
-              aria-label={t('files:floatingChat.selectionToolbarLabel')}
-              className="kp-lines"
-              data-diff-selection-actions=""
-              onMouseDown={(event) => event.preventDefault()}
-            >
-              <button
-                type="button"
-                className="kp-lines__btn"
-                disabled={askDisabledReason !== null}
-                title={askDisabledReason ?? t('files:diff.askAction')}
-                data-diff-selection-ask=""
-                onClick={openAsk}
-              >
-                <PaneIcon icon={SparklesIcon} size={13} />
-                <span>{t('files:diff.askSelection')}</span>
-              </button>
-              <span className="kp-lines__sep" aria-hidden />
-              <button
-                type="button"
-                className="kp-lines__btn"
-                disabled={askDisabledReason !== null}
-                title={askDisabledReason ?? t('artifacts:doc.comment')}
-                data-diff-selection-comment=""
-                onClick={() => setCommentOn(selectionTarget)}
-              >
-                <PaneIcon icon={Comment01Icon} size={13} />
-                <span>{t('artifacts:doc.comment')}</span>
-              </button>
-              <span className="kp-lines__sep" aria-hidden />
-              <button
-                type="button"
-                className="kp-lines__btn"
-                data-diff-selection-mention=""
-                onClick={mention}
-              >
-                <PaneIcon icon={AtIcon} size={13} />
-                <span>
-                  {selectionTarget.lines[0] === selectionTarget.lines[1]
-                    ? t('files:diff.mentionLine', { line: selectionTarget.lines[0] })
-                    : t('files:diff.mentionLines', {
-                        start: selectionTarget.lines[0],
-                        end: selectionTarget.lines[1],
-                      })}
-                </span>
-              </button>
-            </div>
+            <DiffSelectionBar
+              lines={selectionTarget.lines}
+              disabledReason={askDisabledReason}
+              onAsk={openAsk}
+              onComment={() => setCommentOn(selectionTarget)}
+              onMention={mention}
+            />
           )}
           {commentOn && (
             <DiffLineComment

@@ -115,6 +115,7 @@ import type { StorageWriteOutcome } from './disk-full'
 import { LAST_TURN_REASONS } from './sessions/last-turn-reasons'
 import { movedChatFields, type MovedBotChat } from './sessions/moved-chat-record'
 import { withoutCommands } from './sessions/prompt-sender'
+import { remoteGuestOf, type RemoteGuest } from './sessions/remote-guest'
 import { sideRecordOf, type SideRecord } from './sessions/side-record'
 import { isTurnOrigin, type TurnOrigin } from './turn-origin'
 import { UnreadableEntries, type UnreadableEntry } from './unreadable'
@@ -654,14 +655,7 @@ export interface SessionRole {
 
 export interface SessionRecord {
   id: string
-  remoteGuest?: {
-    deviceId: string
-    botId?: string
-    botRevision?: number
-    hideListOnly?: true
-    scratch?: true
-    task?: string
-  }
+  remoteGuest?: RemoteGuest
   agentId: AgentId
   acpSessionId: string
   projectPath: string
@@ -2191,24 +2185,7 @@ export function parseSessionsFile(
       ...(item.manualUnread === true ? { manualUnread: true as const } : {}),
       parentId: item.parentId,
       origin,
-      ...(isRecord(item.remoteGuest) &&
-      isString(item.remoteGuest.deviceId) &&
-      /^[0-9a-f]{32}$/.test(item.remoteGuest.deviceId)
-        ? {
-            remoteGuest: {
-              deviceId: item.remoteGuest.deviceId,
-              ...(isString(item.remoteGuest.botId) ? { botId: item.remoteGuest.botId } : {}),
-              ...(typeof item.remoteGuest.botRevision === 'number' &&
-              Number.isSafeInteger(item.remoteGuest.botRevision) &&
-              item.remoteGuest.botRevision > 0
-                ? { botRevision: item.remoteGuest.botRevision }
-                : {}),
-              ...(item.remoteGuest.scratch === true ? { scratch: true as const } : {}),
-              ...(item.remoteGuest.hideListOnly === true ? { hideListOnly: true as const } : {}),
-              ...(isString(item.remoteGuest.task) ? { task: item.remoteGuest.task } : {}),
-            },
-          }
-        : {}),
+      ...remoteGuestOf(item.remoteGuest),
       ...routineRefOf(item.routine),
       ...taskField,
       ...(item.sessionAlwaysAllow === true ? { sessionAlwaysAllow: true as const } : {}),

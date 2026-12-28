@@ -48,6 +48,16 @@ const HOOK_BEARING_GIT_SUBCOMMANDS: ReadonlySet<string> = new Set([
   'apply',
 ])
 
+// What else stores or checks out file content for the user, beside the commands above. Without the
+// repository's own filters these would commit in the clear what git-crypt keeps encrypted, commit
+// the files Git LFS keeps out of the history, and check out neither as it should read.
+const CONTENT_WRITING_GIT_SUBCOMMANDS: ReadonlySet<string> = new Set([
+  'add',
+  'hash-object',
+  'reset',
+  'restore',
+])
+
 const DIFF_CAPABLE_GIT_SUBCOMMANDS: ReadonlySet<string> = new Set([
   'diff',
   'show',
@@ -176,6 +186,12 @@ export function allowsRepoHooks(subcommand: string | null, nextArg: string | nul
   if (subcommand === 'worktree') return nextArg !== null && nextArg !== 'list'
   if (subcommand === 'stash') return nextArg !== 'list' && nextArg !== 'show'
   return false
+}
+
+/** Whether the repository's filters run: only where file content is stored or checked out. */
+export function allowsRepoFilters(subcommand: string | null, nextArg: string | null): boolean {
+  if (subcommand !== null && CONTENT_WRITING_GIT_SUBCOMMANDS.has(subcommand)) return true
+  return allowsRepoHooks(subcommand, nextArg)
 }
 
 /**
@@ -810,7 +826,8 @@ export interface HardenedGitExec {
  * Hardens a `git` invocation against repository-local config code execution:
  * - Always disables `core.fsmonitor`, `core.pager`, `core.alternateRefsCommand`,
  *   `log.showSignature`, and `protocol.ext.allow`.
- * - Neutralizes any repo-local/worktree/included/submodule `filter.<name>.{clean,smudge,process,required}`.
+ * - Neutralizes any repo-local/worktree/included/submodule `filter.<name>.{clean,smudge,process,required}`
+ *   on commands that only read (see `allowsRepoFilters`).
  * - Injects `--no-ext-diff` and `--no-textconv` on diff-capable subcommands (`--no-textconv` on
  *   `blame`/`annotate`).
  * - Disables `core.hooksPath`, `gc.auto`, and `maintenance.auto` on non-hook-bearing commands, and
@@ -851,11 +868,13 @@ export function hardenGitExec(
     configOverrides.push(['core.sshCommand', ''], ['core.askPass', ''])
   }
 
-  const filterNames = discoverRepoLocalFilterNames(
-    parsed.effectiveCwd,
-    parsed.explicitGitDir,
-    parsed.explicitIndexFile,
-  )
+  const filterNames = allowsRepoFilters(parsed.subcommand, parsed.nextArg)
+    ? []
+    : discoverRepoLocalFilterNames(
+        parsed.effectiveCwd,
+        parsed.explicitGitDir,
+        parsed.explicitIndexFile,
+      )
   for (const name of filterNames) {
     configOverrides.push(
       [`filter.${name}.clean`, ''],

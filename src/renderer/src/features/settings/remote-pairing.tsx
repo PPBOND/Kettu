@@ -200,7 +200,7 @@ export function PairFlow({
           key={confirm.attempt ?? confirm.code ?? 'confirm'}
           ref={confirmRef}
           pairing={confirm}
-          onAnswer={(add, name) => answer(add, name, confirm.attempt)}
+          onAnswer={(add, name, access) => answer(add, name, confirm.attempt, access)}
         />
       ) : (
         <>

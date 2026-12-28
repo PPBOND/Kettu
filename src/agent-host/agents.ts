@@ -417,7 +417,6 @@ import {
   liveSessionCount,
   trackHiddenSession,
 } from './agent-manager/hidden-activity'
-import { codexAccessWorks } from './agent-manager/codex-place'
 import { CodexSignIn } from './agent-manager/codex-sign-in'
 import { ConfigWatch } from './agent-manager/config-watch'
 import { optionsFreshnessOf, type OptionsFreshnessCheck } from './agent-manager/options-freshness'
@@ -565,6 +564,7 @@ export class AgentManager {
     })
     this.codexSignIn = new CodexSignIn({
       deps: this.deps,
+      network: () => this.network,
       timings: this.timings,
       stopped: () => this.stopped,
       configFolder: (agentId) => this.configFolder(agentId),
@@ -5400,11 +5400,7 @@ export class AgentManager {
       },
       account: (account) => this.setAccount(slot, account),
       gatewayModels: async () => (await this.deps.gateways?.offered(agentId)) ?? null,
-      verifyCodexAccess: (workspace, user) => {
-        const { deps, network } = this
-        const place = { deps, network: () => network, configFolder: this.configFolder.bind(this) }
-        return codexAccessWorks(place, slot, workspace, user)
-      },
+      verifyCodexAccess: (...who) => this.codexSignIn.accessWorks(slot, ...who),
       balances: (balances) => {
         if (
           throughGateway(slot) ||
