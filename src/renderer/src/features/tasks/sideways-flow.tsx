@@ -7,19 +7,19 @@ import { cn } from '@renderer/lib/utils'
 import {
   headOf,
   intoJoin,
-  laneMiddle,
   layoutFlow,
   pathOf,
   sideways,
   type FlowEdge,
   type FlowMetrics,
 } from './flow-layout'
+import { useEdgeLabelSizes, type EdgeLabelEntry } from './use-edge-label-sizes'
 
 export function SidewaysFlow({
   workflow,
   metrics,
   scale,
-  labelOf,
+  labels,
   step,
   end,
   className,
@@ -30,14 +30,31 @@ export function SidewaysFlow({
   metrics: FlowMetrics
   /** At most 1; the chart is drawn this much smaller. */
   scale: (width: number) => number
-  /** An arrow's words, or null for none. */
-  labelOf: (edge: FlowEdge) => string | null
+  labels: readonly EdgeLabelEntry[]
   step: (step: WorkflowStep, index: number) => ReactNode
   end: (end: TaskEnd) => ReactNode
   className?: string
   labelClassName?: string
 }) {
-  const layout = useMemo(() => sideways(layoutFlow(workflow, metrics)), [workflow, metrics])
+  const labelClass = cn(
+    'absolute max-w-48 -translate-1/2 truncate rounded-[4px] bg-(--thread-card) px-1 text-[calc(10px*var(--ui-scale))] leading-3.5 font-medium whitespace-nowrap text-(--thread-muted)',
+    labelClassName,
+  )
+  const { labelSizeOf, probe } = useEdgeLabelSizes(labels, labelClass)
+  const textById = useMemo(() => new Map(labels.map(({ id, text }) => [id, text])), [labels])
+  // The layout turns through 90 degrees, but the text stays horizontal.
+  const layout = useMemo(
+    () =>
+      sideways(
+        layoutFlow(workflow, metrics, {
+          labelSizeOf: (edge) => {
+            const size = labelSizeOf(edge)
+            return size && { width: size.height, height: size.width }
+          },
+        }),
+      ),
+    [workflow, metrics, labelSizeOf],
+  )
   const by = Math.min(1, scale(layout.width))
   // An arrow to the early end runs above the steps like one back, so it is dashed as they are.
   const dashed = (edge: FlowEdge) => edge.back || edge.to === 'end:dropped'
@@ -46,6 +63,7 @@ export function SidewaysFlow({
       className={cn('relative', className)}
       style={{ width: layout.width * by, height: layout.height * by }}
     >
+      {probe}
       <div
         className="absolute top-0 left-0 origin-top-left"
         style={{ width: layout.width, height: layout.height, transform: `scale(${by})` }}
@@ -82,18 +100,11 @@ export function SidewaysFlow({
           })}
         </svg>
         {layout.edges.map((edge) => {
-          const label = labelOf(edge)
+          const label = textById.get(edge.id)
           if (!label) return null
-          const [x, y] = laneMiddle(edge.points)
+          const [x, y] = edge.label
           return (
-            <span
-              key={edge.id}
-              className={cn(
-                'absolute max-w-48 -translate-1/2 truncate rounded-[4px] bg-(--thread-card) px-1 text-[calc(10px*var(--ui-scale))] leading-3.5 font-medium whitespace-nowrap text-(--thread-muted)',
-                labelClassName,
-              )}
-              style={{ left: x, top: y }}
-            >
+            <span key={edge.id} className={labelClass} style={{ left: x, top: y }}>
               {label}
             </span>
           )

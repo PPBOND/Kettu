@@ -17,7 +17,7 @@ export default function SelectionActions({
   path,
   agent,
   canComment,
-  queued = false,
+  queued,
   onSelect,
   onComment,
   onAsk,
@@ -29,7 +29,7 @@ export default function SelectionActions({
   path: string
   agent: PassageAgent | null
   canComment: boolean
-  /** Whether a comment waits in the session's queue, said in the card. */
+  /** Undefined adds to a draft. A Bot chat sends now or queues the comment. */
   queued?: boolean
   onSelect?: (passage: FilePassage | null) => void
   onComment: (passage: FilePassage, note: string) => Promise<void>

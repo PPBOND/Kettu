@@ -69,8 +69,6 @@ import {
   AGY_FILE_TOKEN_ENV,
   detectAgyRecentAcpTransientNetworkError,
   isAgyExplicitAuthRejection,
-  isAgyTokenRefreshFailure,
-  isAgyTransientNetworkError,
 } from '../../antigravity-token'
 import type { AgentTransport } from '../../driver'
 import { getEnv } from '../../find-command'
@@ -218,6 +216,12 @@ import {
 import { ownTitles } from '../own-titles'
 import { applyOpenedProviderModel } from '../provider-model'
 import { formatRpcErrorMessage } from '../rpc-error'
+import {
+  routerText,
+  glmMissingKeyText,
+  agyRefreshFailureText,
+  agyTransientNetworkText,
+} from '../request-errors'
 import { DELEGATED_SIGN_IN, delegatedSignInStart, requestUrlElicitation } from '../sign-in'
 import type { AcpHooks, AcpTransport } from '../connection'
 import {
@@ -473,50 +477,6 @@ function v2Transport(transport: AcpTransport | AgentTransport): { stream: Stream
     return { stream, close: () => {} }
   }
   return { stream: transport.stream as Stream, close: () => transport.close() }
-}
-
-function routerText(error: { message: string; data?: unknown }): string {
-  const data = error.data as { reason?: unknown; folder?: unknown } | null
-  if (data?.reason === 'folder_missing') {
-    return t('agent.sessionFolderMissing', { folder: String(data.folder ?? '(none)') })
-  }
-  if (data?.reason === 'no_session_flag') return t('agent.noSessionFlag')
-  return formatRpcErrorMessage(error)
-}
-
-const GLM_MISSING_KEY = /no api key found.*Z_AI_API_KEY/i
-
-function glmMissingKeyText(error: { message: string; data?: unknown }): string | null {
-  const details = (error.data as { details?: unknown } | null)?.details
-  if (typeof details === 'string' && GLM_MISSING_KEY.test(details)) return details
-  if (GLM_MISSING_KEY.test(error.message)) return error.message
-  return null
-}
-
-function agyRefreshFailureText(error: { message: string; data?: unknown }): string | null {
-  const details = (error.data as { details?: unknown } | null)?.details
-  if (typeof details === 'string' && isAgyTokenRefreshFailure(details)) return details
-  const routed = routerText(error)
-  if (isAgyTokenRefreshFailure(routed)) return routed
-  if (isAgyTokenRefreshFailure(error.message)) return error.message
-  return null
-}
-
-function agyTransientNetworkText(error: { message: string; data?: unknown }): string | null {
-  const details = (error.data as { details?: unknown } | null)?.details
-  const formatted = formatRpcErrorMessage(error)
-  const routed = routerText(error)
-  const candidates = [
-    ...(typeof details === 'string' ? [details] : []),
-    formatted,
-    routed,
-    error.message,
-  ]
-  if (candidates.some((text) => isAgyExplicitAuthRejection(text))) return null
-  for (const text of candidates) {
-    if (isAgyTransientNetworkError(text)) return text
-  }
-  return null
 }
 
 /** 单个 ACP v2 会话取消链路的关键时间点（单调时钟毫秒）。 */

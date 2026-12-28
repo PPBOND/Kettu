@@ -1,6 +1,10 @@
 import { providerErrorMessage } from '../errors'
 import { t } from '../i18n'
 
+export function retryCount(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined
+}
+
 /** What the thread keeps of a request Claude Code sends again: why, its HTTP status and when. */
 export function retryNotice(
   title: string,

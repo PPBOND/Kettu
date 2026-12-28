@@ -90,6 +90,7 @@ export function FileCommentCard({
   title = label,
   text,
   hint = null,
+  sends = false,
   placeholder,
   prose = false,
   initialBody = '',
@@ -103,6 +104,7 @@ export function FileCommentCard({
   text: string
   /** Said under the field, such as that the comment waits its turn. */
   hint?: string | null
+  sends?: boolean
   /** In place of the one for a passage or lines. */
   placeholder?: string
   prose?: boolean
@@ -224,7 +226,7 @@ export function FileCommentCard({
           {t('artifacts:comments.cancel')}
         </Button>
         <Button size="sm" disabled={!body.trim()} loading={busy} onClick={() => void submit()}>
-          {t('files:review.addButton')}
+          {sends ? t('artifacts:comments.comment') : t('files:review.addButton')}
           <kbd className="kp-review-pop__kbd">{formatShortcut('Enter')}</kbd>
         </Button>
       </div>

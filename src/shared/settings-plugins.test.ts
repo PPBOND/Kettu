@@ -45,9 +45,10 @@ describe('what a plugin may do with the settings', () => {
         'computer-use.pause-on-use',
         'agents.pi-permission-modes',
         'general.marketplace-catalog',
-        'about.source',
       ]),
     )
+    // Desktop self-updates are disabled in the preview. No plugin can change their source.
+    expect(CATALOG).not.toHaveProperty(['about.source'])
     expect(remote).toEqual(
       expect.arrayContaining(['remote.remote', 'remote.direct', 'remote.relay']),
     )

@@ -42,7 +42,7 @@ export function PassageActions({
   width,
   agent,
   canComment,
-  queued = false,
+  queued,
   onComment,
   onAsk,
   onWriting,
@@ -55,7 +55,7 @@ export function PassageActions({
   width: number
   agent: PassageAgent | null
   canComment: boolean
-  /** Whether a comment waits in the session's queue, said in the card. */
+  /** Undefined adds to a draft. A Bot chat sends now or queues the comment. */
   queued?: boolean
   onComment: (passage: FilePassage, note: string) => Promise<void>
   onAsk: (passage: FilePassage) => void
@@ -107,6 +107,7 @@ export function PassageActions({
           title={passage.lines ? lineRef(path, passage.lines) : path}
           text={passage.text}
           hint={queued ? t('files:note.queuedHint') : null}
+          sends={queued !== undefined}
           prose
           onCancel={close}
           onSubmit={async (body) => {

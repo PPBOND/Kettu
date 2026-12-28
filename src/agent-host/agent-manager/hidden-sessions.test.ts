@@ -838,6 +838,7 @@ describe('account changes, logout, and credential cleanup ignore hidden sessions
 
     // A busy user session is still never interrupted by afterSignIn.
     setUserSessions(1, 1)
+    const background = await startHiddenQuestion(agents.runtime('codex')!, root, pendingCollects)
     await agents.refreshAccount('codex', { force: true, afterSignIn: true })
     expect(launches[1]?.stopped).toBe(false)
 
@@ -847,6 +848,7 @@ describe('account changes, logout, and credential cleanup ignore hidden sessions
     await vi.waitFor(() => {
       expect(launches[1]?.stopped).toBe(true)
     })
+    expect(await background.outcome).toBeInstanceOf(AgentRequestError)
   })
 
   it('still defers Codex config-change restart while a hidden session runs', async () => {

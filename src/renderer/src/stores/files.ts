@@ -1684,9 +1684,7 @@ export function openFile(
     ])
   }
   // The newly selected tab refreshes its cached contents as it mounts.
-  if (!file?.content || alreadyShown) {
-    void readOpenFile(projectPath, id, false, fromPanel === true)
-  }
+  if (!file?.content || alreadyShown) void readOpenFile(projectPath, id, false, fromPanel === true)
 }
 
 let folderRevealSeq = 0

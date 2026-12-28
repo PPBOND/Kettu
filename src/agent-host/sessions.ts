@@ -21349,8 +21349,11 @@ export class SessionManager {
         live.saved &&
         this.holdReason(live, isAntigravity ? { ignoreScheduledHold: true } : undefined) === null
       ) {
-        // Between two turns: what waits goes next by itself, and opens the agent's session again.
-        if (this.hasRunnableUserQueue(live) || live.pendingInterSession.length > 0) {
+        // A held queue cannot drain here. Release it with its pause state for the next open.
+        if (
+          live.pendingInterSession.length > 0 ||
+          (!this.runsHeld() && this.hasRunnableUserQueue(live))
+        ) {
           waits.push(this.detachStale(live))
           continue
         }

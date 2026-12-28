@@ -4978,9 +4978,9 @@ export class AgentManager {
       this.configWatch.scheduleProxyPendingFlush(slot)
       return
     }
-    if (busy === 0 && slot.codexRestartPending && !this.stopped) {
+    if (slot.codexRestartPending && !this.stopped) {
       this.configWatch.scheduleCodexPendingFlush(slot)
-      return
+      if (slot.codexIdleFlush) return
     }
     if (
       !this.stopped &&
@@ -5045,7 +5045,7 @@ export class AgentManager {
     if (busy === 0 && slot.proxyRestartPending && !this.stopped) {
       this.configWatch.scheduleProxyPendingFlush(slot)
     }
-    if (busy === 0 && slot.codexRestartPending && !this.stopped) {
+    if (slot.codexRestartPending && !this.stopped) {
       this.configWatch.scheduleCodexPendingFlush(slot)
     }
     if (

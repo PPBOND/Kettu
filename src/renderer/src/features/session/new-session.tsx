@@ -260,6 +260,7 @@ import {
   canStart,
   menuAgents,
   noAgentCanStart,
+  noticeText,
   providerStartOptions,
   startValues,
   type NoAgentReason,
@@ -2610,28 +2611,6 @@ function StartNotices({ agentId, hostId }: { agentId: AgentId; hostId: string | 
       })}
     </ul>
   )
-}
-
-function noticeText(
-  t: ReturnType<typeof useTranslation<'session'>>['t'],
-  agent: string,
-  notice: StartNotice,
-): string {
-  const { option, wanted, actual, reason } = notice
-  if (notice.type === 'boolean') {
-    if (actual === null) return t('newSession.startNotice.noSwitch', { agent, option })
-    return t(wanted ? 'newSession.startNotice.switchOff' : 'newSession.startNotice.switchOn', {
-      agent,
-      option,
-    })
-  }
-  if (actual === null) {
-    return t('newSession.startNotice.noOption', { agent, option, wanted: String(wanted) })
-  }
-  const values = { agent, option, wanted: String(wanted), actual: String(actual) }
-  return notice.category === 'model'
-    ? t(`newSession.startNotice.model.${reason}`, values)
-    : t(`newSession.startNotice.option.${reason}`, values)
 }
 
 /**

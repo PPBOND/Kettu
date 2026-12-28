@@ -390,7 +390,7 @@ export class Slot {
   /** 当前运行中的 Codex app-server 启动前捕获的配置与 model_catalog_json 指纹。 */
   codexRuntimeFingerprint: string | null = null
   /** 外部目录变更时因有运行中会话而延后重启 Codex app-server 的标记。 */
-  codexRestartPending = false
+  codexRestartPending: false | 'config' | 'sign-in' = false
   /** 标记 Codex 缓存模型列表已脏，需要在空闲重启后重新读取。 */
   codexOptionsDirty = false
   /** 忙碌期间已探测过的 Codex 指纹，避免在无法重启前重复触发无效刷新。 */

@@ -744,7 +744,7 @@ export class ConfigWatch {
       const runtimeChanged =
         slot.codexRuntimeFingerprint !== null &&
         snapshot.fingerprint !== slot.codexRuntimeFingerprint
-      runtimeStale = slot.codexRestartPending || slot.codexOptionsDirty || runtimeChanged
+      runtimeStale = !!slot.codexRestartPending || slot.codexOptionsDirty || runtimeChanged
     }
 
     const stale = optionsChanged || runtimeStale || slot.codexOptionsDirty
@@ -803,6 +803,13 @@ export class ConfigWatch {
     })()
   }
 
+  private codexBusy(slot: Slot, ignoreHidden: boolean): boolean {
+    const hooks = this.host.hooks()
+    return ignoreHidden
+      ? (hooks.busySessions ?? hooks.liveSessions)(slot.id) > 0
+      : busySessionCount(slot, hooks) > 0
+  }
+
   async reconcileCodexRuntime(
     slot: Slot,
     check: CodexConfigCheck,
@@ -811,12 +818,10 @@ export class ConfigWatch {
     if (!slot.runtime || (!check.runtimeStale && !check.list.oldProcess)) return
     // Sign-in refreshes ignore hidden sessions because they run on the old credentials and must
     // not keep the stale app-server alive; config refreshes still wait for hidden sessions.
-    const busyCount = options?.ignoreHidden
-      ? (this.host.hooks().busySessions ?? this.host.hooks().liveSessions)(slot.id)
-      : busySessionCount(slot, this.host.hooks())
-    if (busyCount === 0 && (await this.replaceProcess(slot, options?.ignoreHidden))) return
-    // 仍有忙碌会话：绝不打断正在进行的对话，待其全部空闲后再自动重启并刷新模型列表。
-    slot.codexRestartPending = true
+    const ignoreHidden = options?.ignoreHidden === true || slot.codexRestartPending === 'sign-in'
+    if (!this.codexBusy(slot, ignoreHidden) && (await this.replaceProcess(slot, ignoreHidden)))
+      return
+    slot.codexRestartPending = ignoreHidden ? 'sign-in' : 'config'
   }
 
   /**
@@ -864,16 +869,17 @@ export class ConfigWatch {
   }
 
   scheduleCodexPendingFlush(slot: Slot): void {
-    if (slot.codexIdleFlush || slot.replacing || this.host.stopped()) return
+    if (slot.codexIdleFlush || slot.replacing || this.host.stopped() || !slot.codexRestartPending)
+      return
+    const ignoreHidden = slot.codexRestartPending === 'sign-in'
+    if (this.codexBusy(slot, ignoreHidden)) return
     if (slot.idleTimer) {
       clearTimeout(slot.idleTimer)
       slot.idleTimer = null
     }
     slot.codexIdleFlush = (async () => {
       try {
-        if (this.host.stopped() || !slot.codexRestartPending) return
-        if (busySessionCount(slot, this.host.hooks()) > 0) return
-        if (!(await this.replaceProcess(slot))) return
+        if (!(await this.replaceProcess(slot, ignoreHidden))) return
         if (this.host.stopped() || this.host.isDisabled(slot.id)) return
         // The process that said so is gone, and a sign-in may be what the restart waited for.
         if (slot.signIn === 'required' || slot.refusedOld) {

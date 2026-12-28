@@ -141,12 +141,8 @@ import {
 import { sameRepoPath } from '@renderer/stores/project-repos'
 import { addPreviewChatContext, usePreviewFloatingChat } from '@renderer/stores/preview-chat'
 import { ChangeBadge } from './change-badge'
-import {
-  canDownloadProjectFile,
-  downloadProjectFile as saveProjectFile,
-} from './download-project-file'
 import { OfficeOpenBar } from './office-open'
-import { PathCopy, PreviewEditToggle } from './file-header'
+import { PathCopy, PreviewEditToggle, ProjectDownloadButton } from './file-header'
 import { FileCommentPop, type AnchorBox } from './file-comment-pop'
 import { clampRectToBounds, type AnchorRect } from './file-note-model'
 import { isHtmlFile, previewHtml, useHtmlPreview } from './html-preview'
@@ -1396,25 +1392,6 @@ function BinaryFile({
       )}
       {!file.agent && <ProjectDownloadButton projectPath={fileRoot} path={relPath} />}
     </Notice>
-  )
-}
-
-function ProjectDownloadButton({ projectPath, path }: { projectPath: string; path: string }) {
-  const { t } = useTranslation('files')
-  const [saving, setSaving] = useState(false)
-  if (!canDownloadProjectFile(projectPath)) return null
-  return (
-    <button
-      type="button"
-      className="kp-btn"
-      disabled={saving}
-      onClick={() => {
-        setSaving(true)
-        void saveProjectFile(projectPath, path).finally(() => setSaving(false))
-      }}
-    >
-      {t('preview.saveToComputer')}
-    </button>
   )
 }
 

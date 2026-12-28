@@ -63,6 +63,7 @@ import { sendEvent } from '../events'
 import { t } from '../i18n'
 import { liveContents } from '../live-contents'
 import { createLogger } from '../log'
+import { annotationWorld, readContextAnnotation } from './annotation-world'
 import { isAuxiliaryWindow } from '../window'
 import { notifyWindowChildBlur, notifyWindowChildFocus } from '../window-focus'
 import type { AllowedSites } from '@shared/ipc'
@@ -1876,7 +1877,7 @@ export class BrowserViews {
     tab.annotateToken = token
     try {
       await contents.debugger.sendCommand('Runtime.enable')
-      const contextId = await this.annotationWorld(contents)
+      const contextId = await annotationWorld(contents)
       await contents.debugger.sendCommand(
         'Runtime.addBinding',
         contextId !== null
@@ -4311,7 +4312,7 @@ export class BrowserViews {
       // The native menu can blur the page and collapse its selection before the click.
       // Read through the same isolated-world checks, but only deliver on explicit selection.
       const snapshot = selection
-        ? this.readContextAnnotation(contents, buildAnnotateSelectionScript(selection))
+        ? readContextAnnotation(contents, buildAnnotateSelectionScript(selection))
         : null
       const current = () =>
         tab.sessionId === sessionId &&
@@ -4326,7 +4327,7 @@ export class BrowserViews {
           click: async () => {
             if (!current()) return
             const element = await (snapshot ??
-              this.readContextAnnotation(
+              readContextAnnotation(
                 contents,
                 buildAnnotateImageScript(params.x, params.y, params.srcURL),
               ))
@@ -4906,34 +4907,6 @@ export class BrowserViews {
       return false
     }
     return !this.holdsInput(tab)
-  }
-
-  private async annotationWorld(contents: WebContents): Promise<number | null> {
-    const tree = (await contents.debugger.sendCommand('Page.getFrameTree')) as {
-      frameTree?: { frame?: { id?: string } }
-    }
-    const frameId = tree.frameTree?.frame?.id
-    if (!frameId) return null
-    const world = (await contents.debugger.sendCommand('Page.createIsolatedWorld', {
-      frameId,
-      worldName: ANNOTATE_WORLD,
-    })) as { executionContextId?: number }
-    return world.executionContextId ?? null
-  }
-
-  private async readContextAnnotation(contents: WebContents, expression: string): Promise<unknown> {
-    try {
-      const contextId = await this.annotationWorld(contents)
-      if (contextId === null) return
-      const answer = (await contents.debugger.sendCommand('Runtime.evaluate', {
-        expression,
-        contextId,
-        returnByValue: true,
-      })) as { result?: { value?: unknown } }
-      return answer.result?.value
-    } catch (error) {
-      log.warn(`Could not open a browser comment: ${(error as Error).message}`)
-    }
   }
 
   /** Exits annotation mode on `tab`, tearing down injected overlay DOM and listeners when live. */

@@ -306,7 +306,7 @@ export const CODEX_OPTIONS_FRESHNESS: OptionsFreshness =
     async noteObserved({ watch }, slot) {
       const check = await watch.inspectCodexConfig(slot)
       if (slot.codexRestartPending || (slot.runtime && check.runtimeStale)) {
-        slot.codexRestartPending = true
+        slot.codexRestartPending ||= 'config'
         slot.codexProbedFingerprint = check.probeKey
         return
       }

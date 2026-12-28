@@ -1,4 +1,5 @@
-import type { AgentOptions, AgentStatus, HarnessReason } from '@shared/agent-host'
+import type { useTranslation } from 'react-i18next'
+import type { AgentOptions, AgentStatus, HarnessReason, StartNotice } from '@shared/agent-host'
 import {
   buildProviderEffortOption,
   decodeProviderModelChoice,
@@ -78,6 +79,28 @@ function listable(status: AgentStatus): boolean {
   if (status.registered === false || status.disabled) return false
   const need = agentNeed(status)
   return need !== 'install' && need !== 'adapter'
+}
+
+export function noticeText(
+  t: ReturnType<typeof useTranslation<'session'>>['t'],
+  agent: string,
+  notice: StartNotice,
+): string {
+  const { option, wanted, actual, reason } = notice
+  if (notice.type === 'boolean') {
+    if (actual === null) return t('newSession.startNotice.noSwitch', { agent, option })
+    return t(wanted ? 'newSession.startNotice.switchOff' : 'newSession.startNotice.switchOn', {
+      agent,
+      option,
+    })
+  }
+  if (actual === null) {
+    return t('newSession.startNotice.noOption', { agent, option, wanted: String(wanted) })
+  }
+  const values = { agent, option, wanted: String(wanted), actual: String(actual) }
+  return notice.category === 'model'
+    ? t(`newSession.startNotice.model.${reason}`, values)
+    : t(`newSession.startNotice.option.${reason}`, values)
 }
 
 /** Whether New session can start the agent. */

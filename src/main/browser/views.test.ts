@@ -3641,6 +3641,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     harness.views.setBounds('s1', { x: 0, y: 0, width: 1200, height: 800, radius: 0 })
     harness.views.navigate('s1', 'https://example.com/app')
     const contents = createdViews.at(-1)!.webContents
+    contents.emit('did-stop-loading')
     contents.debugger.sendCommandHandler = async (method, params) => {
       if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main' } } }
       if (method === 'Page.createIsolatedWorld') return { executionContextId: 7 }

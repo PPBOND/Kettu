@@ -1666,6 +1666,8 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
       expect(external.getExtensionServer().listConnections()).toHaveLength(2)
     })
 
+    // Both profiles connect asynchronously. Bind the initial one before testing the switch.
+    external.setSessionExtensionInstance('s1', 'prof-a')
     // s1 locks a tab in prof-a via BrowserTools (agent state).
     const navA = await tools.call(1, 's1', 'browser_navigate', { url: 'http://localhost:5173/a' })
     expect('result' in navA).toBe(true)

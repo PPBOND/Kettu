@@ -22,7 +22,7 @@ import { workflowHostName } from '@renderer/lib/host-paths'
 import { useUiScale } from '@renderer/lib/ui-scale'
 import { cn } from '@renderer/lib/utils'
 import { useOtherHosts } from '@renderer/stores/hosts'
-import { layoutFlow, sideways, type FlowEdge, type FlowMetrics } from './flow-layout'
+import { flowLaneEdges, layoutFlow, sideways, type FlowMetrics } from './flow-layout'
 import { outcomeTitle, whoPicksText } from './model'
 import { SidewaysFlow } from './sideways-flow'
 import { Phrase } from './phrase'
@@ -196,10 +196,17 @@ export const WorkflowChart = memo(function WorkflowChart({
     return { ...base, nodeH: TILE_X + width, nodeW: Math.max(base.nodeW, tallest) }
   }, [drawn, workflow, tools, targets, room, scale, t])
   // Only the lanes are named, where there is room; a forward arrow's gap is too short.
-  const label = (edge: FlowEdge): string | null =>
-    (edge.back || (edge.to === 'end:dropped' && edge.points.length > 4)) && edge.outcomes.length > 0
-      ? edge.outcomes.map((o) => outcomeTitle(workflow, edge.from, o)).join(t('tasks:or'))
-      : null
+  const labels = useMemo(
+    () =>
+      flowLaneEdges(drawn).flatMap((edge) => {
+        if (!edge.back && edge.to !== 'end:dropped') return []
+        const text = edge.outcomes
+          .map((o) => outcomeTitle(workflow, edge.from, o))
+          .join(t('tasks:or'))
+        return text ? [{ id: edge.id, text }] : []
+      }),
+    [drawn, workflow, t],
+  )
   return (
     <div
       ref={box}
@@ -214,7 +221,7 @@ export const WorkflowChart = memo(function WorkflowChart({
             workflow={drawn}
             metrics={metrics}
             scale={(width) => Math.max(MIN_FIT, (room - 20) / width)}
-            labelOf={label}
+            labels={labels}
             labelClassName="bg-(--bg-code-block)"
             step={(_, index) => (
               <StepTile

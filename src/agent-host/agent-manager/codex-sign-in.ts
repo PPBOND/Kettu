@@ -83,7 +83,8 @@ export class CodexSignIn {
     if (slot.def.id !== 'codex' || !connection || launched.hasExited || this.host.stopped()) return
     const exited = launched.exited.then(() => {})
     const ended = connection.unanswered?.() ?? (connection.cutOff ? exited : null)
-    if (!ended || !(await this.mayRenew(slot))) return
+    // A new sign-in can already be on disk while the previous process finishes a quota read.
+    if (!ended || (!slot.limitsRun && !(await this.mayRenew(slot)))) return
     const { diagnostics } = this.host.deps
     diagnostics.event(slot.id, 'stop waits', 'its sign-in may be renewed right now')
     let done = false

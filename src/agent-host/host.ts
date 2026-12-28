@@ -438,6 +438,7 @@ import { pluginCatalog } from './host/plugin-catalog'
 import { avatarHandlers } from './host/avatar-handlers'
 import { botGroupHandlers } from './host/bot-group-handlers'
 import { cardHandlers } from './host/card-handlers'
+import { workflowCardHandlers } from './host/workflow-card-handlers'
 import { CardDrafts } from './reply-cards/drafts'
 import { ReplyCardStore } from './reply-cards/store'
 import { CardTools } from './reply-cards/tools'
@@ -12438,52 +12439,7 @@ export class AgentHost {
       'workflows.undoApprove': ({ workflowId, copyId }) =>
         this.workflowLibrary.undoApprove(workflowId, copyId),
       'workflows.remove': ({ workflowId }) => this.workflowLibrary.remove(workflowId),
-      'workflows.suggestions': ({ sessionId }) => this.workflowSuggestions.forSession(sessionId),
-      'workflows.suggestionFile': async ({ id }) => ({
-        text: await this.workflowSuggestions.file(id),
-      }),
-      'workflows.answerSuggestion': async (
-        { id, answer, reason, ...first },
-        { device, portId },
-      ) => {
-        const from = fromDevice(device)
-        switch (answer) {
-          case 'start': {
-            const { view, done } = await this.workflowSuggestions.start(
-              id,
-              { ...first, portId },
-              from,
-            )
-            void done
-              .then(({ answer }) =>
-                answer.kind === 'started'
-                  ? this.guests.taskStarted(device, this.tasks.get(answer.taskId))
-                  : undefined,
-              )
-              .catch((error: unknown) =>
-                this.diagnostics.log(
-                  'warn',
-                  `Workflow card ${id} stopped: ${(error as Error).message}`,
-                ),
-              )
-            return view
-          }
-          case 'decline':
-          case 'another':
-            return this.workflowSuggestions.decline(id, from, answer === 'another')
-          case 'reconsider':
-            return this.workflowSuggestions.reconsider(id)
-          case 'save':
-            return this.workflowSuggestions.save(id, from, first.pins)
-          case 'not_save':
-            return this.workflowSuggestions.notSave(id, from)
-          case 'revoke':
-            return this.workflowSuggestions.revoke(id, 'user', {
-              ...(reason !== undefined ? { reason } : {}),
-              device: from,
-            })
-        }
-      },
+      ...workflowCardHandlers(this, this.guests),
       'workflows.pin': async ({ workflowId, stepId, pick }) => {
         const entry = await this.workflowLibrary.setPin(workflowId, stepId, pick)
         this.tasks.workflowChanged(workflowId)

@@ -16,10 +16,11 @@ import { SlotButtons } from '@renderer/features/slots/slot-buttons'
 import { bringBack, openSide } from '@renderer/features/side-window/side-actions'
 import { useSideChat } from '@renderer/features/side-window/side-context'
 import { usePane } from '@renderer/features/split/pane-context'
-import { formatShortcut, isPlainEnter } from '@renderer/lib/platform'
+import { formatShortcut, isMod, isPlainEnter } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { addComment } from '@renderer/stores/reply-comments'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { isBotBoardPanel, useViewStore } from '@renderer/stores/view'
 import { useSessionHost } from './entries/session-host'
@@ -401,7 +402,15 @@ export function ReplyToSelection({
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (!isPlainEnter(event)) return
+    const configuredEnter =
+      event.key === 'Enter' &&
+      isMod(event) &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.nativeEvent.isComposing &&
+      event.keyCode !== 229 &&
+      useSettingsStore.getState().settings.general.sendKey === 'mod-enter'
+    if (!isPlainEnter(event) && !configuredEnter) return
     event.preventDefault()
     event.stopPropagation()
     add()

@@ -34,7 +34,7 @@ import {
   upgradeContext,
 } from '../replayed-content'
 import { providerErrorMessage } from '../errors'
-import { retryNotice } from './retry-notice'
+import { retryCount, retryNotice } from './retry-notice'
 import {
   addEntry,
   closeThoughts,
@@ -1410,18 +1410,8 @@ export class ClaudeMapper {
         // The request goes out again, so it is timed from the retry.
         const now = Date.now()
         this.lastSentAt = now
-        const attempt =
-          typeof message.attempt === 'number' &&
-          Number.isInteger(message.attempt) &&
-          message.attempt > 0
-            ? message.attempt
-            : undefined
-        const maxAttempts =
-          typeof message.max_retries === 'number' &&
-          Number.isInteger(message.max_retries) &&
-          message.max_retries > 0
-            ? message.max_retries
-            : undefined
+        const attempt = retryCount(message.attempt)
+        const maxAttempts = retryCount(message.max_retries)
         const http =
           typeof message.error_status === 'number' ? 'HTTP ' + message.error_status : undefined
         const reason = providerErrorMessage(message.message, message.error)

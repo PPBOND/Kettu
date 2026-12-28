@@ -4,6 +4,32 @@ import { useTranslation } from 'react-i18next'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
+import { canDownloadProjectFile, downloadProjectFile } from './download-project-file'
+
+export function ProjectDownloadButton({
+  projectPath,
+  path,
+}: {
+  projectPath: string
+  path: string
+}) {
+  const { t } = useTranslation('files')
+  const [saving, setSaving] = useState(false)
+  if (!canDownloadProjectFile(projectPath)) return null
+  return (
+    <button
+      type="button"
+      className="kp-btn"
+      disabled={saving}
+      onClick={() => {
+        setSaving(true)
+        void downloadProjectFile(projectPath, path).finally(() => setSaving(false))
+      }}
+    >
+      {t('preview.saveToComputer')}
+    </button>
+  )
+}
 
 /** Between a Markdown or SVG file drawn as it shows and its text in the editor. */
 export function PreviewEditToggle({

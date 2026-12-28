@@ -234,8 +234,8 @@ async function setup(items: number) {
     return save(...args)
   }
   const threads = memoryStore()
-  // Where the session's transcript ends, as another program left it.
-  const outsideTail = { uuid: 'tail-1' }
+  // Simulate readCodexTail's offset:digest marks, not legacy turn IDs.
+  const outsideTail = { uuid: '128:0123456789abcdef' }
   const sessions = new SessionManager({
     file,
     returned: returnedFile(dir, log),
@@ -464,7 +464,7 @@ describe('reopening a very large Codex session', () => {
       const first = await h.sessions.open(h.big)
       await h.sessions.close(h.big)
       const summary = h.sessions.summary(h.big)
-      h.outsideTail.uuid = 'tail-2'
+      h.outsideTail.uuid = '256:abcdef0123456789'
       const { opening } = await h.openHalfway()
       const message = h.sessions.queue(h.big, [{ type: 'text', text: 'Waits for the history' }])
       const refused = expect(message).rejects.toMatchObject({ code: 'busy' })

@@ -1408,8 +1408,12 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
   }
   const noProjectSessionOrder = parseSessionOrder(data.noProjectSessionOrder)
   const pinnedSessionOrder = parseSessionOrder(data.pinnedSessionOrder)
-  const pinnedProjectOrder = parsePinnedProjectOrder(data.pinnedProjectOrder)
-  const pinnedBotOrder = parsePinnedBotOrder(data.pinnedBotOrder)
+  const pinnedProjectOrder = parsePinnedOrder(
+    data.pinnedProjectOrder,
+    MAX_WORKTREE_REPO_PATH_CHARS,
+    MAX_PINNED_PROJECT_ORDER,
+  )
+  const pinnedBotOrder = parsePinnedOrder(data.pinnedBotOrder, 256, MAX_PINNED_BOT_ORDER)
   const followedMoves = Array.isArray(data.followedMoves) ? data.followedMoves.filter(isString) : []
   return {
     version: 1,
@@ -1437,7 +1441,7 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
   }
 }
 
-function parsePinnedBotOrder(value: unknown): string[] {
+function parsePinnedOrder(value: unknown, maxLength: number, maxItems: number): string[] {
   if (!Array.isArray(value)) return []
   const seen = new Set<string>()
   const out: string[] = []
@@ -1445,7 +1449,7 @@ function parsePinnedBotOrder(value: unknown): string[] {
     if (
       !isString(entry) ||
       entry === '' ||
-      entry.length > 256 ||
+      entry.length > maxLength ||
       entry.includes('\0') ||
       seen.has(entry)
     ) {
@@ -1453,28 +1457,7 @@ function parsePinnedBotOrder(value: unknown): string[] {
     }
     seen.add(entry)
     out.push(entry)
-    if (out.length >= MAX_PINNED_BOT_ORDER) break
-  }
-  return out
-}
-
-function parsePinnedProjectOrder(value: unknown): string[] {
-  if (!Array.isArray(value)) return []
-  const seen = new Set<string>()
-  const out: string[] = []
-  for (const entry of value) {
-    if (
-      !isString(entry) ||
-      entry === '' ||
-      entry.length > MAX_WORKTREE_REPO_PATH_CHARS ||
-      entry.includes('\0') ||
-      seen.has(entry)
-    ) {
-      continue
-    }
-    seen.add(entry)
-    out.push(entry)
-    if (out.length >= MAX_PINNED_PROJECT_ORDER) break
+    if (out.length >= maxItems) break
   }
   return out
 }
