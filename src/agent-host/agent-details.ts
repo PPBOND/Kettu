@@ -590,6 +590,18 @@ export function configLocations(
         { id: 'instructions', candidates: [p.join(folder, 'AGENTS.md')], env: null },
       ]
     }
+    case 'magpie': {
+      // Its history and notes; it has no settings or instructions file.
+      const moved = variable('ARCO_MAGPIE_HOME')
+      const local = variable('LOCALAPPDATA') ?? p.join(home, 'AppData', 'Local')
+      return [
+        {
+          id: 'folder',
+          candidates: [moved ?? p.join(local, 'ArcoMagpie')],
+          env: moved ? 'ARCO_MAGPIE_HOME' : null,
+        },
+      ]
+    }
     case 'poolside': {
       const xdg = variable('XDG_CONFIG_HOME')
       const folder = p.join(xdg ?? p.join(home, '.config'), 'poolside')

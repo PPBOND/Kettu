@@ -59,6 +59,7 @@ import { isSpeedOption, modelHasNoSpeeds } from '@shared/speed-option'
 import { buildBotStartOptions } from './sessions/bot-start-options'
 import { isBotRoutineTitle } from '@shared/prompt-headers'
 import { decideForkSuggestion, FORK_SUGGESTION_CONTEXT_LIMIT } from '@shared/prompt-suggestions'
+import { runsOnlyOnProviders } from '@shared/provider-only'
 import {
   autoArchiveRefusalMessage,
   checkAutoArchivePolicy,
@@ -12184,7 +12185,7 @@ export class SessionManager {
     }
     const cfg = this.deps.agentProviders?.getConfig(agentId)
     const officialDisabled = cfg?.officialDisabled === true
-    if (explicit !== undefined) {
+    if (explicit || (explicit === null && !runsOnlyOnProviders(agentId))) {
       if (explicit) {
         const explicitModel = explicit.model?.trim() ?? ''
         // Strip conflicting bare model keys when an explicit provider+model is chosen so stale
@@ -12306,6 +12307,10 @@ export class SessionManager {
           }
         }
       }
+    }
+    if (runsOnlyOnProviders(agentId)) {
+      const agent = this.deps.agents.name(agentId)
+      throw new HostError('agent_unavailable', t('session.needsProvider', { agent }))
     }
     const hasKettuTerminalWrite = cfg?.bindings.some((b) => b.terminal?.enabled) === true
     return {
@@ -26624,10 +26629,11 @@ export class SessionManager {
       next: toTarget(provider),
       hasTurns,
     })
-    if (harnessId === 'codex') {
+    if (harnessId === 'codex' || harnessId === 'magpie') {
       // Codex 0.174+ rejects changing a thread's model_provider on thread/resume (both across
-      // custom kettu_<id> providers and across official openai <-> kettu_<id>). Always start a
-      // fresh thread on the next turn and carry conversation history when turns exist.
+      // custom kettu_<id> providers and across official openai <-> kettu_<id>), and Magpie keeps
+      // the sessions of each gateway apart. Always start a fresh thread on the next turn and
+      // carry conversation history when turns exist.
       await this.letGo(live)
       if (!live.record.imported || hasTurns) {
         live.record.acpSessionId = ''

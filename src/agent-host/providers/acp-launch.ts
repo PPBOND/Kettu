@@ -6,6 +6,7 @@
 // or headers it has no setting for, reaches it through the protocol bridge instead and arrives
 // here as a bearer key with no headers.
 
+import { createHash } from 'node:crypto'
 import { stringify as stringifyToml } from '@decimalturn/toml-patch'
 import type { Platform } from '@shared/platform'
 import {
@@ -313,6 +314,43 @@ function deepagents(input: AcpProviderLaunchInput): AcpProviderLaunch {
   }
 }
 
+const MAGPIE_PROTOCOLS: Partial<Record<ProviderProtocol, string>> = {
+  anthropic: 'anthropic-messages',
+  responses: 'openai-responses',
+  chat: 'openai-completions',
+}
+/** The context windows it takes. */
+const MAGPIE_WINDOW = { least: 16_384, most: 4_000_000 }
+
+function magpie(input: AcpProviderLaunchInput): AcpProviderLaunch {
+  const protocol = MAGPIE_PROTOCOLS[input.protocol]
+  if (!protocol) return unsupported(input)
+  const url = new URL(input.baseUrl)
+  // It takes this computer only by its address.
+  if (url.hostname === 'localhost') url.hostname = '127.0.0.1'
+  const { origin, host } = url
+  const window = input.contextWindow
+  // It ties a data folder to one gateway, so each has a folder of its own, beside those of other
+  // apps that run it. Another key or protocol of the gateway goes on with the same sessions.
+  const name = host.replace(/[^a-z0-9]+/gi, '-').slice(0, 60)
+  const hash = createHash('sha256').update(origin).digest('hex').slice(0, 8)
+  return {
+    env: {
+      MAGPIE_BASE_URL: origin,
+      MAGPIE_API_KEY: input.token ?? KEYLESS,
+      // A key file of the user's own would be read in place of the key.
+      MAGPIE_KEY_FILE: '',
+      MAGPIE_PROTOCOL: protocol,
+      ARCO_MAGPIE_PROFILE: `kettu-${name}-${hash}`,
+      ...(window && window >= MAGPIE_WINDOW.least && window <= MAGPIE_WINDOW.most
+        ? { MAGPIE_CONTEXT_WINDOW: String(window) }
+        : {}),
+    },
+    // It reads its models from the gateway, and a session it goes on with keeps the one it had.
+    acpModel: input.model,
+  }
+}
+
 /** The launch for a plain ACP harness on a provider, or null for a harness that is not one. */
 export function buildAcpProviderLaunch(input: AcpProviderLaunchInput): AcpProviderLaunch | null {
   switch (input.harnessId) {
@@ -332,6 +370,8 @@ export function buildAcpProviderLaunch(input: AcpProviderLaunchInput): AcpProvid
       return glm(input)
     case 'deepagents':
       return deepagents(input)
+    case 'magpie':
+      return magpie(input)
     case 'antigravity':
       return antigravity(input)
     case 'hermes':

@@ -382,6 +382,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
   'fast-agent': acpProfile(LIMITS_PROVIDER_MANAGED),
   goose: acpProfile(LIMITS_PROVIDER_MANAGED),
   harn: acpProfile(LIMITS_PROVIDER_MANAGED),
+  magpie: acpProfile(LIMITS_PROVIDER_MANAGED),
   minion: acpProfile(LIMITS_PROVIDER_MANAGED),
   sigit: acpProfile(LIMITS_PROVIDER_MANAGED),
   vtcode: acpProfile(LIMITS_PROVIDER_MANAGED),

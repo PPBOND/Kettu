@@ -1677,6 +1677,56 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     expect(reenabled.officialDisabled).toBeUndefined()
   })
 
+  it('never gives a harness without an account of its own a source besides its providers', async () => {
+    const root = await makeTempDir()
+    const gateway = makeProvider({ endpoints: { anthropic: 'https://gw.example.com' } })
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
+      codex: { bindings: [], defaultSelection: { kind: 'official' } },
+    }
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'magpie' || id === 'codex' ? id : null),
+        nameOf: () => 'Magpie',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['magpie', 'codex'],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'win32',
+      home: root,
+      port: {
+        listProviders: async () => [gateway],
+        getProvider: async (id) => (id === gateway.id ? gateway : null),
+        getProviderSync: (id) => (id === gateway.id ? gateway : null),
+        listPresets: async () => [],
+        readProviderKey: async () => 'sk-test',
+        importProvider: async () => gateway,
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => randomBytes(32),
+      }),
+    })
+    expect(manager.allConfigs()).toEqual({
+      codex: { bindings: [], defaultSelection: { kind: 'official' } },
+      magpie: { bindings: [], officialDisabled: true },
+    })
+    expect(manager.isOfficialDisabled('magpie')).toBe(true)
+    expect(manager.isOfficialDisabled('codex')).toBe(false)
+    // The first provider turned on is what a new session starts on.
+    const on = await manager.setSelectedProviders('magpie', [{ providerId: gateway.id }])
+    expect(on.defaultSelection).toMatchObject({ kind: 'provider', providerId: gateway.id })
+    expect((await manager.setOfficialDisabled('magpie', false)).officialDisabled).toBe(true)
+  })
+
   it('keeps one binding, the user own, when a provider gets the id of another one', async () => {
     const root = await makeTempDir()
     const listed = new Set(['new', 'same-name'])

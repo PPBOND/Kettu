@@ -1219,6 +1219,24 @@ describe('resolveSessionAlwaysAllowAction (#3312)', () => {
     ).toBe('ask')
   })
 
+  it("ranks Magpie's Auto as asking, whatever the same name means elsewhere", () => {
+    const offered = ['read-only', 'auto', 'accept-edits', 'full-access']
+    expect(offered.map((mode) => permissionModeRank('magpie', mode))).toEqual([1, 1, 2, 4])
+    expect(fullAccessModeId('magpie')).toBe('full-access')
+    expect(normalizeModeAlias('magpie', 'ask')).toBe('auto')
+    const step = (level: 'ask' | 'accept-edits' | 'auto' | 'full-access') =>
+      resolveWorkflowStepPermission({
+        policy: { source: 'explicit', level },
+        targetAgentId: 'magpie',
+        targetConfig: [modeSelect('auto', offered)],
+      }).mode?.value
+    expect(step('ask')).toBe('auto')
+    // Nothing between editing and Full access, so work held to Auto still asks for commands.
+    expect(step('auto')).toBe('accept-edits')
+    expect(step('full-access')).toBe('full-access')
+    expect(botModeAllowedByCeiling('magpie', 'accept-edits', 'read')).toBe(false)
+  })
+
   it('ranks Factory Droid autonomy_level modes conservatively without elevating auto-high to Full access (#12895)', () => {
     const DROID_CHOICES = ['spec', 'normal', 'auto-low', 'auto-medium', 'auto-high']
     const droidSelect = (value: string) => modeSelect(value, DROID_CHOICES, DROID_MODE_OPTION_ID)

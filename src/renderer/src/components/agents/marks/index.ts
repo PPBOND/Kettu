@@ -37,6 +37,7 @@ import * as hermes from './hermes'
 import * as kilo from './kilo'
 import * as kimchi from './kimchi'
 import * as kimi from './kimi'
+import * as magpie from './magpie'
 import * as minimax from './minimax'
 import * as minion from './minion'
 import * as muse from './muse'
@@ -110,6 +111,7 @@ export const AGENT_MARKS: Record<HarnessId, AgentMarkModule> = {
   'cortex-code': cortexCode,
   'corust-agent': corustAgent,
   'crow-cli': crowCli,
+  magpie,
   junie,
   'mistral-vibe': mistralVibe,
   poolside,

@@ -197,6 +197,7 @@ Native integrations for **Claude Code, Codex, OpenCode, Pi, Cline, DeepSeek Harn
 | [Dirac](https://dirac.run)                                          | [Kimchi](https://kimchi.dev)                                                | [Nova](https://www.compassap.ai/portfolio/nova.html)            | [Poolside](https://poolside.ai)                                                     |
 | [siGit Code](https://github.com/getsigit/sigit)                     | [Stakpak](https://stakpak.dev)                                              | [VT Code](https://github.com/vinhnx/VTCode)                     | [Kiro CLI](https://kiro.dev/docs/cli/)                                              |
 | [TRAE CLI](https://docs.trae.cn/cli)                                | [DevEco Code](https://www.npmjs.com/package/@deveco/deveco-code)            | [Doubao CLI](https://www.doubao.com/work/docs/zh-cn/doubao-cli) | [GitLab Duo](https://docs.gitlab.com/user/gitlab_duo_cli/)                          |
+| [Magpie](https://github.com/PPBOND/magpie-harness)                  |                                                                             |                                                                 |                                                                                     |
 
 </details>
 

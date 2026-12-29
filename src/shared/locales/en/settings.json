@@ -5236,6 +5236,8 @@
       "off": "Stays on the version it runs, and offers each new version the ACP Registry lists.",
       "updated": "Updated from {{from}} to {{to}} {{ago}}",
       "wentBack": "Went back from {{from}} to {{to}} {{ago}}: the ACP Registry withdrew {{from}}",
+      "onReleases": "Installs its newest release in the background; takes effect on next start.",
+      "offReleases": "Stays on the version it runs, and offers each new release.",
       "onKettu": "Installs Kettu’s recommended version in the background; takes effect on next start.",
       "offKettu": "Stays on the version it runs, and offers each new version Kettu's checks recommend.",
       "onSdk": "Updates the SDK in the background without touching your {{command}}; takes effect on next start.",

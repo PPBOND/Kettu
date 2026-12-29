@@ -493,7 +493,11 @@ export const ACP_PROVIDERS_DRIVER: HostedDriver = {
     }
     return new FolderConnections({
       shared: true,
-      make: () => start({ env: context.env }),
+      make: () =>
+        start({
+          env: context.env,
+          ...(context.def.idleEnv ? { overrides: context.def.idleEnv } : {}),
+        }),
       makeForProvider: (_held, launch, cwd, signal) =>
         startOnRun(
           context.providerRuns,

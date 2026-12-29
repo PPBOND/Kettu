@@ -69,6 +69,7 @@
     "cannotList": "{{agent}} cannot list its sessions",
     "notInAgent": "{{agent}} has no such session for this folder. It may have been deleted.",
     "configBetweenTurns": "{{option}} changes between turns",
+    "needsProvider": "{{agent}} runs on a model provider. Turn one on or add one in Settings › Agents › {{agent}}.",
     "providerHandoffWhileRunning": "Switching across protocols or between official login and a model provider requires handing off to a new native session. Wait for the current turn to finish or start a new session.",
     "ultracodeDescription": "Workflows for big tasks",
     "fastDescription": "Faster output, uses more",

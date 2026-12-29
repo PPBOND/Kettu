@@ -1227,8 +1227,8 @@ export interface AgentStatus {
   update: AgentUpdate | null // from the last update check; null when up to date or unchecked
   // When that check finished; null for a binary agent unless Kettu installed it from the registry
   updateCheckedAt: number | null
-  // How Kettu's own install of a harness follows the version it is given, from the ACP Registry or
-  // Kettu's compatibility manifest (`follows`): whether it updates by itself, its last move, when
+  // How Kettu's own install of a harness follows the version it is given, from the ACP Registry,
+  // its own releases or Kettu's compatibility manifest (`follows`): whether it updates by itself, its last move, when
   // and why (`withdrawn` when it went back to an older version), whether the update on offer
   // goes back to an older version, and why, and whether it is an archive without a SHA-256 for
   // this platform (`noChecksum`), which only installs by hand. Null for the other harnesses, and
@@ -1244,7 +1244,7 @@ export interface AgentStatus {
     } | null
     back: boolean
     backReason?: VersionMoveReason
-    follows?: 'registry' | 'kettu'
+    follows?: 'registry' | 'releases' | 'kettu'
     noChecksum?: true
   } | null
   // The user's own program is a version Kettu's compatibility manifest says does not work:

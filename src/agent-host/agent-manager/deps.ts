@@ -44,7 +44,8 @@ import type {
   ManifestBinaryInstallOptions,
 } from '../manifest-binary-update'
 import type { ProxyHealthMonitor } from '../proxy-health'
-import type { RegistryAgents, RegistryFetchOptions } from '../registry'
+import type { RegistryAgents } from '../registry'
+import type { ListingFetchOptions } from '../release-listing'
 import { QUIT_AGENT_STOP_MS } from '../quit'
 import type { HostNetwork } from '../network'
 import type { EnvironmentService } from '../shell-env'
@@ -342,7 +343,7 @@ export interface AgentManagerDeps extends DriverOverrides {
   /** Reads a vendor's official HTTP release version endpoint for standalone/script installs. */
   fetchProgramLatest?(options: ProgramLatestOptions): Promise<string>
   /** Reads the ACP Registry's listing, whose versions the harnesses Kettu installs follow. */
-  fetchRegistry?(options: RegistryFetchOptions): Promise<RegistryAgents>
+  fetchRegistry?(options: ListingFetchOptions): Promise<RegistryAgents>
   /** Reads the body of Kettu's harness compatibility manifest from its download service. */
   fetchManifest?(options: ManifestFetchOptions): Promise<string>
   /** The keys the manifest's signature is checked against; the bundled ones by default. */

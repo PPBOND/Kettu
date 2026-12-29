@@ -6,6 +6,7 @@ import { antigravityListedEffortGroup } from './antigravity-provider-models'
 import { documentedClaudeEfforts } from './claude-efforts'
 import { applyRememberedEffort, carriedEffort, normalizeEffortOption } from './effort'
 import { piClaudeLevels } from './pi-levels'
+import { magpieTakesGateway } from './provider-only'
 import {
   hasOwnLevels,
   listedByOpenCode,
@@ -190,6 +191,8 @@ export const HARNESS_SUPPORTED_PROTOCOLS: Partial<Record<HarnessId, readonly Pro
     // Its Anthropic transport needs a package that Hermes installs on first use, which a session on
     // a model API never may; an Anthropic or Gemini provider goes through the bridge.
     hermes: ['chat', 'responses'],
+    // Its own protocol first, on which it also keeps a dictionary that shrinks its requests.
+    magpie: ['anthropic', 'responses', 'chat'],
   }
 
 /** What a harness can send on one protocol on its own, from its own settings. */
@@ -481,6 +484,11 @@ export const HARNESS_PROTOCOL_LIMITS: Partial<
     chat: { auth: BEARER, headers: false },
   },
   poolside: { chat: { auth: BEARER, headers: false } },
+  magpie: {
+    anthropic: { auth: BEARER, headers: false, endpoint: magpieTakesGateway },
+    responses: { auth: BEARER, headers: false, endpoint: magpieTakesGateway },
+    chat: { auth: BEARER, headers: false, endpoint: magpieTakesGateway },
+  },
   dirac: { chat: { auth: BEARER, headers: false } },
   sigit: { chat: { auth: BEARER, headers: false } },
   // Its gateway sends a bearer key or any header, and adds the API version to the address itself.
@@ -544,6 +552,8 @@ const DIRECT_ONLY_HARNESSES: ReadonlySet<HarnessId> = new Set<HarnessId>([
   'opencode',
   'pi',
   'deepseek',
+  // It ties its history to the gateway's address, and the bridge's changes with each start.
+  'magpie',
 ])
 
 export function supportedProtocolsForHarness(harnessId: HarnessId): readonly ProviderProtocol[] {
@@ -1168,6 +1178,7 @@ const DEEPSEEK_EFFORT_LEVELS: readonly string[] = [
   'max',
 ]
 const DEEPSEEK_DEFAULT_EFFORT_LEVELS: readonly string[] = ['off', 'low', 'high', 'max']
+const MAGPIE_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max']
 const JUNIE_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh']
 const JUNIE_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
 const CODEBUDDY_EFFORT_LEVELS: readonly string[] = [
@@ -1452,6 +1463,9 @@ export function providerModelEffortLevels(
       if (model?.reasoning === true) return [...HERMES_DEFAULT_EFFORT_LEVELS]
       return []
     }
+    case 'magpie':
+      // It offers the levels its gateway lists for the model, and none for one without any.
+      return normalize(model?.reasoningLevels ?? [], MAGPIE_EFFORT_LEVELS)
     case 'goose': {
       if (model?.reasoningLevels && model.reasoningLevels.length > 0) {
         const levels = normalize(model.reasoningLevels, GOOSE_EFFORT_LEVELS, {

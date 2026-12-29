@@ -5150,6 +5150,8 @@
       "off": "停在当前版本，ACP Registry 列出新版本时提示更新。",
       "updated": "{{ago}}从 {{from}} 更新到 {{to}}",
       "wentBack": "{{ago}}从 {{from}} 换回 {{to}}：ACP Registry 撤回了 {{from}}",
+      "onReleases": "后台安装它发布的最新版本，不影响运行中会话，下次启动生效。",
+      "offReleases": "停在当前版本，它发布新版本时提示更新。",
       "onKettu": "后台安装 Kettu 推荐版本，不影响运行中会话，下次启动生效。",
       "offKettu": "停在当前版本，Kettu 检查后推荐新版本时提示更新。",
       "onSdk": "后台更新驱动 SDK，不改动你的 {{command}}；下次启动生效。",

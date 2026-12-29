@@ -10,6 +10,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus } from '@shared/agent-host'
 import { signsInWithKeyOnly } from '@shared/agents'
+import { runsOnlyOnProviders } from '@shared/provider-only'
 import type { AgentId } from '@shared/thread'
 import { AgentTile } from '@renderer/components/agents/agent-mark'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -427,7 +428,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
           </p>
         )}
 
-        {officialDisabled && !accountExpanded ? (
+        {runsOnlyOnProviders(status.harnessId) ? null : officialDisabled && !accountExpanded ? (
           <section className="k-group" aria-label={t('agents.account')}>
             <GroupLabel
               group={{

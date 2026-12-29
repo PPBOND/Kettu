@@ -57,6 +57,9 @@ function acp(said: Said): boolean {
   )
 }
 
+/** Magpie looks a session up by its id alone, and answers with its database's own words. */
+const MAGPIE_NOT_FOUND = /^\W*query returned no rows\W*$/i
+
 /** How an agent says that it does not have a session, where that is not ACP's way. */
 const SAYS_MISSING: Partial<Record<HarnessId, (said: Said) => boolean>> = {
   // Its connection gives a query that closed without an answer the same code, which says nothing.
@@ -66,6 +69,7 @@ const SAYS_MISSING: Partial<Record<HarnessId, (said: Said) => boolean>> = {
   opencode: (said) =>
     (said.data as { tag?: unknown } | null | undefined)?.tag === 'SessionNotFoundError' ||
     acp(said),
+  magpie: (said) => MAGPIE_NOT_FOUND.test(said.text) || acp(said),
 }
 
 export function resumeFailure(agentId: AgentId, sessionId: string, error: unknown): ResumeFailure {
@@ -112,5 +116,6 @@ export function sessionGone(agentId: AgentId, sessionId: string, error: unknown)
   const text = sessionId === '' ? error.message : error.message.replaceAll(sessionId, '<id>')
   if (error.code === RESOURCE_NOT_FOUND) return failure === 'missing' || !OTHER_NOT_FOUND.test(text)
   if (failure !== 'missing') return false
+  if (harnessOf(agentId) === 'magpie' && MAGPIE_NOT_FOUND.test(text)) return true
   return text.includes('<id>') || mentions(error.data, sessionId) || ONLY_NOT_FOUND.test(text)
 }

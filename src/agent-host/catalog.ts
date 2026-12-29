@@ -45,6 +45,7 @@ import { GEMINI } from './agents/gemini'
 import { GITLAB_DUO } from './agents/gitlab-duo'
 import { GLM } from './agents/glm'
 import { GOOSE } from './agents/goose'
+import { MAGPIE } from './agents/magpie'
 import { GROK } from './agents/grok'
 import { HERMES } from './agents/hermes'
 import { DEVECO } from './agents/deveco'
@@ -235,6 +236,11 @@ export interface AgentDefinition {
   requiresUv?: string
   /** Variables every launch adds. */
   env?: Record<string, string>
+  /**
+   * Variables over all others for the process that runs no session on a model provider, which a
+   * harness without an account of its own does not start without.
+   */
+  idleEnv?: Readonly<Record<string, string>>
   /** Variables the launch of an added agent adds, which keep it apart from the default agent. */
   addedEnv?: Record<string, string>
   /**
@@ -457,6 +463,7 @@ export {
   DEVECO,
   DOUBAO,
   GITLAB_DUO,
+  MAGPIE,
 }
 
 /** The catalog; the fake agent exists only when main passes its path. */
@@ -514,6 +521,7 @@ export function buildCatalog(fakeAgentPath: string | null): AgentDefinition[] {
     DEVECO,
     DOUBAO,
     GITLAB_DUO,
+    MAGPIE,
   ]
   if (fakeAgentPath) {
     // Dev/test override: back listed built-in harnesses with the fake agent while keeping each

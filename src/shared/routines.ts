@@ -49,6 +49,8 @@ const SCOPE_ASKING_MODES: Partial<
   trae: { read: 'plan', edit: 'default', commands: 'default' },
   doubao: { read: 'plan', edit: 'default', commands: 'default' },
   'gitlab-duo': { read: 'plan', edit: 'build', commands: 'build' },
+  // Its `auto` asks before each edit, command and tool.
+  magpie: { read: 'read-only', edit: 'auto', commands: 'auto' },
   // Its other mode asks too, so more than reading keeps the one the user chose.
   cline: { read: 'plan' },
   'fake-agent': { read: 'ask', edit: 'ask', commands: 'ask' },

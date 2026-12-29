@@ -58,6 +58,7 @@ export type HarnessId =
   | 'deveco'
   | 'doubao'
   | 'gitlab-duo'
+  | 'magpie'
   // What an agent a plugin adds runs on: each has a program of its own, so this id alone names no
   // harness that starts. A plugin's questions to a model provider are recorded under it too.
   | 'plugin'
@@ -121,6 +122,7 @@ export const HARNESS_IDS: readonly HarnessId[] = [
   'deveco',
   'doubao',
   'gitlab-duo',
+  'magpie',
   'plugin',
   'external',
   'fake-agent',

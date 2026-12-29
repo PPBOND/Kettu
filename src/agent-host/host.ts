@@ -13440,7 +13440,7 @@ export class AgentHost {
           .catch(() => {})
         return { provider: result.provider, agentId: input.agentId }
       },
-      'agentProviders.listAll': () => ({ ...this.agentProvidersData.agents }),
+      'agentProviders.listAll': () => this.agentProviders.allConfigs(),
       'agentProviders.get': ({ agentId }) => this.agentProviders.getConfig(agentId),
       'agentProviders.setSelected': ({ agentId, selections }) =>
         this.agentProviders.setSelectedProviders(agentId, selections),

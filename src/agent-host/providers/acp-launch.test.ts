@@ -805,6 +805,30 @@ describe('the other plain ACP harnesses', () => {
     })
   })
 
+  it('magpie takes the origin of its gateway, and a data folder that goes with it', () => {
+    const { env, acpModel, args } = launch('magpie', 'anthropic', { contextWindow: 200000 })
+    expect(env).toEqual({
+      MAGPIE_BASE_URL: 'https://api.example.com',
+      MAGPIE_API_KEY: SECRET,
+      MAGPIE_KEY_FILE: '',
+      MAGPIE_PROTOCOL: 'anthropic-messages',
+      ARCO_MAGPIE_PROFILE: expect.stringMatching(/^kettu-api-example-com-[0-9a-f]{8}$/),
+      MAGPIE_CONTEXT_WINDOW: '200000',
+    })
+    expect(acpModel).toBe('example-model')
+    expect(args).toBeUndefined()
+    const profile = (baseUrl: string, protocol: ProviderProtocol = 'chat') =>
+      launch('magpie', protocol, { baseUrl }).env.ARCO_MAGPIE_PROFILE
+    // Its history goes on over another protocol of the gateway, and never at another gateway.
+    expect(profile('https://api.example.com/v1')).toBe(env.ARCO_MAGPIE_PROFILE)
+    expect(profile('https://api-example.com')).not.toBe(env.ARCO_MAGPIE_PROFILE)
+    expect(launch('magpie', 'chat', { baseUrl: 'http://localhost:3425/v1' }).env).toMatchObject({
+      MAGPIE_BASE_URL: 'http://127.0.0.1:3425',
+      MAGPIE_PROTOCOL: 'openai-completions',
+    })
+    expect(() => launch('magpie', 'gemini')).toThrow('cannot use')
+  })
+
   it('refuses a protocol the harness has no setting for', () => {
     expect(() => launch('poolside', 'anthropic')).toThrow('cannot use')
   })

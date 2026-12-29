@@ -120,6 +120,24 @@ const DROID_LABELS: Readonly<Record<(typeof DROID_MODES)[number], ModeLabel>> = 
   },
 }
 
+// Magpie's ACP modes, ordered narrow to wide, by the names it gives them.
+const MAGPIE_MODES = ['read-only', 'auto', 'accept-edits', 'full-access'] as const
+const MAGPIE_LABELS: Readonly<Record<(typeof MAGPIE_MODES)[number], ModeLabel>> = {
+  'read-only': { name: 'Read Only', description: 'Read files in the folder and change nothing.' },
+  auto: {
+    name: 'Ask every time',
+    description: 'Ask before editing files, running commands and using tools.',
+  },
+  'accept-edits': {
+    name: 'Accept edits',
+    description: 'Edit files in the folder without asking. Ask before commands and tools.',
+  },
+  'full-access': {
+    name: 'Full Access',
+    description: 'Edit files, run commands and use tools and the desktop without asking.',
+  },
+}
+
 // The modes each harness's mode menu offers, narrow to wide.
 const OFFERED: Record<RankedHarness, readonly string[]> = {
   'claude-code': availableModes(true),
@@ -131,6 +149,7 @@ const OFFERED: Record<RankedHarness, readonly string[]> = {
   pi: PI_MODES,
   omp: OMP_MODES,
   droid: DROID_MODES,
+  magpie: MAGPIE_MODES,
 }
 
 // A plan mode ends its turn waiting for the user to approve the plan.
@@ -338,6 +357,8 @@ export function defaultMode(harness: RankedHarness): string {
       return DEFAULT_OMP_MODE
     case 'droid':
       return 'normal'
+    case 'magpie':
+      return 'auto'
     case 'claude-code':
       return 'default'
   }
@@ -414,6 +435,10 @@ export function modeLabel(harness: RankedHarness, mode: string): ModeLabel {
     case 'droid':
       return Object.hasOwn(DROID_LABELS, mode)
         ? DROID_LABELS[mode as (typeof DROID_MODES)[number]]
+        : { name: mode, description: '' }
+    case 'magpie':
+      return Object.hasOwn(MAGPIE_LABELS, mode)
+        ? MAGPIE_LABELS[mode as (typeof MAGPIE_MODES)[number]]
         : { name: mode, description: '' }
   }
 }

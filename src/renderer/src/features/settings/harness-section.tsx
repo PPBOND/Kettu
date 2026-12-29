@@ -814,9 +814,16 @@ const SWITCH_BACK_LINE = {
   bundled: 'harnesses.switchBack.lineBundled',
 } as const satisfies Record<VersionMoveReason, string>
 
+/** What the switch says, by where the harness's versions come from. */
+const FOLLOWS = {
+  registry: { on: 'harnesses.autoUpdate.on', off: 'harnesses.autoUpdate.off' },
+  releases: { on: 'harnesses.autoUpdate.onReleases', off: 'harnesses.autoUpdate.offReleases' },
+  kettu: { on: 'harnesses.autoUpdate.onKettu', off: 'harnesses.autoUpdate.offKettu' },
+} as const
+
 /**
  * The switch for Kettu's own install of a harness to follow its target by itself, from the ACP
- * Registry or Kettu's checks, and the last move it made: an update, or a switch back after a
+ * Registry, its own releases or Kettu's checks, and the last move it made: an update, or a switch back after a
  * withdrawal, and why. A version without a checksum, which it does not install, is offered here
  * by hand.
  */
@@ -828,7 +835,7 @@ function AutomaticUpdatesRow({ status }: { status: AgentStatus }) {
   if (!automatic) return null
   const { moved } = automatic
   const ago = moved ? mediumAgo(moved.at, now) : ''
-  const kettu = automatic.follows === 'kettu'
+  const { on, off } = FOLLOWS[automatic.follows ?? 'registry']
   const sdk = status.package?.isSdk === true
   const command = status.cli?.command ?? status.harnessName
   const unchecked =
@@ -839,7 +846,7 @@ function AutomaticUpdatesRow({ status }: { status: AgentStatus }) {
     : !automatic.on
       ? sdk
         ? t('harnesses.autoUpdate.offSdk', { command })
-        : t(kettu ? 'harnesses.autoUpdate.offKettu' : 'harnesses.autoUpdate.off')
+        : t(off)
       : moved
         ? t(
             moved.withdrawn
@@ -853,7 +860,7 @@ function AutomaticUpdatesRow({ status }: { status: AgentStatus }) {
           )
         : sdk
           ? t('harnesses.autoUpdate.onSdk', { command })
-          : t(kettu ? 'harnesses.autoUpdate.onKettu' : 'harnesses.autoUpdate.on')
+          : t(on)
   return (
     <RowFrame
       id="auto-update"

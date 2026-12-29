@@ -25,6 +25,7 @@ describe('resumeFailure', () => {
     ['deepseek', said(`session "${ID}" not found`, -32603)],
     ['gemini', said('Resource not found', -32002, { uri: ID })],
     ['gemini', said(`Session not found: ${ID}`, -32603)],
+    ['magpie', said('Query returned no rows', -32603)],
     ['fake-agent', said(`Resource not found: ${ID}`, -32002)],
   ])('%s says it does not have the session: %s', (agent, error) => {
     expect(resumeFailure(agent, ID, error)).toBe('missing')
@@ -97,6 +98,7 @@ describe('sessionGone', () => {
     ['gemini', said('Resource not found', -32002, { uri: ID })],
     ['gemini', said('Not here', -32002)],
     ['claude-code', said('Query closed before response received', -32002)],
+    ['magpie', said('Query returned no rows', -32603)],
   ])('%s no longer has it: %s', (agent, error) => {
     expect(sessionGone(agent, ID, error)).toBe(true)
   })

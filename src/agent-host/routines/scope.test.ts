@@ -168,6 +168,7 @@ describe('askingModeForScope', () => {
       trae: ['plan', 'default', 'default'],
       doubao: ['plan', 'default', 'default'],
       'gitlab-duo': ['plan', 'build', 'build'],
+      magpie: ['read-only', 'auto', 'auto'],
       cline: ['plan', null, null],
       'fake-agent': ['ask', 'ask', 'ask'],
     })

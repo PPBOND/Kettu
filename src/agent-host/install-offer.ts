@@ -15,6 +15,7 @@ import type { Platform } from '@shared/platform'
 import { routeFolder, type InstallPlan } from './binary-install'
 import type { AdapterPlan, AgentDefinition } from './catalog'
 import { followsRegistry } from './registry'
+import { listsOwnReleases } from './release-listing'
 import { satisfiesNode, type NodeProbe } from './shell-env'
 import { compareVersions } from './versions'
 
@@ -157,7 +158,10 @@ function planRoute(input: OfferInput, plan: InstallPlan): InstallRoute {
       details: {
         what: { kind: 'archive', name: plan.label },
         version: plan.archive.version,
-        source: followsRegistry(def) ? { kind: 'registry', url } : { kind: 'vendor', url },
+        source: {
+          kind: followsRegistry(def) && !listsOwnReleases(def) ? 'registry' : 'vendor',
+          url,
+        },
         folder: p.join(input.root, def.id),
         size: null,
         needs: [],

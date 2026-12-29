@@ -12,6 +12,7 @@ import {
   type DiscoveredConfigProvider,
 } from '@shared/agent-providers'
 import { createAndBindAgentProvider } from '@shared/provider-agent-bind'
+import { runsOnlyOnProviders } from '@shared/provider-only'
 import {
   freeProviderName,
   type ModelProvider,
@@ -184,6 +185,11 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
   )
 
   const presets = useMemo(() => libraryState.presets?.presets ?? [], [libraryState.presets])
+  // Magpie runs on the service of the same name, so its address is asked for at once.
+  const ownPreset = status.harnessId === 'magpie' && presets.find(({ id }) => id === 'magpie')
+  const ownStart: AddProviderStart = ownPreset
+    ? { kind: 'preset', preset: ownPreset }
+    : { kind: 'pick' }
   const openAdd = (start: AddProviderStart = { kind: 'pick' }) => {
     if (!libraryState.presets && !libraryState.loading) {
       void loadHostProviders({ hostId, request })
@@ -254,6 +260,8 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
 
   if (!supported) return status.modelApiReason ? <ModelApiReasonLine status={status} /> : null
 
+  // One that only runs on a provider has no source of its own to turn on.
+  const noOwnSource = runsOnlyOnProviders(status.harnessId)
   const officialDisabled = config.officialDisabled === true
   const isOfficialOpen = expandedId === AGENT_OFFICIAL_ROW_ID
   const isNativeProviders = usesModelProviders(status)
@@ -319,7 +327,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
           </Notice>
         ) : (
           <div className="kmp-card" role="status" aria-label={t('agents.modelProviders.reading')}>
-            {[officialTitle, null, null].map((title, row) => (
+            {[noOwnSource ? null : officialTitle, null, null].map((title, row) => (
               <div key={row} className="kmp-arow">
                 <div className="kmp-arow__main kmp-arow__main--compact">
                   <Skel shape="mark" />
@@ -340,7 +348,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
   }
 
   const openRow = (rowId: string) => (open: boolean) => setExpandedId(open ? rowId : null)
-  const officialRow = gateway ? (
+  const officialRow = noOwnSource ? null : gateway ? (
     <AgentGatewayRow
       key={AGENT_OFFICIAL_ROW_ID}
       status={status}
@@ -430,23 +438,25 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
           </div>
         )}
 
-        <div ref={attachAgentProvidersGlide} className="kmp-card kmp-glide">
-          {officialRow}
-          {providers.map((provider) => (
-            <AgentProviderRow
-              key={provider.id}
-              status={status}
-              provider={provider}
-              binding={bindingById.get(provider.id) ?? null}
-              hostId={hostId}
-              open={expandedId === provider.id}
-              busy={isRowBusy(provider.id)}
-              onOpenChange={openRow(provider.id)}
-              onToggle={(on) => void toggleProvider(provider, on)}
-              onPatch={(patch) => void patchBinding(provider, patch)}
-            />
-          ))}
-        </div>
+        {(officialRow || providers.length > 0) && (
+          <div ref={attachAgentProvidersGlide} className="kmp-card kmp-glide">
+            {officialRow}
+            {providers.map((provider) => (
+              <AgentProviderRow
+                key={provider.id}
+                status={status}
+                provider={provider}
+                binding={bindingById.get(provider.id) ?? null}
+                hostId={hostId}
+                open={expandedId === provider.id}
+                busy={isRowBusy(provider.id)}
+                onOpenChange={openRow(provider.id)}
+                onToggle={(on) => void toggleProvider(provider, on)}
+                onPatch={(patch) => void patchBinding(provider, patch)}
+              />
+            ))}
+          </div>
+        )}
 
         {gateway && (
           <GatewayFootnote
@@ -458,7 +468,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
           <p className="kmp-agent-foot">
             <span>
               {t('agents.modelProviders.emptyLead')}
-              <button type="button" className="kmp-link" onClick={() => openAdd()}>
+              <button type="button" className="kmp-link" onClick={() => openAdd(ownStart)}>
                 {t('agents.modelProviders.emptyAdd')}
               </button>
               {t('agents.modelProviders.emptyTail')}

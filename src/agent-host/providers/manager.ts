@@ -21,6 +21,7 @@ import {
   supportsModelProviders,
 } from '@shared/agent-providers'
 import type { Platform } from '@shared/platform'
+import { PROVIDER_ONLY_HARNESSES, runsOnlyOnProviders } from '@shared/provider-only'
 import {
   defaultProviderModelId,
   freeProviderName,
@@ -263,7 +264,14 @@ export class AgentProviderManager {
   }
 
   getConfig(agentId: AgentId): AgentProvidersConfig {
-    return this.deps.persistence.read(agentId)
+    const config = this.deps.persistence.read(agentId)
+    return runsOnlyOnProviders(agentId) ? { ...config, officialDisabled: true } : config
+  }
+
+  /** The config of every agent that has one, and of those that run on a provider alone. */
+  allConfigs(): Partial<Record<AgentId, AgentProvidersConfig>> {
+    const own = [...PROVIDER_ONLY_HARNESSES].map((id) => [id, this.getConfig(id)] as const)
+    return { ...this.deps.persistence.readAll(), ...Object.fromEntries(own) }
   }
 
   /** Whether official/native source is disabled for `agentId`. */
@@ -1364,8 +1372,9 @@ export class AgentProviderManager {
 
   private async applySetOfficialDisabled(
     agentId: AgentId,
-    disabled: boolean,
+    wanted: boolean,
   ): Promise<AgentProvidersConfig> {
+    const disabled = wanted || runsOnlyOnProviders(agentId)
     const ctx = this.terminalContext(agentId)
     const current = this.getConfig(agentId)
     let defaultSelection = current.defaultSelection ?? null

@@ -72,6 +72,7 @@ export type RankedHarness =
   | 'pi'
   | 'omp'
   | 'droid'
+  | 'magpie'
 
 /** Collaboration option id used by Codex for plan mode alongside its permission mode. */
 export const CODEX_COLLABORATION_OPTION_ID = 'collaboration_mode'
@@ -151,6 +152,13 @@ const MODE_RANKS: Record<RankedHarness, Readonly<Record<string, ModeRank>>> = {
     'auto-medium': 2,
     'auto-high': 3,
   },
+  // Its `auto` is named Ask every time, and asks before each edit, command and tool.
+  magpie: {
+    'read-only': 1,
+    auto: 1,
+    'accept-edits': 2,
+    'full-access': 4,
+  },
 }
 
 /** Modes offered by each ranked harness, ordered narrow to wide (matching agent menus). */
@@ -164,6 +172,7 @@ const RANKED_MODES: Record<RankedHarness, readonly string[]> = {
   pi: ['default', 'accept-edits', 'auto', 'plan', 'full-access'],
   omp: ['default', 'auto', 'plan', 'full-access'],
   droid: ['normal', 'auto-low', 'auto-medium', 'spec', 'auto-high'],
+  magpie: ['read-only', 'auto', 'accept-edits', 'full-access'],
 }
 
 export function isRankedHarness(harness: HarnessId): harness is RankedHarness {
@@ -188,6 +197,8 @@ export function fullAccessModeId(harness: RankedHarness): string | null {
     case 'pi':
       return 'full-access'
     case 'omp':
+      return 'full-access'
+    case 'magpie':
       return 'full-access'
     case 'droid':
       return null

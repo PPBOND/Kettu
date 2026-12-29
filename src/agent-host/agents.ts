@@ -298,13 +298,8 @@ import { isAgentAffectedByProxyOutage } from '@shared/proxy-health'
 import { shellKindForPath } from '@shared/windows-shell'
 import { startFailure } from './failure-output'
 import { formatCommand, formatCommandForShell, type CommandLine, type ShellKind } from './quote'
-import {
-  fetchRegistry,
-  followsRegistry,
-  listingEntries,
-  parseRegistry,
-  type RegistryAgents,
-} from './registry'
+import { followsRegistry, listingEntries, parseRegistry, type RegistryAgents } from './registry'
+import { fetchListing, followedSource } from './release-listing'
 import { allowedLimit, coverWithExtraUsage, endExtraUsage, planWindow } from './session-updates'
 import { readSettings } from './settings-file'
 import type { NodeProbe } from './shell-env'
@@ -3488,7 +3483,10 @@ export class AgentManager {
   }
 
   private readRegistry(signal?: AbortSignal): Promise<RegistryAgents> {
-    return (this.deps.fetchRegistry ?? fetchRegistry)({
+    return (this.deps.fetchRegistry ?? fetchListing)({
+      platform: this.deps.platform,
+      kept: this.listing,
+      diagnostics: this.deps.diagnostics,
       timeoutMs: this.timings.updateViewMs,
       fetch: this.network.fetch,
       ...(signal ? { signal } : {}),
@@ -9950,7 +9948,7 @@ export class AgentManager {
       moved: h.moved,
       back,
       ...(back && running ? { backReason: this.moveReason(h, running) } : {}),
-      follows: followsRegistry(h.def) ? 'registry' : 'kettu',
+      follows: followedSource(h.def),
       ...(target && unhashed(target) ? { noChecksum: true as const } : {}),
     }
   }

@@ -69,6 +69,7 @@
     "cannotList": "{{agent}} 无法列出它的会话",
     "notInAgent": "{{agent}} 在这个文件夹里没有这个会话，它可能已被删除。",
     "configBetweenTurns": "{{option}} 只能在两轮对话之间更改",
+    "needsProvider": "{{agent}} 需要模型服务商才能运行。请在「设置 › 智能体 › {{agent}}」里打开或添加一个。",
     "providerHandoffWhileRunning": "跨协议或跨官方服务商切换需要交接新建原生会话，请等待当前回合结束或新建会话后再切换。",
     "ultracodeDescription": "大型任务的工作流",
     "fastDescription": "输出更快，用量更多",

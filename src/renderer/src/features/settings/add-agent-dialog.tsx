@@ -23,6 +23,7 @@ import {
 } from '@shared/add-agent-flow'
 import { resolveProviderRoute, supportsModelProviders } from '@shared/agent-providers'
 import { CODEBUDDY_SITES, KEY_ONLY_ADDED_HARNESSES, type CodebuddySite } from '@shared/agents'
+import { runsOnlyOnProviders } from '@shared/provider-only'
 import { providerModelsCleared } from '@shared/providers'
 import {
   AGENT_COLORS,
@@ -150,7 +151,7 @@ export function AddAgentDialog({
   const [proxyTouched, setProxyTouched] = useState(false)
   const [folderProbe, setFolderProbe] = useState<AgyFolderProbe | null>(null)
   const [probingFolder, setProbingFolder] = useState(false)
-  const [officialEnabled, setOfficialEnabled] = useState(true)
+  const [officialWanted, setOfficialEnabled] = useState(true)
   const [selectedProviderIds, setSelectedProviderIds] = useState<readonly string[]>([])
   const [flowState, setFlowState] = useState<AddAgentFlowState>(INITIAL_ADD_AGENT_FLOW_STATE)
   const [busy, setBusy] = useState(false)
@@ -209,6 +210,9 @@ export function AddAgentDialog({
       : name.trim()
   const tooLong = [...trimmed].length > AGENT_NAME_CHARS
   const supportsProviders = !!chosen && supportsModelProviders(chosen.harnessId)
+  // One that only runs on a provider has no source of its own to offer.
+  const noOwnSource = !!chosen && runsOnlyOnProviders(chosen.harnessId)
+  const officialEnabled = officialWanted && !noOwnSource
   const usableSelectedProviderIds = supportsProviders
     ? hostProviders
         .filter(
@@ -965,26 +969,28 @@ export function AddAgentDialog({
                 return (
                   <SettingsField label={t('agents.add.modelSources.label')} hint={effectHint}>
                     <div className="kmp-card">
-                      <div className="kmp-arow" data-off={!officialEnabled ? '' : undefined}>
-                        <div className="kmp-arow__main kmp-arow__main--compact">
-                          <span className="kmp-arow__mark" aria-hidden="true">
-                            <AgentMark agent={chosen.harnessId} size={18} hostId={hostId} />
-                          </span>
-                          <b>{officialTitle}</b>
-                          <span className="kmp-tag">{officialBadge}</span>
-                          <span className="kmp-arow__models" title={officialSubtitle}>
-                            {officialSubtitle}
-                          </span>
-                          <span className="kmp-arow__end">
-                            <SettingSwitch
-                              label={officialTitle}
-                              checked={officialEnabled}
-                              disabled={controlsBusy}
-                              onChange={setOfficialEnabled}
-                            />
-                          </span>
+                      {!noOwnSource && (
+                        <div className="kmp-arow" data-off={!officialEnabled ? '' : undefined}>
+                          <div className="kmp-arow__main kmp-arow__main--compact">
+                            <span className="kmp-arow__mark" aria-hidden="true">
+                              <AgentMark agent={chosen.harnessId} size={18} hostId={hostId} />
+                            </span>
+                            <b>{officialTitle}</b>
+                            <span className="kmp-tag">{officialBadge}</span>
+                            <span className="kmp-arow__models" title={officialSubtitle}>
+                              {officialSubtitle}
+                            </span>
+                            <span className="kmp-arow__end">
+                              <SettingSwitch
+                                label={officialTitle}
+                                checked={officialEnabled}
+                                disabled={controlsBusy}
+                                onChange={setOfficialEnabled}
+                              />
+                            </span>
+                          </div>
                         </div>
-                      </div>
+                      )}
                       {hostProviders.length === 0 ? (
                         <p className="kmp-add-sources-empty">
                           {t(
